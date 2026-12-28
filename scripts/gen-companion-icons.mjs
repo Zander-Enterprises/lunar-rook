@@ -17,6 +17,12 @@ const rounded = square.replace('rx="0"', 'rx="112"');
 // Android may crop a maskable icon to a circle: artwork at 80 %.
 const maskable = square.replace('scale(1)', 'scale(.8)');
 
+// The in-app screens show the mark without its tile. The crescent gets the
+// bird's dark edge, so both still read on the light theme's white page.
+const bare = square
+	.replace(/\t<rect [^>]*\/>\n/, '')
+	.replace('fill="url(#lit)"', 'fill="url(#lit)" stroke="#101114" stroke-width="22" paint-order="stroke"');
+
 function render(svg, size) {
 	const args = ['-w', String(size), '-h', String(size)];
 	return execFileSync('rsvg-convert', args, { input: svg, maxBuffer: 16 * 1024 * 1024 });
@@ -54,7 +60,7 @@ const outputs = {
 	'src-tauri/icons/icon.png': render(rounded, 512),
 	'src-tauri/icons/icon.ico': ico([16, 32, 48, 64, 128, 256]),
 	// The splash, first-start and welcome screens load this one.
-	'public/lunar-rook.svg': rounded,
+	'public/lunar-rook.svg': bare,
 };
 for (const [path, data] of Object.entries(outputs)) {
 	mkdirSync(dirname(join(ROOT, path)), { recursive: true });

@@ -4,6 +4,7 @@
 //! specs/decisions/0148-built-in-sandbox.md.
 
 mod kernel;
+mod locks;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +13,8 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use locks::Locks;
 
 /// By its full path: a `bwrap` found through `PATH` could be anyone's.
 const BWRAP: &str = "/usr/bin/bwrap";
@@ -52,9 +55,6 @@ const HOME_TOOLS: [&str; 11] = [
 	".volta/tools",
 	"go/bin",
 ];
-
-/// The Git files that can start a program on the PC, outside the sandbox.
-const GIT_STARTERS: [&str; 2] = ["hooks", "config"];
 
 /// The sandbox of one workspace.
 #[derive(Clone, Debug)]
@@ -134,14 +134,7 @@ impl Sandbox {
 		args.flags(&["--unshare-all", "--share-net", "--die-with-parent", "--new-session"]);
 		self.system(&mut args);
 		self.home_folder(&mut args);
-		// An outer folder first, with its locks, or either would cover the one
-		// inside it: a worktree can be in a locked folder of its project.
-		let mut folders = job.folders.to_vec();
-		folders.sort();
-		for folder in &folders {
-			args.mount("--bind", &folder.canonicalize()?, folder);
-			lock(&mut args, folder, job.locked)?;
-		}
+		Locks::new(&mut args).mount(job.folders, job.locked)?;
 		self.variables(&mut args);
 		args.0.extend(["--remount-ro".into(), "/".into()]);
 		args.0.extend(["--chdir".into(), job.cwd.into(), "--".into()]);
@@ -209,68 +202,6 @@ impl Args {
 	fn variable(&mut self, name: &str, value: &OsStr) {
 		self.0.extend(["--setenv".into(), name.into(), value.into()]);
 	}
-}
-
-/// Makes what could reach out of the sandbox unwritable in `folder`: what Git
-/// starts on the PC, and the files named in `locked`.
-fn lock(args: &mut Args, folder: &Path, locked: &[&str]) -> io::Result<()> {
-	let real = folder.canonicalize()?;
-	let git = folder.join(".git");
-	match git.symlink_metadata() {
-		Ok(meta) if meta.is_dir() => lock_git(args, &real.join(".git"), &git)?,
-		Ok(meta) if meta.is_file() => {
-			// A worktree: its repository is elsewhere, and this file says where.
-			args.mount("--ro-bind", &real.join(".git"), &git);
-			if let Some(shared) = shared_git_folder(&real) {
-				lock_git(args, &shared, &shared)?;
-			}
-		}
-		_ => {}
-	}
-	for name in locked {
-		read_only(args, &real, folder, name);
-	}
-	Ok(())
-}
-
-/// Mounts the Git folder onto itself, so that it can't be moved away with its
-/// locked files in it and a new one put in its place.
-fn lock_git(args: &mut Args, real: &Path, shown: &Path) -> io::Result<()> {
-	args.mount("--bind", real, shown);
-	let hooks = real.join("hooks");
-	if hooks.symlink_metadata().is_err() {
-		fs::create_dir(&hooks)?;
-	}
-	for name in GIT_STARTERS {
-		read_only(args, real, shown, name);
-	}
-	Ok(())
-}
-
-/// Locks `name` in `real`, if it is there. Not through a link: an agent could
-/// have made one to a key, and mounting it would show what it leads to.
-fn read_only(args: &mut Args, real: &Path, shown: &Path, name: &str) {
-	let path = real.join(name);
-	if path.canonicalize().is_ok_and(|found| found == path) {
-		args.mount("--ro-bind", &path, &shown.join(name));
-	}
-}
-
-/// The Git folder a worktree shares with its repository. Only one that names
-/// this worktree in turn: the worktree's own file could name any folder.
-fn shared_git_folder(worktree: &Path) -> Option<PathBuf> {
-	let named = fs::read_to_string(worktree.join(".git")).ok()?;
-	let own = worktree.join(named.strip_prefix("gitdir:")?.trim());
-	let own = own.canonicalize().ok()?;
-	let back = fs::read_to_string(own.join("gitdir")).ok()?;
-	let back = own.join(back.trim()).canonicalize().ok()?;
-	if back != worktree.join(".git") {
-		return None;
-	}
-	let worktrees = own.parent()?;
-	let shared = worktrees.parent()?;
-	let is_git = worktrees.ends_with("worktrees") && shared.join("HEAD").is_file() && shared.join("objects").is_dir();
-	is_git.then(|| shared.to_path_buf())
 }
 
 /// The folders of `path` that the sandbox shows, and the system's own.

@@ -224,7 +224,7 @@ The project list takes what it needs up to 35% of the sidebar, then scrolls, kee
 
 The tree is the sidebar's `Files` tab, open by default ([ADR 0136](decisions/0136-editor-in-the-middle.md)); its `Git` tab shows only what changed, under the commit form. `Ctrl+0` focuses the tree; the status bar's `sidebar` entry and `Sidebar: Show / Hide` toggle the panel.
 
-The bar at the top of the sidebar switches between the `Editor`, `Chat` and `Notes` screens ([ADR 0137](decisions/0137-nav-bar-and-chat-screen.md)); so do the `Screen: …` commands. `Notes` is the owner's Trilium in a web view of its own ([ADR 0138](decisions/0138-notes-screen.md)). It looks like part of Rook from its first screen: setup and login are black with the Rook logo, and a new database starts in the black theme and compact layout. That styling lives in the fork; inside the notes, Trilium keeps its own logo. `src/lib/screen.svelte.ts` says how to add one.
+The bar at the top of the sidebar switches between the `Editor`, `Chat` and `Notes` screens ([ADR 0137](decisions/0137-nav-bar-and-chat-screen.md)); so do the `Screen: …` commands. `Notes` is the owner's Trilium in a web view of its own ([ADR 0138](decisions/0138-notes-screen.md)). `src/lib/screen.svelte.ts` says how to add one.
 
 `@pierre/trees` `FileTree` class is instantiated in `FileTree.svelte`'s `onMount`. Mounted into a div via `tree.render({ containerWrapper })`. Selection and double-click are wired to `workspace.openFile(path)`. The component cleans up via `tree.cleanUp()` in `onDestroy`.
 

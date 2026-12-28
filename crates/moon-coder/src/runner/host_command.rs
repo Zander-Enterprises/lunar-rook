@@ -12,7 +12,7 @@ use super::{current_time_ms, publish_needs_input, CoderState, FolderEventSink, S
 use crate::error::CoderError;
 use crate::event::CoderEvent;
 use crate::prompts::{PromptOutcome, PromptResponse};
-use crate::tools::{AskHostCommand, HostAsker};
+use crate::tools::{AskHostCommand, HostAsker, HostQuestion};
 
 /// How a host-command card's id starts. A prompt with this id is the
 /// owner's to answer: no agent may answer it for them.
@@ -49,11 +49,11 @@ impl AskHostCommand for OwnerAsker {
 		&self,
 		tool: &str,
 		tool_call_id: &str,
-		command: &str,
+		question: HostQuestion<'_>,
 		cancel: &CancellationToken,
 	) -> Result<bool, CoderError> {
 		let card_id = format!("{CARD_PREFIX}{tool_call_id}");
-		let args = card(tool, command);
+		let args = card(tool, question);
 		self.sink.send(CoderEvent::ToolCall {
 			id: card_id.clone(),
 			name: "ask_user".to_owned(),
@@ -90,17 +90,27 @@ impl OwnerAsker {
 	}
 }
 
-/// The card: one question, the whole command, and two answers.
-fn card(tool: &str, command: &str) -> Value {
+/// The card: one question, the whole command or path, and two answers.
+fn card(tool: &str, question: HostQuestion<'_>) -> Value {
+	let (asked, yes, no) = match question {
+		HostQuestion::Command(command) => (
+			format!("Run this on your PC, outside the workspace container? ({tool})\n\n{command}"),
+			"Run it",
+			"Don't run it",
+		),
+		HostQuestion::Write(path) => (
+			format!("Write this file on your PC, outside the project? ({tool})\n\n{path}"),
+			"Write it",
+			"Don't write it",
+		),
+	};
 	json!({
 		"questions": [{
 			"id": QUESTION,
-			"question": format!(
-				"Run this on your PC, outside the workspace container? ({tool})\n\n{command}"
-			),
+			"question": asked,
 			"options": [
-				{ "id": YES, "label": "Run it" },
-				{ "id": NO, "label": "Don't run it" },
+				{ "id": YES, "label": yes },
+				{ "id": NO, "label": no },
 			],
 		}],
 	})
@@ -174,7 +184,7 @@ mod tests {
 	#[test]
 	fn the_card_shows_the_whole_command_and_two_answers() {
 		let command = "x".repeat(5000);
-		let card = card("bash", &command);
+		let card = card("bash", HostQuestion::Command(&command));
 		let question = card.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
 		assert!(question.contains(&command));
 		assert_eq!(card.pointer("/questions/0/options/0/id"), Some(&json!(YES)));
@@ -186,6 +196,16 @@ mod tests {
 				.map(Vec::len),
 			Some(2)
 		);
+	}
+
+	#[test]
+	fn a_write_card_shows_the_whole_path_and_asks_about_writing() {
+		let card = card("write_file", HostQuestion::Write("/home/someone/notes/a.txt"));
+		let question = card.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
+		assert!(question.contains("/home/someone/notes/a.txt"));
+		assert!(question.starts_with("Write this file"));
+		assert_eq!(card.pointer("/questions/0/options/0/id"), Some(&json!(YES)));
+		assert_eq!(card.pointer("/questions/0/options/1/id"), Some(&json!(NO)));
 	}
 
 	#[test]

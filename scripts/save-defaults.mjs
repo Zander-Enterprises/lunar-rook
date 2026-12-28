@@ -34,6 +34,11 @@ function named(account, model) {
 	if (account === undefined || !model) {
 		return null;
 	}
+	// OpenCode runs only with a server of the user's own.
+	if (account.kind === 'open_code') {
+		leftOut.add(model);
+		return null;
+	}
 	if (account.kind !== 'custom') {
 		return { account: account.kind, model };
 	}

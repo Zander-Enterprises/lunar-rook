@@ -321,12 +321,8 @@
 		min-height: 0;
 		background: var(--m-bg);
 	}
-	/* Focus indicator lives on the active tab's underline (bright on
-	the focused side, muted on the unfocused side via `.active-blurred`).
-	We used to also paint a 2px accent border-top on the focused pane,
-	but in single-pane mode that was a redundant second copy of the same
-	signal, and in split mode the bright-vs-muted tab underline already
-	tells the panes apart at a glance. Removed for visual quiet. */
+	/* The active tab says which pane has the focus: bright there, muted in
+	the other (`.active-blurred`). */
 	.body {
 		flex: 1;
 		min-height: 0;

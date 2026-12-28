@@ -114,6 +114,12 @@ export const ipc = {
 	// hydrate to learn whether this process is in workspace mode
 	// or in preboot (no `--workspace` arg, empty catalog).
 	appInfo: () => local<AppInfo>('app_info'),
+	// The Notes screen's own view (ADR 0138), laid over the window with
+	// `top` and `bottom` px left free.
+	notes: {
+		show: (top: number, bottom: number) => local<void>('notes_show', { top, bottom }),
+		hide: () => local<void>('notes_hide'),
+	},
 	workspace: {
 		openLocal: (path: string) => call<Workspace>('workspace_open_local', { path }),
 		removeFolder: (path: string) => call<Workspace>('workspace_remove_folder', { path }),

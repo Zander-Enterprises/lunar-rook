@@ -141,9 +141,9 @@ impl CoderMode {
 /// What the owner is asked before something happens on the host.
 #[derive(Clone, Copy, Debug)]
 pub enum HostQuestion<'a> {
-	/// Run this command (ADR 0138).
+	/// Run this command (ADR 0142).
 	Command(&'a str),
-	/// Write the file at this path, outside every project folder (ADR 0139).
+	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
 }
 
@@ -156,7 +156,7 @@ impl<'a> HostQuestion<'a> {
 	}
 }
 
-/// Asks the owner whether one thing may happen on the host (ADR 0138, 0139).
+/// Asks the owner whether one thing may happen on the host (ADR 0142, 0143).
 /// `true` only for the owner's own yes to exactly that question.
 #[async_trait::async_trait]
 pub trait AskHostCommand: Send + Sync {
@@ -244,7 +244,7 @@ pub(crate) enum WriteTarget<'a> {
 	OutsideOnHost(&'a Utf8Path),
 }
 
-/// Gets the gate's pass for one file write (ADR 0139), asking the owner
+/// Gets the gate's pass for one file write (ADR 0143), asking the owner
 /// when the gate says to. `write_file` and `edit_file` call this first.
 pub(crate) async fn write_pass(
 	tool: &'static str,
@@ -329,7 +329,7 @@ pub struct ToolContext {
 	/// session that is not itself someone's attached worker. Set by
 	/// the runner at turn start; `false` everywhere else.
 	pub manages_workers: bool,
-	/// Who to ask before a command runs on the host (ADR 0138). Empty
+	/// Who to ask before a command runs on the host (ADR 0142). Empty
 	/// where nobody can be asked, and a host command is refused then.
 	host_asker: HostAsker,
 }
@@ -6759,7 +6759,7 @@ mod tests {
 			let asked_by = |owner: &Arc<Owner>| cx.clone().with_host_asker(super::super::HostAsker::new(owner.clone()));
 
 			// Outside the project on the host, a write needs the
-			// owner's yes (ADR 0139): nobody to ask, then a no.
+			// owner's yes (ADR 0143): nobody to ask, then a no.
 			let err = tools
 				.write_file(&write_args, &cx, &cancel, "call")
 				.await

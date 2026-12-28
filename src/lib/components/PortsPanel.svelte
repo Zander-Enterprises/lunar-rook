@@ -411,7 +411,7 @@
 		background: var(--m-success, #6ec48a);
 	}
 	.dot-busy {
-		background: var(--m-error, #d96d6d);
+		background: var(--m-danger);
 	}
 	.dot-down {
 		background: var(--m-warning, #d8a657);
@@ -459,7 +459,7 @@
 		font: inherit;
 		padding: 2px 8px;
 		background: var(--m-accent);
-		color: var(--m-accent-fg, #fff);
+		color: var(--m-bg);
 		border: 1px solid var(--m-accent);
 		border-radius: 3px;
 		cursor: pointer;
@@ -491,7 +491,7 @@
 	}
 	.form-error {
 		margin: 0;
-		color: var(--m-error, #d96d6d);
+		color: var(--m-danger);
 	}
 	.conflict {
 		margin: 0;

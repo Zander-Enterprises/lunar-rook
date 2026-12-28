@@ -271,6 +271,9 @@ impl ResolvedProvider {
 	}
 }
 
+/// Shown for a Claude plan with no model set: Claude Code picks.
+const CLAUDE_CODE_DEFAULT: &str = "claude";
+
 impl CoderModels {
 	/// Active slug for the everyday driver. Reads from the
 	/// matching [`CoderProviderConfig`] when a user provider is
@@ -305,6 +308,12 @@ impl CoderModels {
 
 	/// The standard model from settings, ignoring any session override.
 	pub fn default_standard(&self) -> &str {
+		if let Some(claude) = self.active_claude_code() {
+			return match claude.standard_model.trim() {
+				"" => CLAUDE_CODE_DEFAULT,
+				model => model,
+			};
+		}
 		match self.active_provider_entry() {
 			Some(p) if !p.standard_model.is_empty() => p.standard_model.as_str(),
 			Some(_) => DEFAULT_STANDARD_MODEL,
@@ -391,6 +400,9 @@ impl CoderModels {
 					id: entry.id.clone(),
 					base_url: entry.base_url.clone(),
 				},
+				// Claude Code runs whole turns in its CLI, never through
+				// moon-coder's inference routes.
+				ProviderKind::ClaudeCode => ResolvedProvider::HuggingFace,
 			},
 			None => ResolvedProvider::HuggingFace,
 		}
@@ -415,7 +427,10 @@ impl CoderModels {
 		match &pick.provider {
 			CoderProviderLock::Hf => Some(SessionModel { provider: None, model }),
 			CoderProviderLock::User { id } => {
-				let usable = self.providers.iter().any(|p| p.id == *id);
+				let usable = self
+					.providers
+					.iter()
+					.any(|p| p.id == *id && p.kind != ProviderKind::ClaudeCode);
 				if !usable {
 					tracing::warn!(
 						provider_id = %id,
@@ -445,7 +460,10 @@ impl CoderModels {
 		match pick.provider {
 			None => Some(ResolvedProvider::HuggingFace),
 			Some(id) => {
-				let entry = self.providers.iter().find(|p| p.id == id);
+				let entry = self
+					.providers
+					.iter()
+					.find(|p| p.id == id && p.kind != ProviderKind::ClaudeCode);
 				entry.map(|e| Self::route_for_entry(Some(e)))
 			}
 		}
@@ -457,7 +475,20 @@ impl CoderModels {
 	/// — happens when the entry was deleted on a separate launch
 	/// and the persisted `AppState` survived; we transparently
 	/// fall back to HF in that case.
+	///
+	/// A Claude Code provider is never returned: it has no route
+	/// moon-ide can send a request to.
 	fn active_provider_entry(&self) -> Option<&CoderProviderConfig> {
+		self.active_entry().filter(|p| p.kind != ProviderKind::ClaudeCode)
+	}
+
+	/// The active provider when it is a Claude Code one: turns and
+	/// one-shot calls then go to the `claude` CLI (ADR 0135).
+	pub fn active_claude_code(&self) -> Option<&CoderProviderConfig> {
+		self.active_entry().filter(|p| p.kind == ProviderKind::ClaudeCode)
+	}
+
+	fn active_entry(&self) -> Option<&CoderProviderConfig> {
 		let id = self.effective_provider_id()?;
 		let found = self.providers.iter().find(|p| p.id == id);
 		if found.is_none() {
@@ -871,6 +902,28 @@ mod tests {
 			.scope(pick(None, ""), async { models.resolve_route() })
 			.await;
 		assert_eq!(route, ResolvedProvider::HuggingFace);
+	}
+
+	#[test]
+	fn a_claude_plan_shows_its_own_model_not_the_hf_default() {
+		let mut models = CoderModels {
+			active_provider: Some("claude".into()),
+			providers: vec![CoderProviderConfig {
+				id: "claude".into(),
+				label: "Claude".into(),
+				kind: ProviderKind::ClaudeCode,
+				base_url: "claude".into(),
+				standard_model: String::new(),
+				cheap_model: String::new(),
+				payload_cap_mb: None,
+				subagent_model: None,
+				has_api_key: true,
+			}],
+			..CoderModels::default()
+		};
+		assert_eq!(models.standard(), "claude");
+		models.providers[0].standard_model = "opus".into();
+		assert_eq!(models.standard(), "opus");
 	}
 
 	#[tokio::test]

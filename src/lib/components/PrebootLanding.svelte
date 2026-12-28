@@ -29,7 +29,7 @@
 
 <div class="landing">
 	<div class="card">
-		<h1>Welcome to moon-ide</h1>
+		<h1>Welcome to Rook IDE</h1>
 		<p class="hint">Name your first workspace. Each workspace opens in its own window with its own folders.</p>
 		<input
 			type="text"
@@ -104,7 +104,7 @@
 	.error {
 		margin: 0;
 		font-size: 12px;
-		color: var(--m-fg-danger, #ff6b6b);
+		color: var(--m-danger);
 	}
 	.actions {
 		display: flex;
@@ -125,7 +125,7 @@
 	}
 	.primary {
 		background: var(--m-accent);
-		color: #0d1017;
+		color: var(--m-bg);
 		font-weight: 600;
 	}
 	.primary:hover:not(:disabled) {

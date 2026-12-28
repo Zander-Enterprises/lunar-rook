@@ -1,4 +1,4 @@
-//! Asks the owner before a command runs on the host (ADR 0138). The question
+//! Asks the owner before a command runs on the host (ADR 0142). The question
 //! is shown as an `ask_user` card, so the panel and the phone companion can
 //! answer it with what they already have, but it is the gate's own question:
 //! the model never sees it, and only the owner's own yes counts.

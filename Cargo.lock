@@ -3577,6 +3577,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "url",
+ "uuid",
  "webp",
  "zstd",
 ]
@@ -3648,12 +3649,14 @@ dependencies = [
  "dirs",
  "futures-util",
  "gio",
+ "gtk",
  "hostname",
  "libc",
  "moon-app",
  "moon-coder",
  "moon-container",
  "moon-core",
+ "moon-notes",
  "moon-protocol",
  "moon-remote",
  "moon-terminal",
@@ -3689,6 +3692,20 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "moon-notes"
+version = "0.0.0"
+dependencies = [
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

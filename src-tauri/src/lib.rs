@@ -21,6 +21,9 @@ mod events;
 mod file_protocol;
 mod focus_socket;
 mod logging;
+#[cfg(target_os = "linux")]
+mod notes;
+mod own_exe;
 mod remote_bridge;
 mod remote_workspace;
 mod state;
@@ -126,6 +129,10 @@ pub fn run() {
 		})
 		.invoke_handler(tauri::generate_handler![
 			commands::fs::fs_reveal_in_folder,
+			#[cfg(target_os = "linux")]
+			notes::notes_show,
+			#[cfg(target_os = "linux")]
+			notes::notes_hide,
 			commands::rpc::rpc,
 			commands::remote::remote_status,
 			commands::remote::remote_reattach,
@@ -165,6 +172,8 @@ pub fn run() {
 		.manage(transfer::Transfers::default())
 		.manage(commands::voice::Voice::default())
 		.setup(move |app| {
+			#[cfg(target_os = "linux")]
+			app.manage(notes::Notes::default());
 			let SetupInputs {
 				mode,
 				listener,
@@ -271,6 +280,7 @@ pub fn run() {
 				.find(|m| m.id == workspace_id)
 				.and_then(|m| m.color.clone());
 			if let Some(window) = app.get_webview_window("main") {
+				hide_title_bar_under_hyprland(&window);
 				window_icon::apply_workspace_icon(
 					&window,
 					&workspace_id,
@@ -655,6 +665,18 @@ pub fn run() {
 		});
 }
 
+/// Hyprland moves, resizes and closes windows itself and draws no title
+/// bars, so GTK's own is only lost height there. Runs after the
+/// window-state plugin, which would restore the title bar.
+fn hide_title_bar_under_hyprland(window: &tauri::WebviewWindow) {
+	if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+		return;
+	}
+	if let Err(err) = window.set_decorations(false) {
+		tracing::warn!(error = %err, "could not hide the title bar");
+	}
+}
+
 /// Parse `--workspace <slug>` from the process's CLI args.
 /// Anything else (positional args, unknown flags, the dev-mode
 /// `--debug-config-dir` we'll likely add later) is left for
@@ -713,7 +735,7 @@ fn ensure_bridge_running(resource_bridge_dir: Option<std::path::PathBuf>) {
 	if let Some(dir) = resource_bridge_dir {
 		candidates.push(dir);
 	}
-	if let Ok(exe) = std::env::current_exe() {
+	if let Ok(exe) = crate::own_exe::own_exe() {
 		if let Some(dir) = exe.parent() {
 			candidates.push(dir.to_path_buf());
 		}
@@ -1131,7 +1153,7 @@ fn bootstrap(
 
 		// Production: spawn a child for the most-recently
 		// used slug and exit before any window appears.
-		let exe = match std::env::current_exe() {
+		let exe = match crate::own_exe::own_exe() {
 			Ok(p) => p,
 			Err(err) => {
 				eprintln!("moon-ide: could not resolve current exe for re-exec: {err}");

@@ -79,6 +79,13 @@ provider_lock?: CoderProviderLock | null,
  */
 subagent_model?: SubagentModelPick | null, 
 /**
+ * The models the user wants to choose from, across providers, in
+ * their order (ADR 0139). Empty = not chosen yet; the UI then
+ * offers what the providers list. Always filled on read. `None` on
+ * write leaves the saved list alone, for clients that don't know it.
+ */
+model_list?: Array<SubagentModelPick> | null, 
+/**
  * Effective standard-model slug the next round-trip will use,
  * after the runner's fallback chain (active provider's pick →
  * HF pick → hardcoded default) has been applied. Read-only:

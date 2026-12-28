@@ -1,0 +1,34 @@
+// Which screen fills the window. A per-machine preference, kept across
+// launches.
+//
+// To add one: name it here, give it a button in `NavBar.svelte`, and say
+// what it shows in `App.svelte` and `Sidebar.svelte`.
+
+const SCREENS = ['editor', 'chat', 'notes'] as const;
+export type ScreenId = (typeof SCREENS)[number];
+
+const KEY = 'moon-screen';
+
+export class Screen {
+	#current = $state<ScreenId>('editor');
+
+	constructor() {
+		// Made at import, which unit tests do outside a browser.
+		const stored = typeof localStorage === 'undefined' ? null : localStorage.getItem(KEY);
+		this.#current = SCREENS.find((id) => id === stored) ?? 'editor';
+	}
+
+	get current(): ScreenId {
+		return this.#current;
+	}
+
+	show(id: ScreenId): void {
+		if (this.#current === id) {
+			return;
+		}
+		this.#current = id;
+		localStorage.setItem(KEY, id);
+	}
+}
+
+export const screen = new Screen();

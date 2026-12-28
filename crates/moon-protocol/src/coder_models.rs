@@ -242,6 +242,13 @@ pub struct CoderModelSettings {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[ts(optional, type = "SubagentModelPick | null")]
 	pub subagent_model: Option<SubagentModelPick>,
+	/// The models the user wants to choose from, across providers, in
+	/// their order (ADR 0139). Empty = not chosen yet; the UI then
+	/// offers what the providers list. Always filled on read. `None` on
+	/// write leaves the saved list alone, for clients that don't know it.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[ts(optional, type = "Array<SubagentModelPick> | null")]
+	pub model_list: Option<Vec<SubagentModelPick>>,
 	/// Effective standard-model slug the next round-trip will use,
 	/// after the runner's fallback chain (active provider's pick →
 	/// HF pick → hardcoded default) has been applied. Read-only:
@@ -288,6 +295,8 @@ pub struct CoderModelSettings {
 /// - [`Self::Gemini`] — Google's Gemini API through its
 ///   OpenAI-compatible endpoint, with an AI Studio key. Same wire
 ///   as [`Self::Custom`]; the picker pre-fills the URL.
+/// - [`Self::ClaudeCode`] — a Claude plan; turns are delegated to
+///   the user's own `claude` CLI (ADR 0135).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq, Default)]
 #[ts(export)]
 #[serde(rename_all = "snake_case")]
@@ -307,6 +316,11 @@ pub enum ProviderKind {
 	ChatGpt,
 	/// Gemini API, OpenAI-compatible endpoint.
 	Gemini,
+	/// Claude Pro/Max plan through the user's installed, signed-in
+	/// `claude` CLI, which runs the whole turn (ADR 0135). There is no
+	/// key; `base_url` holds the command to run. The model is Claude
+	/// Code's own choice unless one is set.
+	ClaudeCode,
 }
 
 /// A started Codex device-code sign-in for a `chat_gpt` provider.

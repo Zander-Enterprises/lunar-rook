@@ -250,6 +250,14 @@ pub async fn probe_provider(
 	kind: ProviderKind,
 	api_key: Option<&str>,
 ) -> Result<ProviderProbeResult, CoderError> {
+	// Nothing to call: what can fail is `claude` being absent or signed out.
+	if matches!(kind, ProviderKind::ClaudeCode) {
+		crate::claude_cli::check_signed_in(base_url).await?;
+		return Ok(ProviderProbeResult {
+			model_count: 0,
+			sample_model_ids: Vec::new(),
+		});
+	}
 	let trimmed = base_url.trim_end_matches('/');
 	if trimmed.is_empty() {
 		return Err(CoderError::invalid_args(

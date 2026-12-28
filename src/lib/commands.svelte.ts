@@ -417,9 +417,8 @@ export const builtInCommands: Command[] = [
 	},
 	{
 		id: 'files.togglePanel',
-		title: () => (workspace.filesPanelVisible ? 'Files: Hide Panel' : 'Files: Show Panel'),
-		visible: () => workspace.activeFolder !== null,
-		run: () => workspace.toggleFilesPanel(),
+		title: () => (workspace.sidePanelVisible ? 'Sidebar: Hide' : 'Sidebar: Show'),
+		run: () => workspace.toggleSidePanel(),
 	},
 	{
 		id: 'view.reloadWindow',

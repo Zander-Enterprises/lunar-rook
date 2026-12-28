@@ -1,24 +1,27 @@
 // Region cycling + direct region focus, shared between the F6 / Ctrl+0
 // keybindings (App.svelte) and the corresponding palette commands. Lives
 // in its own module — not in `state.svelte.ts` — because the cycle order
-// depends on the DOM layout (sidebar always present, right pane only
-// when split, files panel only when open, etc.) rather than on
+// depends on the DOM layout (right pane only when split, side panels
+// only when open, etc.) rather than on
 // persisted application state.
 //
 // Each region has a `data-region` attribute on its root element. The
 // cycle walks an order computed from the current layout, asks the
 // matching component to pull focus in via a ticker on `WorkspaceState`,
-// and lets the component decide *what* to focus (sessions search box,
-// Pierre Trees row, CodeMirror view, theme button…).
+// and lets the component decide *what* to focus (Pierre Trees row, CodeMirror view, theme button…).
 import { bottomPanel } from './bottomPanel.svelte';
+import { coder } from './coder.svelte';
 import { workspace } from './state.svelte';
 
-const REGIONS = ['sidebar', 'editor-left', 'editor-right', 'bottom-panel', 'files', 'status'] as const;
+const REGIONS = ['files', 'editor-left', 'editor-right', 'bottom-panel', 'coder', 'status'] as const;
 
 export type Region = (typeof REGIONS)[number];
 
 export function regionOrder(): Region[] {
-	const list: Region[] = ['sidebar'];
+	const list: Region[] = [];
+	if (workspace.sidePanelVisible) {
+		list.push('files');
+	}
 	if (workspace.workspace) {
 		list.push('editor-left');
 		if (workspace.hasSplit) {
@@ -31,10 +34,8 @@ export function regionOrder(): Region[] {
 	if (bottomPanel.visible) {
 		list.push('bottom-panel');
 	}
-	// Same rule for the files panel, which also needs a folder to
-	// have a tree to focus.
-	if (workspace.filesPanelVisible && workspace.activeFolder !== null) {
-		list.push('files');
+	if (coder.panelVisible) {
+		list.push('coder');
 	}
 	list.push('status');
 	return list;
@@ -51,8 +52,8 @@ export function currentRegion(): Region | null {
 }
 
 export function focusRegion(target: Region) {
-	if (target === 'sidebar') {
-		workspace.requestSidebarFocus();
+	if (target === 'coder') {
+		coder.requestComposerFocus();
 		return;
 	}
 	if (target === 'files') {

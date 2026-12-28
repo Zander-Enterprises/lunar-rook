@@ -509,19 +509,6 @@
 	.bar.active {
 		background: var(--m-bg-3);
 	}
-	/* The accent cue: the workspace's identity colour (ADR 0047) on a
-	   short rounded spine and on the chevron, instead of a tinted
-	   fill across the whole row. */
-	.bar.active::before {
-		content: '';
-		position: absolute;
-		left: 0;
-		top: 7px;
-		bottom: 7px;
-		width: 3px;
-		border-radius: var(--m-radius-pill);
-		background: var(--m-ws-accent);
-	}
 	.bar:not(.active):hover {
 		background: var(--m-bg-2);
 	}

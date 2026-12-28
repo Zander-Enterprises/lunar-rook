@@ -1,0 +1,96 @@
+<script lang="ts">
+	// The agent's side of the window: the open chat, or the list of them.
+	import { coder } from '../coder.svelte';
+	import CoderPanel from './CoderPanel.svelte';
+	import SessionList from './SessionList.svelte';
+
+	const waiting = $derived((coder.sessions ?? []).filter((s) => coder.current.isSessionAwaitingInput(s.id)).length);
+</script>
+
+<div class="column">
+	<div class="tabs" role="tablist" aria-label="Coder">
+		{#each [['chat', 'Chat'], ['sessions', 'Sessions']] as const as [id, label] (id)}
+			<button
+				type="button"
+				class="tab"
+				class:active={coder.sideTab === id}
+				role="tab"
+				aria-selected={coder.sideTab === id}
+				onclick={() => (coder.sideTab = id)}
+			>
+				{label}
+				{#if id === 'sessions' && waiting > 0}
+					<span class="count" title="{waiting} waiting for you">{waiting}</span>
+				{/if}
+			</button>
+		{/each}
+	</div>
+	<!-- Both stay mounted, laid out but unseen, so the chat keeps its
+	     scroll position while the list is open. -->
+	<div class="stack">
+		<div class="view" class:hidden={coder.sideTab !== 'chat'}><CoderPanel /></div>
+		<div class="view" class:hidden={coder.sideTab !== 'sessions'}><SessionList /></div>
+	</div>
+</div>
+
+<style>
+	.column {
+		display: flex;
+		flex-direction: column;
+		height: 100%;
+		min-width: 0;
+	}
+	.tabs {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+		height: 40px;
+		flex: none;
+		padding: 0 var(--m-space-2);
+	}
+	.tab {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		height: 28px;
+		padding: 0 var(--m-space-3);
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: transparent;
+		color: var(--m-fg-muted);
+		font-size: var(--m-text-md);
+		font-weight: 500;
+		cursor: pointer;
+	}
+	.tab:hover {
+		color: var(--m-fg);
+	}
+	.tab.active {
+		background: var(--m-bg-3);
+		color: var(--m-fg);
+	}
+	.count {
+		min-width: 16px;
+		padding: 0 5px;
+		border-radius: var(--m-radius-pill);
+		background: var(--m-warning);
+		color: var(--m-bg);
+		font-size: var(--m-text-xs);
+		line-height: 16px;
+	}
+	.stack {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+	}
+	.view {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.view.hidden {
+		visibility: hidden;
+		pointer-events: none;
+	}
+</style>

@@ -61,7 +61,8 @@
 	// The list lives next to the modal because it's pure UI
 	// chrome — the runner-side code is keyed off
 	// `CoderProviderConfig.kind`, not these labels. `key` is null
-	// for ChatGPT, which signs in instead (ADR 0101).
+	// for the plans that sign in instead: ChatGPT here (ADR 0101),
+	// Claude in its own CLI (ADR 0135).
 	type BuiltinPreset = {
 		kind: ProviderKind;
 		label: string;
@@ -69,6 +70,20 @@
 		key: { placeholder: string; dashboard_url: string; dashboard_label: string } | null;
 	};
 	const BUILTIN_PRESETS: readonly BuiltinPreset[] = [
+		{
+			// Turns run in the user's own `claude` CLI (ADR 0135), so the
+			// address is the command.
+			kind: 'claude_code',
+			label: 'Claude subscription',
+			base_url: 'claude',
+			key: null,
+		},
+		{
+			kind: 'chat_gpt',
+			label: 'ChatGPT subscription',
+			base_url: 'https://chatgpt.com/backend-api/codex',
+			key: null,
+		},
 		{
 			kind: 'open_router',
 			label: 'OpenRouter',
@@ -81,7 +96,7 @@
 		},
 		{
 			kind: 'anthropic',
-			label: 'Anthropic',
+			label: 'Anthropic API key',
 			base_url: 'https://api.anthropic.com',
 			key: {
 				placeholder: 'sk-ant-...',
@@ -99,20 +114,22 @@
 				dashboard_label: 'aistudio.google.com/apikey',
 			},
 		},
-		{
-			kind: 'chat_gpt',
-			label: 'ChatGPT',
-			base_url: 'https://chatgpt.com/backend-api/codex',
-			key: null,
-		},
 	];
+
+	// Prefill for a model server on this machine. It stays an editable
+	// custom provider, so another port or server is one edit away.
+	const LOCAL_SERVER = { label: 'Ollama', base_url: 'http://localhost:11434/v1' };
 
 	function presetForKind(kind: ProviderKind): BuiltinPreset | null {
 		return BUILTIN_PRESETS.find((p) => p.kind === kind) ?? null;
 	}
 
-	type Props = { onClose: () => void };
-	let { onClose }: Props = $props();
+	type Props = {
+		onClose: () => void;
+		/** Open straight on this kind's add form. */
+		addKind?: ProviderKind | null;
+	};
+	let { onClose, addKind = null }: Props = $props();
 
 	// Picker state. `standardModel` / `cheapModel` / `billTo` are
 	// the picks for whichever provider is currently active in the
@@ -474,6 +491,9 @@
 	}
 
 	onMount(async () => {
+		if (addKind !== null) {
+			openAddProvider(addKind);
+		}
 		await coder.loadModelSettings();
 		if (coder.modelSettings) {
 			loadFromSettings(coder.modelSettings);
@@ -541,10 +561,10 @@
 		expandedModelId = null;
 	}
 
-	function openAddProvider(kind: ProviderKind): void {
+	function openAddProvider(kind: ProviderKind, prefill?: { label: string; base_url: string }): void {
 		void (async () => {
 			const id = await coder.newProviderId();
-			const preset = presetForKind(kind);
+			const preset = prefill ?? presetForKind(kind);
 			providerDraft = {
 				id,
 				label: preset?.label ?? '',
@@ -603,7 +623,9 @@
 		probeMessage = null;
 		try {
 			const result = await coder.probeProvider(baseUrl, providerDraft.api_key.trim(), providerDraft.kind);
-			if (result.model_count > 0) {
+			if (providerDraft.kind === 'claude_code') {
+				probeMessage = 'Claude Code is signed in and ready.';
+			} else if (result.model_count > 0) {
 				const sample = result.sample_model_ids.slice(0, 3).join(', ');
 				probeMessage = `OK — ${result.model_count} model${result.model_count === 1 ? '' : 's'} reachable${sample ? ` (e.g. ${sample}).` : '.'}`;
 			} else {
@@ -648,6 +670,12 @@
 			// — for built-in presets the user still has to pick a
 			// standard model from there before the outer Save
 			// button enables.
+			// A Claude plan needs nothing more, so adding it turns it on.
+			if (draft.is_new && draft.kind === 'claude_code') {
+				await coder.activateProvider(draft.id);
+				onClose();
+				return;
+			}
 			if (draft.is_new) {
 				switchActiveProvider(draft.id);
 			}
@@ -693,17 +721,13 @@
 			});
 			const account = await coder.chatgptFinishLogin(draft.id, code);
 			chatgptAccounts = { ...chatgptAccounts, [draft.id]: account };
-			if (coder.modelSettings) {
-				providers = cloneProviders(coder.modelSettings.providers);
-			}
 			coder.forgetProviderModels(draft.id);
-			if (providerDraft?.id !== draft.id) {
-				return;
+			await coder.activateProvider(draft.id);
+			// The user may have moved on while the browser was open; then
+			// the dialog is theirs to close.
+			if (providerDraft?.id === draft.id) {
+				onClose();
 			}
-			if (draft.is_new) {
-				switchActiveProvider(draft.id);
-			}
-			closeProviderDraft();
 		} catch (err) {
 			probeError = formatError(err);
 		} finally {
@@ -760,6 +784,8 @@
 	const activeProvider = $derived(
 		activeProviderId === null ? null : (providers.find((p) => p.id === activeProviderId) ?? null),
 	);
+	// moon-ide's own sub-agents need a model it can call directly.
+	const subagentProviders = $derived(providers.filter((p) => p.kind !== 'claude_code'));
 	const subagentProviderDefault = $derived.by(() => {
 		if (subagentProvider === '') {
 			return '';
@@ -1186,6 +1212,15 @@
 	// below) is always available regardless of org consent.
 	const orgs = $derived((coder.status?.identity?.orgs ?? []).filter((o) => o.role_in_org !== null));
 	const hfIdentity = $derived(coder.status?.identity ?? null);
+	// Nothing on the Hugging Face tab works without its account.
+	const hfSignedOut = $derived(activeProviderId === null && hfIdentity === null);
+
+	// The device code shows in its own dialog, so this one gets out of
+	// the way.
+	function onHfSignIn(): void {
+		onClose();
+		void coder.startDeviceFlow();
+	}
 
 	async function onHfSignOut(): Promise<void> {
 		const ok = await confirm('Sign out of Hugging Face?', { title: 'Sign out', kind: 'warning' });
@@ -1203,7 +1238,9 @@
 	// HF route and free-form Custom providers stay loose: HF has
 	// a backend-side default; Custom is intentionally hand-edit
 	// territory.
-	const requiresStandardPick = $derived(activeProvider !== null && activeProvider.kind !== 'custom');
+	const requiresStandardPick = $derived(
+		activeProvider !== null && activeProvider.kind !== 'custom' && activeProvider.kind !== 'claude_code',
+	);
 	const standardModelSelected = $derived(standardModel.trim().length > 0);
 	const saveBlockedBecauseNoStandard = $derived(requiresStandardPick && !standardModelSelected);
 
@@ -1342,20 +1379,12 @@
 			<button type="button" class="close" aria-label="Close" onclick={onCancel}>×</button>
 		</header>
 
-		<!-- Provider switcher. HF is always implicit + first;
-			 user-added providers sit alongside, and the `+ Add`
+		<!-- Provider switcher. User-added providers come first; HF is
+			 built in, so it is always listed after them, and the `+ Add`
 			 button opens the inline editor below. Switching here
 			 commits the textbox picks to the outgoing slot and
 			 loads the destination's picks — no IPC until Save. -->
 		<section class="provider-switcher" aria-label="Active provider">
-			<button
-				type="button"
-				class="provider-tab"
-				class:active={activeProviderId === null && !draftingNew}
-				onclick={() => switchActiveProvider(null)}
-			>
-				Hugging Face
-			</button>
 			{#each providers as p (p.id)}
 				<button
 					type="button"
@@ -1372,6 +1401,17 @@
 					{/if}
 				</button>
 			{/each}
+			<button
+				type="button"
+				class="provider-tab"
+				class:active={activeProviderId === null && !draftingNew}
+				onclick={() => switchActiveProvider(null)}
+			>
+				Hugging Face
+				{#if hfIdentity === null}
+					<span class="provider-tab-flag" title="Not signed in to Hugging Face">signed out</span>
+				{/if}
+			</button>
 			<span class="provider-add-row">
 				<span class="provider-add-label">+ Add</span>
 				{#each BUILTIN_PRESETS as preset (preset.kind)}
@@ -1384,6 +1424,14 @@
 						{preset.label}
 					</button>
 				{/each}
+				<button
+					type="button"
+					class="provider-tab add"
+					onclick={() => openAddProvider('custom', LOCAL_SERVER)}
+					title={LOCAL_SERVER.base_url}
+				>
+					{LOCAL_SERVER.label}
+				</button>
 				<button type="button" class="provider-tab add" onclick={() => openAddProvider('custom')}>Custom…</button>
 			</span>
 			{#if activeProvider !== null}
@@ -1429,7 +1477,7 @@
 							autocomplete="off"
 						/>
 					</label>
-					<label class="field">
+					<label class="field" hidden={providerDraft.kind === 'claude_code'}>
 						<span class="label-row">
 							<span class="label-name">Base URL</span>
 							{#if preset !== null}
@@ -1481,6 +1529,12 @@
 								Codex in ChatGPT's security settings.
 							</span>
 						</div>
+					{:else if providerDraft.kind === 'claude_code'}
+						<p class="hint">
+							Uses your Claude Pro or Max plan through the Claude Code installed on this computer, with the sign-in it
+							already has. moon-ide never sees that sign-in. If it isn't signed in yet, run <code>claude</code> in a terminal
+							first. Claude asks here before it does anything your Claude Code settings don't already allow.
+						</p>
 					{:else}
 						<label class="field draft-key">
 							<span class="label-row">
@@ -1538,19 +1592,25 @@
 						</button>
 					{:else}
 						<button type="button" class="secondary" onclick={onProbeDraft} disabled={probing}>
-							{probing ? 'Probing…' : 'Verify'}
+							{probing ? 'Checking…' : providerDraft.kind === 'claude_code' ? 'Check sign-in' : 'Verify'}
 						</button>
 					{/if}
-					{#if !providerDraft.is_new}
+					{#if !providerDraft.is_new && providerDraft.kind !== 'claude_code'}
 						<button type="button" class="secondary" onclick={onClearDraftKey}>
 							{providerDraft.kind === 'chat_gpt' ? 'Sign out' : 'Clear key'}
 						</button>
+					{/if}
+					{#if !providerDraft.is_new}
 						<button type="button" class="danger" onclick={onDeleteDraft}>Delete provider</button>
 					{/if}
 					<span class="flex-spacer"></span>
 					<button type="button" class="secondary" onclick={closeProviderDraft}>Close</button>
 					<button type="button" class="primary" onclick={onSaveDraft}>
-						{providerDraft.is_new ? 'Save provider' : 'Save changes'}
+						{!providerDraft.is_new
+							? 'Save changes'
+							: providerDraft.kind === 'claude_code'
+								? 'Use Claude'
+								: 'Save provider'}
 					</button>
 				</div>
 				{#if probeError !== null}
@@ -1561,510 +1621,525 @@
 			</section>
 		{/if}
 
+		{#if hfSignedOut && providerDraft === null}
+			<section class="hf-signed-out" aria-label="Hugging Face sign-in">
+				<p>
+					Hugging Face is optional. Add another provider or a local server above, or sign in to use Hugging Face's
+					models.
+				</p>
+				<button type="button" class="secondary" onclick={onHfSignIn}>Sign in with Hugging Face</button>
+			</section>
+		{/if}
+
 		{#if providerDraft === null}
-			<section class="fields">
-				<label class="field" class:tier-active={editingTier === 'standard'}>
-					<span class="label-row">
-						<span class="label-name">Standard model</span>
-						{#if editingTier === 'standard'}
-							<span class="tier-flag" title="Catalog clicks below will populate this field">catalog target</span>
-						{/if}
-					</span>
-					<input
-						type="text"
-						bind:value={standardModel}
-						placeholder="Qwen/Qwen3.5-397B-A17B:scaleway"
-						spellcheck="false"
-						autocomplete="off"
-						onfocusin={() => (editingTier = 'standard')}
-					/>
-					<span class="hint">
-						Drives the main agent loop and every sub-agent. Empty = built-in default.
-						{#if standardDetails !== null}
-							<span class="stats">· {standardDetails}</span>
-						{/if}
-					</span>
-					<span class="cap-row">
-						<span class="cap-label">Cap context to</span>
-						<input
-							type="text"
-							class="cap-input"
-							inputmode="numeric"
-							value={standardCapInput}
-							placeholder={standardCatalogCtx !== null ? shortTokens(standardCatalogCtx) : 'model max'}
-							spellcheck="false"
-							autocomplete="off"
-							disabled={standardModel.trim().length === 0}
-							oninput={(e) => writeCapFor(standardModel, (e.target as HTMLInputElement).value)}
-							onfocusin={() => (editingTier = 'standard')}
-						/>
-						<span class="cap-unit">k</span>
-						{#if standardCatalogCtx !== null}
-							<span class="cap-hint" title="The model's catalog context window"
-								>/ {shortTokens(standardCatalogCtx)}</span
-							>
-						{/if}
-					</span>
-				</label>
-
-				<label class="field" class:tier-active={editingTier === 'cheap'}>
-					<span class="label-row">
-						<span class="label-name">Cheap model</span>
-						{#if editingTier === 'cheap'}
-							<span class="tier-flag" title="Catalog clicks below will populate this field">catalog target</span>
-						{/if}
-					</span>
-					<input
-						type="text"
-						bind:value={cheapModel}
-						placeholder="Qwen/Qwen3-Coder-30B-A3B-Instruct:scaleway"
-						spellcheck="false"
-						autocomplete="off"
-						onfocusin={() => (editingTier = 'cheap')}
-					/>
-					<span class="hint">
-						Used for commit messages, branch names, compaction summaries, folder summaries.
-						{#if cheapDetails !== null}
-							<span class="stats">· {cheapDetails}</span>
-						{/if}
-					</span>
-					<span class="cap-row">
-						<span class="cap-label">Cap context to</span>
-						<input
-							type="text"
-							class="cap-input"
-							inputmode="numeric"
-							value={cheapCapInput}
-							placeholder={cheapCatalogCtx !== null ? shortTokens(cheapCatalogCtx) : 'model max'}
-							spellcheck="false"
-							autocomplete="off"
-							disabled={cheapModel.trim().length === 0}
-							oninput={(e) => writeCapFor(cheapModel, (e.target as HTMLInputElement).value)}
-							onfocusin={() => (editingTier = 'cheap')}
-						/>
-						<span class="cap-unit">k</span>
-						{#if cheapCatalogCtx !== null}
-							<span class="cap-hint" title="The model's catalog context window">/ {shortTokens(cheapCatalogCtx)}</span>
-						{/if}
-					</span>
-				</label>
-
-				{#if activeProvider !== null && activeProvider.kind === 'open_router'}
-					{@const orId = activeProvider.id}
-					<div class="field">
+			{#if !hfSignedOut}
+				<section class="fields">
+					<label class="field" class:tier-active={editingTier === 'standard'}>
 						<span class="label-row">
-							<span class="label-name">Credits</span>
-							{#if activeProvider.has_api_key}
-								<button
-									type="button"
-									class="catalog-refresh"
-									title="Re-fetch the credit balance from OpenRouter"
-									onclick={() => coder.loadProviderCredits(orId)}
-								>
-									Refresh
-								</button>
+							<span class="label-name">Standard model</span>
+							{#if editingTier === 'standard'}
+								<span class="tier-flag" title="Catalog clicks below will populate this field">catalog target</span>
 							{/if}
 						</span>
-						{#if !activeProvider.has_api_key}
-							<span class="hint">Add an API key to see the remaining credit balance.</span>
-						{:else if activeCredits === undefined}
-							<span class="hint">Loading credit balance…</span>
-						{:else if activeCredits === null}
-							<span class="hint">Balance unavailable — check the API key, or hit Refresh to retry.</span>
-						{:else}
-							<span class="credits-line">
-								<strong>{fmtUsd(activeCredits.total_credits - activeCredits.total_usage)}</strong> remaining
-								<span class="credits-detail">
-									· {fmtUsd(activeCredits.total_usage)} of {fmtUsd(activeCredits.total_credits)} used
-									{#if activeCredits.is_free_tier}
-										· free tier
-									{/if}
-								</span>
-							</span>
-							<span class="hint">
-								{#if activeCredits.key_limit !== null && activeCredits.key_limit !== undefined}
-									This key: {fmtUsd(activeCredits.key_usage)} used, {fmtUsd(activeCredits.key_limit_remaining ?? 0)} left
-									of its {fmtUsd(activeCredits.key_limit)} cap.
-								{:else}
-									This key: {fmtUsd(activeCredits.key_usage)} used · no per-key spend cap.
-								{/if}
-							</span>
-						{/if}
-					</div>
-				{/if}
-
-				{#if isHfActive}
-					<label class="field">
-						<span class="label-row">
-							<span class="label-name">Bill to</span>
-						</span>
-						<select class="bill-to" bind:value={billTo}>
-							<option value="">Personal account</option>
-							{#each orgs as org (org.slug ?? org.name)}
-								<option value={org.slug ?? org.name} disabled={!org.can_pay}>
-									{org.name}
-									{#if org.slug !== null && org.slug !== org.name}
-										({org.slug})
-									{/if}
-									{#if org.is_enterprise}— enterprise{/if}
-									{#if !org.can_pay}— can't pay{/if}
-								</option>
-							{/each}
-						</select>
+						<input
+							type="text"
+							bind:value={standardModel}
+							placeholder="Qwen/Qwen3.5-397B-A17B:scaleway"
+							spellcheck="false"
+							autocomplete="off"
+							onfocusin={() => (editingTier = 'standard')}
+						/>
 						<span class="hint">
-							Sent as <code>X-HF-Bill-To</code>. Personal = your own HF account. Orgs you've authorized moon-ide for
-							show up here; ones that can't pay are disabled. If an org you expect is missing, sign out and back in and
-							tick it at the OAuth consent screen.
+							Drives the main agent loop and every sub-agent. Empty = built-in default.
+							{#if standardDetails !== null}
+								<span class="stats">· {standardDetails}</span>
+							{/if}
+						</span>
+						<span class="cap-row">
+							<span class="cap-label">Cap context to</span>
+							<input
+								type="text"
+								class="cap-input"
+								inputmode="numeric"
+								value={standardCapInput}
+								placeholder={standardCatalogCtx !== null ? shortTokens(standardCatalogCtx) : 'model max'}
+								spellcheck="false"
+								autocomplete="off"
+								disabled={standardModel.trim().length === 0}
+								oninput={(e) => writeCapFor(standardModel, (e.target as HTMLInputElement).value)}
+								onfocusin={() => (editingTier = 'standard')}
+							/>
+							<span class="cap-unit">k</span>
+							{#if standardCatalogCtx !== null}
+								<span class="cap-hint" title="The model's catalog context window"
+									>/ {shortTokens(standardCatalogCtx)}</span
+								>
+							{/if}
 						</span>
 					</label>
 
-					<div class="field">
+					<label class="field" class:tier-active={editingTier === 'cheap'}>
 						<span class="label-row">
-							<span class="label-name">Fallbacks</span>
+							<span class="label-name">Cheap model</span>
+							{#if editingTier === 'cheap'}
+								<span class="tier-flag" title="Catalog clicks below will populate this field">catalog target</span>
+							{/if}
 						</span>
-						{#each rotation as slug, i (slug + i)}
+						<input
+							type="text"
+							bind:value={cheapModel}
+							placeholder="Qwen/Qwen3-Coder-30B-A3B-Instruct:scaleway"
+							spellcheck="false"
+							autocomplete="off"
+							onfocusin={() => (editingTier = 'cheap')}
+						/>
+						<span class="hint">
+							Used for commit messages, branch names, compaction summaries, folder summaries.
+							{#if cheapDetails !== null}
+								<span class="stats">· {cheapDetails}</span>
+							{/if}
+						</span>
+						<span class="cap-row">
+							<span class="cap-label">Cap context to</span>
+							<input
+								type="text"
+								class="cap-input"
+								inputmode="numeric"
+								value={cheapCapInput}
+								placeholder={cheapCatalogCtx !== null ? shortTokens(cheapCatalogCtx) : 'model max'}
+								spellcheck="false"
+								autocomplete="off"
+								disabled={cheapModel.trim().length === 0}
+								oninput={(e) => writeCapFor(cheapModel, (e.target as HTMLInputElement).value)}
+								onfocusin={() => (editingTier = 'cheap')}
+							/>
+							<span class="cap-unit">k</span>
+							{#if cheapCatalogCtx !== null}
+								<span class="cap-hint" title="The model's catalog context window">/ {shortTokens(cheapCatalogCtx)}</span
+								>
+							{/if}
+						</span>
+					</label>
+
+					{#if activeProvider !== null && activeProvider.kind === 'open_router'}
+						{@const orId = activeProvider.id}
+						<div class="field">
+							<span class="label-row">
+								<span class="label-name">Credits</span>
+								{#if activeProvider.has_api_key}
+									<button
+										type="button"
+										class="catalog-refresh"
+										title="Re-fetch the credit balance from OpenRouter"
+										onclick={() => coder.loadProviderCredits(orId)}
+									>
+										Refresh
+									</button>
+								{/if}
+							</span>
+							{#if !activeProvider.has_api_key}
+								<span class="hint">Add an API key to see the remaining credit balance.</span>
+							{:else if activeCredits === undefined}
+								<span class="hint">Loading credit balance…</span>
+							{:else if activeCredits === null}
+								<span class="hint">Balance unavailable — check the API key, or hit Refresh to retry.</span>
+							{:else}
+								<span class="credits-line">
+									<strong>{fmtUsd(activeCredits.total_credits - activeCredits.total_usage)}</strong> remaining
+									<span class="credits-detail">
+										· {fmtUsd(activeCredits.total_usage)} of {fmtUsd(activeCredits.total_credits)} used
+										{#if activeCredits.is_free_tier}
+											· free tier
+										{/if}
+									</span>
+								</span>
+								<span class="hint">
+									{#if activeCredits.key_limit !== null && activeCredits.key_limit !== undefined}
+										This key: {fmtUsd(activeCredits.key_usage)} used, {fmtUsd(activeCredits.key_limit_remaining ?? 0)} left
+										of its {fmtUsd(activeCredits.key_limit)} cap.
+									{:else}
+										This key: {fmtUsd(activeCredits.key_usage)} used · no per-key spend cap.
+									{/if}
+								</span>
+							{/if}
+						</div>
+					{/if}
+
+					{#if isHfActive}
+						<label class="field">
+							<span class="label-row">
+								<span class="label-name">Bill to</span>
+							</span>
+							<select class="bill-to" bind:value={billTo}>
+								<option value="">Personal account</option>
+								{#each orgs as org (org.slug ?? org.name)}
+									<option value={org.slug ?? org.name} disabled={!org.can_pay}>
+										{org.name}
+										{#if org.slug !== null && org.slug !== org.name}
+											({org.slug})
+										{/if}
+										{#if org.is_enterprise}— enterprise{/if}
+										{#if !org.can_pay}— can't pay{/if}
+									</option>
+								{/each}
+							</select>
+							<span class="hint">
+								Sent as <code>X-HF-Bill-To</code>. Personal = your own HF account. Orgs you've authorized moon-ide for
+								show up here; ones that can't pay are disabled. If an org you expect is missing, sign out and back in
+								and tick it at the OAuth consent screen.
+							</span>
+						</label>
+
+						<div class="field">
+							<span class="label-row">
+								<span class="label-name">Fallbacks</span>
+							</span>
+							{#each rotation as slug, i (slug + i)}
+								<div class="rotation-row">
+									<span class="rotation-slug" title={slug}>{slug}</span>
+									<button
+										type="button"
+										class="rot-btn"
+										title={i === 0
+											? 'Make this the main model (current pick becomes the first fallback)'
+											: 'Try earlier'}
+										onclick={() => moveFallback(i, -1)}>↑</button
+									>
+									<button
+										type="button"
+										class="rot-btn"
+										title="Try later"
+										disabled={i === rotation.length - 1}
+										onclick={() => moveFallback(i, 1)}>↓</button
+									>
+									<button
+										type="button"
+										class="rot-btn danger"
+										title="Remove from the chain"
+										onclick={() => (rotation = rotation.toSpliced(i, 1))}>✕</button
+									>
+								</div>
+							{/each}
 							<div class="rotation-row">
-								<span class="rotation-slug" title={slug}>{slug}</span>
-								<button
-									type="button"
-									class="rot-btn"
-									title={i === 0 ? 'Make this the main model (current pick becomes the first fallback)' : 'Try earlier'}
-									onclick={() => moveFallback(i, -1)}>↑</button
-								>
-								<button
-									type="button"
-									class="rot-btn"
-									title="Try later"
-									disabled={i === rotation.length - 1}
-									onclick={() => moveFallback(i, 1)}>↓</button
-								>
-								<button
-									type="button"
-									class="rot-btn danger"
-									title="Remove from the chain"
-									onclick={() => (rotation = rotation.toSpliced(i, 1))}>✕</button
+								<input
+									class="rotation-add"
+									bind:value={rotationAddDraft}
+									onkeydown={(e) => {
+										if (e.key === 'Enter') {
+											e.preventDefault();
+											addFallback();
+										}
+									}}
+									placeholder="owner/name[:provider] to append"
+									spellcheck="false"
+								/>
+								<button type="button" class="rot-btn" onclick={addFallback} disabled={!rotationAddDraft.trim()}
+									>Add</button
 								>
 							</div>
-						{/each}
-						<div class="rotation-row">
-							<input
-								class="rotation-add"
-								bind:value={rotationAddDraft}
-								onkeydown={(e) => {
-									if (e.key === 'Enter') {
-										e.preventDefault();
-										addFallback();
-									}
-								}}
-								placeholder="owner/name[:provider] to append"
-								spellcheck="false"
-							/>
-							<button type="button" class="rot-btn" onclick={addFallback} disabled={!rotationAddDraft.trim()}
-								>Add</button
-							>
+							<span class="hint">
+								Tried in order when the active model stays rate-limited (or 502/503/504) through the whole backoff. A
+								rescue sticks for the rest of the turn; the next turn starts from your pick again. Applied on save.
+							</span>
 						</div>
-						<span class="hint">
-							Tried in order when the active model stays rate-limited (or 502/503/504) through the whole backoff. A
-							rescue sticks for the rest of the turn; the next turn starts from your pick again. Applied on save.
-						</span>
-					</div>
-				{/if}
+					{/if}
 
-				{#if hfIdentity}
+					{#if hfIdentity}
+						<div class="field">
+							<span class="label-row">
+								<span class="label-name">Hugging Face account</span>
+							</span>
+							<div class="hf-account">
+								<span>Signed in as <strong>{hfIdentity.username}</strong></span>
+								<button type="button" class="secondary" onclick={onHfSignOut}>Sign out</button>
+							</div>
+							<span class="hint">Used for HF inference and trace sync.</span>
+						</div>
+					{/if}
+
 					<div class="field">
 						<span class="label-row">
-							<span class="label-name">Hugging Face account</span>
+							<span class="label-name">Reasoning depth</span>
 						</span>
-						<div class="hf-account">
-							<span>Signed in as <strong>{hfIdentity.username}</strong></span>
-							<button type="button" class="secondary" onclick={onHfSignOut}>Sign out</button>
-						</div>
-						<span class="hint">Used for HF inference and trace sync.</span>
-					</div>
-				{/if}
-
-				<div class="field">
-					<span class="label-row">
-						<span class="label-name">Reasoning depth</span>
-					</span>
-					<span class="effort-chips">
-						<button
-							type="button"
-							class="effort-chip"
-							class:selected={reasoningEffort === null}
-							title="Provider default — no effort is sent"
-							onclick={() => (reasoningEffort = null)}
-							>default{effortDefault !== null ? ` (${effortDefault})` : ''}</button
-						>
-						{#each effortChips as lvl (lvl)}
-							{@const unsupported = !effortLevels.includes(lvl)}
+						<span class="effort-chips">
 							<button
 								type="button"
 								class="effort-chip"
-								class:selected={reasoningEffort === lvl}
-								class:unsupported
-								title={unsupported ? `${standardModel.trim()} doesn't accept this; nothing is sent` : undefined}
-								onclick={() => (reasoningEffort = lvl)}>{lvl}</button
+								class:selected={reasoningEffort === null}
+								title="Provider default — no effort is sent"
+								onclick={() => (reasoningEffort = null)}
+								>default{effortDefault !== null ? ` (${effortDefault})` : ''}</button
 							>
-						{/each}
-					</span>
-					<span class="hint">
-						{#if effortNotSent}
-							Not sent on the Anthropic route: thinking is configured per model there. The setting still applies to
-							other providers.
-						{:else if standardCatalogRow?.reasoning_levels?.length === 0}
-							This model takes no reasoning effort, so nothing is sent. The setting still applies to other models.
-						{:else}
-							Sent as <code>reasoning_effort</code> (<code>reasoning.effort</code> on ChatGPT).
-							{standardCatalogRow?.reasoning_levels ? 'Levels from the provider catalog.' : ''} Default sends nothing, so
-							the provider's own default applies. Applied on save.
-						{/if}
-					</span>
-				</div>
-
-				<div class="field">
-					<span class="label-row">
-						<span class="label-name">Sub-agents</span>
-					</span>
-					<div class="subagent-row">
-						<select
-							aria-label="Sub-agent provider"
-							value={subagentProvider}
-							onchange={(e) => onSubagentProviderChange(e.currentTarget.value)}
-						>
-							<option value="">Same as session</option>
-							<option value="hf">Hugging Face</option>
-							{#each providers as p (p.id)}
-								<option value={p.id}>{p.label || p.id}</option>
+							{#each effortChips as lvl (lvl)}
+								{@const unsupported = !effortLevels.includes(lvl)}
+								<button
+									type="button"
+									class="effort-chip"
+									class:selected={reasoningEffort === lvl}
+									class:unsupported
+									title={unsupported ? `${standardModel.trim()} doesn't accept this; nothing is sent` : undefined}
+									onclick={() => (reasoningEffort = lvl)}>{lvl}</button
+								>
 							{/each}
-						</select>
-						{#if subagentProvider !== ''}
-							<input
-								type="text"
-								aria-label="Sub-agent model override"
-								list="subagent-model-suggestions"
-								bind:value={subagentModel}
-								placeholder={subagentProviderDefault || 'provider standard model'}
-								spellcheck="false"
-								autocomplete="off"
-							/>
-							<datalist id="subagent-model-suggestions">
-								{#each subagentModelSuggestions as slug (slug)}
-									<option value={slug}></option>
-								{/each}
-							</datalist>
-						{/if}
+						</span>
+						<span class="hint">
+							{#if effortNotSent}
+								Not sent on the Anthropic route: thinking is configured per model there. The setting still applies to
+								other providers.
+							{:else if standardCatalogRow?.reasoning_levels?.length === 0}
+								This model takes no reasoning effort, so nothing is sent. The setting still applies to other models.
+							{:else}
+								Sent as <code>reasoning_effort</code> (<code>reasoning.effort</code> on ChatGPT).
+								{standardCatalogRow?.reasoning_levels ? 'Levels from the provider catalog.' : ''} Default sends nothing, so
+								the provider's own default applies. Applied on save.
+							{/if}
+						</span>
 					</div>
-					<span class="hint">
-						Model used by <code>task</code> sub-agents; workers (<code>spawn_worker</code>) still use the top model.
-						{#if subagentProvider !== ''}
-							Leave model blank to use that provider's standard model.
-						{/if}
-					</span>
-				</div>
-			</section>
 
-			<section class="catalog">
-				<header class="catalog-header">
-					<span class="catalog-title">
-						Catalog ({editingTier} model)
-					</span>
-					<input
-						type="search"
-						bind:value={modelSearch}
-						placeholder={isHfActive ? 'Filter by name, owner, or provider…' : 'Filter by model id or owner…'}
-						spellcheck="false"
-						autocomplete="off"
-					/>
-					{#if !isHfActive && activeProviderId !== null}
-						{@const id = activeProviderId}
-						<button
-							type="button"
-							class="catalog-refresh"
-							title="Re-fetch /v1/models from this provider"
-							onclick={() => {
-								coder.forgetProviderModels(id);
-								void coder.loadProviderModels(id);
-							}}
-						>
-							Refresh
-						</button>
-					{/if}
-				</header>
-				{#if !isHfActive}
-					<!-- User-added provider: render the flat /v1/models
+					<div class="field">
+						<span class="label-row">
+							<span class="label-name">Sub-agents</span>
+						</span>
+						<div class="subagent-row">
+							<select
+								aria-label="Sub-agent provider"
+								value={subagentProvider}
+								onchange={(e) => onSubagentProviderChange(e.currentTarget.value)}
+							>
+								<option value="">Same as session</option>
+								<option value="hf">Hugging Face</option>
+								{#each subagentProviders as p (p.id)}
+									<option value={p.id}>{p.label || p.id}</option>
+								{/each}
+							</select>
+							{#if subagentProvider !== ''}
+								<input
+									type="text"
+									aria-label="Sub-agent model override"
+									list="subagent-model-suggestions"
+									bind:value={subagentModel}
+									placeholder={subagentProviderDefault || 'provider standard model'}
+									spellcheck="false"
+									autocomplete="off"
+								/>
+								<datalist id="subagent-model-suggestions">
+									{#each subagentModelSuggestions as slug (slug)}
+										<option value={slug}></option>
+									{/each}
+								</datalist>
+							{/if}
+						</div>
+						<span class="hint">
+							Model used by <code>task</code> sub-agents; workers (<code>spawn_worker</code>) still use the top model.
+							{#if subagentProvider !== ''}
+								Leave model blank to use that provider's standard model.
+							{/if}
+						</span>
+					</div>
+				</section>
+
+				<section class="catalog">
+					<header class="catalog-header">
+						<span class="catalog-title">
+							Catalog ({editingTier} model)
+						</span>
+						<input
+							type="search"
+							bind:value={modelSearch}
+							placeholder={isHfActive ? 'Filter by name, owner, or provider…' : 'Filter by model id or owner…'}
+							spellcheck="false"
+							autocomplete="off"
+						/>
+						{#if !isHfActive && activeProviderId !== null}
+							{@const id = activeProviderId}
+							<button
+								type="button"
+								class="catalog-refresh"
+								title="Re-fetch /v1/models from this provider"
+								onclick={() => {
+									coder.forgetProviderModels(id);
+									void coder.loadProviderModels(id);
+								}}
+							>
+								Refresh
+							</button>
+						{/if}
+					</header>
+					{#if !isHfActive}
+						<!-- User-added provider: render the flat /v1/models
 					 list. The picker writes the slug verbatim into
 					 the textbox above; there's no `:provider`
 					 suffix because non-HF routes don't multiplex. -->
-					{#if coder.modelsLoading && providerCatalog === null}
-						<p class="catalog-hint">Loading models from this provider…</p>
-					{:else if providerCatalog === null}
-						<p class="catalog-hint">Open the provider's catalog…</p>
-						<button
-							type="button"
-							class="secondary"
-							onclick={() => activeProviderId !== null && coder.loadProviderModels(activeProviderId)}
-						>
-							Load catalog
-						</button>
-					{:else if providerCatalog.length === 0 && coder.modelsError !== null}
+						{#if coder.modelsLoading && providerCatalog === null}
+							<p class="catalog-hint">Loading models from this provider…</p>
+						{:else if providerCatalog === null}
+							<p class="catalog-hint">Open the provider's catalog…</p>
+							<button
+								type="button"
+								class="secondary"
+								onclick={() => activeProviderId !== null && coder.loadProviderModels(activeProviderId)}
+							>
+								Load catalog
+							</button>
+						{:else if providerCatalog.length === 0 && coder.modelsError !== null}
+							<p class="error">{coder.modelsError}</p>
+							<p class="catalog-hint">
+								You can still type a model id directly into the {editingTier} model field above.
+							</p>
+						{:else if filteredProviderCatalog.length === 0}
+							<p class="catalog-hint">No models match this filter.</p>
+						{:else}
+							<ul class="flat-catalog">
+								{#each filteredProviderCatalog as row (row.id)}
+									{@const picked = (editingTier === 'standard' ? standardModel : cheapModel) === row.id}
+									<li>
+										<button
+											type="button"
+											class="flat-row"
+											class:picked
+											onclick={() => {
+												if (editingTier === 'standard') {
+													standardModel = row.id;
+												} else {
+													cheapModel = row.id;
+												}
+											}}
+										>
+											<div class="flat-row-main">
+												<span class="flat-id">{row.id}</span>
+												{#if row.name && row.name !== row.id}
+													<span class="flat-name">{row.name}</span>
+												{/if}
+												{#if picked}
+													<span class="flat-picked">Picked</span>
+												{/if}
+											</div>
+											<div class="flat-row-meta">
+												{#if row.context_length}
+													<span>{formatContext(row.context_length)} ctx</span>
+												{/if}
+												{#if row.pricing_in_per_million !== null && row.pricing_in_per_million !== undefined}
+													<span>
+														${parseFloat(row.pricing_in_per_million.toFixed(3))}/${parseFloat(
+															(row.pricing_out_per_million ?? row.pricing_in_per_million).toFixed(3),
+														)} per M
+													</span>
+												{/if}
+												{#if row.supports_image_input === false}
+													<span
+														class="no-vision"
+														title="No image input — screenshots and pasted images won't reach this model"
+													>
+														no vision
+													</span>
+												{/if}
+												{#if row.owned_by}
+													<span class="flat-owner">{row.owned_by}</span>
+												{/if}
+											</div>
+										</button>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+					{:else if coder.modelsLoading && coder.routerModels === null}
+						<p class="catalog-hint">Loading models from <code>router.huggingface.co</code>…</p>
+					{:else if coder.routerModels === null && coder.modelsError !== null}
 						<p class="error">{coder.modelsError}</p>
-						<p class="catalog-hint">
-							You can still type a model id directly into the {editingTier} model field above.
-						</p>
-					{:else if filteredProviderCatalog.length === 0}
+						<button type="button" class="secondary" onclick={() => coder.loadModels()}>Retry</button>
+					{:else if filteredModels.length === 0}
 						<p class="catalog-hint">No models match this filter.</p>
 					{:else}
-						<ul class="flat-catalog">
-							{#each filteredProviderCatalog as row (row.id)}
-								{@const picked = (editingTier === 'standard' ? standardModel : cheapModel) === row.id}
-								<li>
+						<ul class="catalog-list">
+							{#each filteredModels as model (model.id)}
+								{@const expanded = expandedModelId === model.id}
+								{@const summary = summaryFor(model)}
+								<li class="model-li" class:expanded>
 									<button
 										type="button"
-										class="flat-row"
-										class:picked
-										onclick={() => {
-											if (editingTier === 'standard') {
-												standardModel = row.id;
-											} else {
-												cheapModel = row.id;
-											}
-										}}
+										class="model-row"
+										aria-expanded={expanded}
+										onclick={() => toggleExpanded(model.id)}
 									>
-										<div class="flat-row-main">
-											<span class="flat-id">{row.id}</span>
-											{#if row.name && row.name !== row.id}
-												<span class="flat-name">{row.name}</span>
-											{/if}
-											{#if picked}
-												<span class="flat-picked">Picked</span>
-											{/if}
-										</div>
-										<div class="flat-row-meta">
-											{#if row.context_length}
-												<span>{formatContext(row.context_length)} ctx</span>
-											{/if}
-											{#if row.pricing_in_per_million !== null && row.pricing_in_per_million !== undefined}
-												<span>
-													${parseFloat(row.pricing_in_per_million.toFixed(3))}/${parseFloat(
-														(row.pricing_out_per_million ?? row.pricing_in_per_million).toFixed(3),
-													)} per M
-												</span>
-											{/if}
-											{#if row.supports_image_input === false}
-												<span
-													class="no-vision"
-													title="No image input — screenshots and pasted images won't reach this model"
-												>
-													no vision
-												</span>
-											{/if}
-											{#if row.owned_by}
-												<span class="flat-owner">{row.owned_by}</span>
-											{/if}
-										</div>
+										<span class="chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+										<span class="model-id">{model.id}</span>
+										{#if !model.supports_tools_anywhere}
+											<span class="no-tools" title="No provider exposes tool calls — won't work as the standard model">
+												no tools
+											</span>
+										{/if}
+										{#if model.supports_image_input === false}
+											<span
+												class="no-vision"
+												title="No image input — screenshots and pasted images won't reach this model"
+											>
+												no vision
+											</span>
+										{/if}
+										<span class="model-summary">
+											{#if summary.context}<span>{summary.context}</span>{/if}
+											<span>{model.providers.length} provider{model.providers.length === 1 ? '' : 's'}</span>
+											{#if summary.priceIn}<span>{summary.priceIn}</span>{/if}
+											{#if summary.priceOut}<span>{summary.priceOut}</span>{/if}
+											{#if summary.throughput}<span class="perf">{summary.throughput}</span>{/if}
+										</span>
 									</button>
+									{#if expanded}
+										<div class="provider-table-wrap">
+											<table class="provider-table">
+												<thead>
+													<tr>
+														<th scope="col">Provider</th>
+														<th scope="col">Context</th>
+														<th scope="col">$ in / out per M</th>
+														<th scope="col">Throughput</th>
+														<th scope="col">TTFT</th>
+														<th scope="col" class="pick-col"></th>
+													</tr>
+												</thead>
+												<tbody>
+													{#each model.providers as provider (provider.provider)}
+														{@const picked = isPickedFor(model, provider)}
+														{@const disabled = editingTier === 'standard' && !provider.supports_tools}
+														<tr class="provider-row" class:picked class:disabled>
+															<td class="provider-name">
+																{provider.provider}
+																{#if !provider.supports_tools}
+																	<span class="cell-flag" title="No tool calls on this route">no tools</span>
+																{/if}
+															</td>
+															<td>{formatContext(provider.context_length)}</td>
+															<td>{formatPriceCell(provider.pricing)}</td>
+															<td>{formatThroughput(provider.throughput)}</td>
+															<td>{formatLatency(provider.first_token_latency_ms)}</td>
+															<td class="pick-col">
+																<button
+																	type="button"
+																	class="pick"
+																	class:picked
+																	onclick={() => pickProvider(model, provider)}
+																	{disabled}
+																	title={disabled
+																		? 'Standard tier requires tool-capable providers'
+																		: picked
+																			? `Currently picked for ${editingTier} tier`
+																			: `Pick for ${editingTier} tier`}
+																>
+																	{picked ? 'Picked' : 'Pick'}
+																</button>
+															</td>
+														</tr>
+													{/each}
+												</tbody>
+											</table>
+										</div>
+									{/if}
 								</li>
 							{/each}
 						</ul>
 					{/if}
-				{:else if coder.modelsLoading && coder.routerModels === null}
-					<p class="catalog-hint">Loading models from <code>router.huggingface.co</code>…</p>
-				{:else if coder.routerModels === null && coder.modelsError !== null}
-					<p class="error">{coder.modelsError}</p>
-					<button type="button" class="secondary" onclick={() => coder.loadModels()}>Retry</button>
-				{:else if filteredModels.length === 0}
-					<p class="catalog-hint">No models match this filter.</p>
-				{:else}
-					<ul class="catalog-list">
-						{#each filteredModels as model (model.id)}
-							{@const expanded = expandedModelId === model.id}
-							{@const summary = summaryFor(model)}
-							<li class="model-li" class:expanded>
-								<button
-									type="button"
-									class="model-row"
-									aria-expanded={expanded}
-									onclick={() => toggleExpanded(model.id)}
-								>
-									<span class="chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
-									<span class="model-id">{model.id}</span>
-									{#if !model.supports_tools_anywhere}
-										<span class="no-tools" title="No provider exposes tool calls — won't work as the standard model">
-											no tools
-										</span>
-									{/if}
-									{#if model.supports_image_input === false}
-										<span
-											class="no-vision"
-											title="No image input — screenshots and pasted images won't reach this model"
-										>
-											no vision
-										</span>
-									{/if}
-									<span class="model-summary">
-										{#if summary.context}<span>{summary.context}</span>{/if}
-										<span>{model.providers.length} provider{model.providers.length === 1 ? '' : 's'}</span>
-										{#if summary.priceIn}<span>{summary.priceIn}</span>{/if}
-										{#if summary.priceOut}<span>{summary.priceOut}</span>{/if}
-										{#if summary.throughput}<span class="perf">{summary.throughput}</span>{/if}
-									</span>
-								</button>
-								{#if expanded}
-									<div class="provider-table-wrap">
-										<table class="provider-table">
-											<thead>
-												<tr>
-													<th scope="col">Provider</th>
-													<th scope="col">Context</th>
-													<th scope="col">$ in / out per M</th>
-													<th scope="col">Throughput</th>
-													<th scope="col">TTFT</th>
-													<th scope="col" class="pick-col"></th>
-												</tr>
-											</thead>
-											<tbody>
-												{#each model.providers as provider (provider.provider)}
-													{@const picked = isPickedFor(model, provider)}
-													{@const disabled = editingTier === 'standard' && !provider.supports_tools}
-													<tr class="provider-row" class:picked class:disabled>
-														<td class="provider-name">
-															{provider.provider}
-															{#if !provider.supports_tools}
-																<span class="cell-flag" title="No tool calls on this route">no tools</span>
-															{/if}
-														</td>
-														<td>{formatContext(provider.context_length)}</td>
-														<td>{formatPriceCell(provider.pricing)}</td>
-														<td>{formatThroughput(provider.throughput)}</td>
-														<td>{formatLatency(provider.first_token_latency_ms)}</td>
-														<td class="pick-col">
-															<button
-																type="button"
-																class="pick"
-																class:picked
-																onclick={() => pickProvider(model, provider)}
-																{disabled}
-																title={disabled
-																	? 'Standard tier requires tool-capable providers'
-																	: picked
-																		? `Currently picked for ${editingTier} tier`
-																		: `Pick for ${editingTier} tier`}
-															>
-																{picked ? 'Picked' : 'Pick'}
-															</button>
-														</td>
-													</tr>
-												{/each}
-											</tbody>
-										</table>
-									</div>
-								{/if}
-							</li>
-						{/each}
-					</ul>
-				{/if}
-			</section>
+				</section>
+			{/if}
 
 			<!-- Web-search subsection. Below the catalog because
 				 it's a one-time key-paste step, not a daily knob —
@@ -2427,10 +2502,16 @@
 		max-width: 820px;
 		width: calc(100% - 32px);
 		max-height: calc(100vh - 32px);
+		overflow-y: auto;
 		display: flex;
 		flex-direction: column;
 		gap: 14px;
 		box-shadow: 0 12px 36px rgba(0, 0, 0, 0.55);
+	}
+	/* On a short window the card scrolls instead of squeezing its
+	   sections into each other. */
+	.card > * {
+		flex-shrink: 0;
 	}
 	header {
 		display: flex;
@@ -2489,7 +2570,6 @@
 	.tier-active > input[type='text'] {
 		border-color: var(--m-accent);
 	}
-	.field input,
 	.effort-chips {
 		display: flex;
 		gap: 0.3rem;
@@ -2500,14 +2580,14 @@
 		border-radius: 999px;
 		border: 1px solid rgba(127, 127, 127, 0.35);
 		background: none;
-		color: var(--fg-muted, #888);
+		color: var(--m-fg-muted);
 		font-size: 0.78rem;
 		cursor: pointer;
 	}
 	.effort-chip.selected {
-		background: var(--accent, #7aa2f7);
-		border-color: var(--accent, #7aa2f7);
-		color: var(--bg, #1a1b26);
+		background: var(--m-accent);
+		border-color: var(--m-accent);
+		color: var(--m-bg);
 		font-weight: 600;
 	}
 	.effort-chip.unsupported {
@@ -2537,6 +2617,8 @@
 	.rot-btn.danger {
 		color: var(--m-danger, #c62828);
 	}
+	.field input:not(.cap-input),
+	.web-key input,
 	.field select {
 		background: var(--m-bg-overlay);
 		border: 1px solid var(--m-border);
@@ -2667,8 +2749,8 @@
 		display: flex;
 		flex-direction: column;
 		gap: 6px;
+		flex: 1 0 240px;
 		min-height: 0;
-		flex: 1;
 	}
 	.catalog-header {
 		display: flex;
@@ -2842,7 +2924,13 @@
 		cursor: not-allowed;
 	}
 
+	/* Pinned, so Save stays in reach while the card scrolls. */
 	footer {
+		position: sticky;
+		bottom: -20px;
+		margin-bottom: -20px;
+		padding: 12px 0 20px;
+		background: var(--m-bg-1);
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
@@ -2876,7 +2964,7 @@
 	.error {
 		margin: 0;
 		font-size: 11px;
-		color: var(--m-error, #d34c4c);
+		color: var(--m-danger);
 	}
 	.web-key {
 		display: flex;
@@ -3088,6 +3176,23 @@
 		color: var(--m-fg-muted);
 		margin: 0;
 	}
+	.hf-signed-out {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--m-space-4);
+	}
+	.hf-signed-out p {
+		margin: 0;
+		color: var(--m-fg-muted);
+		font-size: var(--m-text-sm);
+	}
+	.hf-signed-out .secondary {
+		flex-shrink: 0;
+	}
+	.field[hidden] {
+		display: none;
+	}
 	.provider-tab-flag {
 		font-size: 9px;
 		text-transform: uppercase;
@@ -3175,8 +3280,8 @@
 	}
 	.danger {
 		background: transparent;
-		border: 1px solid var(--m-error, #d34c4c);
-		color: var(--m-error, #d34c4c);
+		border: 1px solid var(--m-danger);
+		color: var(--m-danger);
 		border-radius: 4px;
 		padding: 6px 14px;
 		font-size: 12px;

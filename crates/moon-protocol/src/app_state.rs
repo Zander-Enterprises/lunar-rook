@@ -51,9 +51,9 @@ pub struct AppState {
 	/// users tend to live with it open or closed and resent the panel
 	/// re-jumping to a default height every restart.
 	pub bottom_panel: BottomPanelAppState,
-	/// Whether the files panel (the file tree, at the window's right
-	/// edge) was open at last shutdown.
-	pub files_panel_visible: bool,
+	/// Whether the sidebar (projects, files and git, at the window's
+	/// left edge) was closed at last shutdown.
+	pub side_panel_hidden: bool,
 	/// Per-machine coder state — picks up where the user left off
 	/// without forcing them to navigate the sessions list again.
 	pub coder: CoderAppState,

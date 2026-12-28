@@ -74,6 +74,7 @@
 		type CoderProviderLock,
 		type FileSearchResult,
 		type FleetMember,
+		type ProviderKind,
 		type WorkerLinkState,
 	} from '../protocol';
 	import { textInputUndo } from '../actions/textInputUndo';
@@ -86,6 +87,37 @@
 	// off the global store also means closing the popover doesn't
 	// emit a Svelte re-render of every panel consumer.
 	let modelSettingsOpen = $state(false);
+	let modelSettingsKind = $state<ProviderKind | null>(null);
+	let connecting = $state(false);
+	let connectError = $state<string | null>(null);
+
+	/** `kind` opens that provider's add form. */
+	function openModelSettings(kind: ProviderKind | null): void {
+		modelSettingsKind = kind;
+		modelSettingsOpen = true;
+	}
+
+	async function connect(run: () => Promise<void>): Promise<void> {
+		connecting = true;
+		connectError = null;
+		try {
+			await run();
+		} catch (err) {
+			connectError = formatError(err);
+		} finally {
+			connecting = false;
+		}
+	}
+
+	// Signed in before: just switch to it. Otherwise the sign-in form.
+	async function connectChatGpt(): Promise<void> {
+		const known = coder.modelSettings?.providers.find((p) => p.kind === 'chat_gpt' && p.has_api_key);
+		if (!known) {
+			openModelSettings('chat_gpt');
+			return;
+		}
+		await connect(() => coder.activateProvider(known.id));
+	}
 	let hubSettingsOpen = $state(false);
 
 	// Draft for the sub-agent pop-out's composer. Separate from
@@ -3030,7 +3062,9 @@
 				<button type="button" class="stop" title="Stop turn (Esc)" onclick={() => coder.abort()}>stop</button>
 			{/if}
 
-			{#if coder.signedIn}
+			<!-- Trace sync uploads to a Hugging Face bucket, so it needs
+				 that account whichever provider answers. -->
+			{#if coder.identity}
 				<button
 					type="button"
 					class="icon"
@@ -3043,25 +3077,39 @@
 				>
 					<CloudSyncIcon />
 				</button>
-				<button
-					type="button"
-					class="icon"
-					title="Model settings"
-					aria-label="Model settings"
-					onclick={() => (modelSettingsOpen = true)}
-				>
-					<SettingsIcon />
-				</button>
 			{/if}
+			<button
+				type="button"
+				class="icon"
+				title="Model settings"
+				aria-label="Model settings"
+				onclick={() => (modelSettingsOpen = true)}
+			>
+				<SettingsIcon />
+			</button>
 		</div>
 	</header>
 
 	{#if !coder.signedIn}
 		<div class="empty">
-			<p class="empty-lede">Sign in with Hugging Face to use the AI coder.</p>
-			<button type="button" class="primary" onclick={() => coder.startDeviceFlow()} disabled={coder.startingFlow}>
-				{coder.startingFlow ? 'Requesting code…' : 'Sign in with Hugging Face'}
-			</button>
+			<p class="empty-lede">Use a subscription you already have, an API key, or a model on this machine.</p>
+			<div class="connect">
+				<button
+					type="button"
+					class="primary"
+					disabled={connecting}
+					onclick={() => void connect(() => coder.connectClaudePlan())}
+				>
+					{connecting ? 'Connecting…' : 'Use my Claude subscription'}
+				</button>
+				<button type="button" class="primary" disabled={connecting} onclick={() => void connectChatGpt()}>
+					Use my ChatGPT subscription
+				</button>
+				<button type="button" class="connect-other" onclick={() => openModelSettings(null)}>Something else…</button>
+			</div>
+			{#if connectError !== null}
+				<p class="error" role="alert">{connectError}</p>
+			{/if}
 			{#if coder.signInError && coder.deviceCode === null}
 				<p class="error">{coder.signInError}</p>
 			{/if}
@@ -3570,26 +3618,29 @@
 					>
 						Later
 					</button>
-					<button
-						type="button"
-						class="voice"
-						class:recording={voiceState === 'recording'}
-						disabled={voiceState === 'transcribing'}
-						title={voiceState === 'recording'
-							? 'Stop and transcribe into the composer (Esc to discard)'
-							: voiceState === 'transcribing'
-								? 'Transcribing…'
-								: 'Dictate into the composer'}
-						aria-pressed={voiceState === 'recording'}
-						onclick={() => void toggleVoice()}
-					>
-						<MicIcon size={12} />
-						{#if voiceState === 'recording'}
-							Listening…
-						{:else if voiceState === 'transcribing'}
-							Transcribing…
-						{/if}
-					</button>
+					<!-- Transcription runs on the Hugging Face account. -->
+					{#if coder.identity}
+						<button
+							type="button"
+							class="voice"
+							class:recording={voiceState === 'recording'}
+							disabled={voiceState === 'transcribing'}
+							title={voiceState === 'recording'
+								? 'Stop and transcribe into the composer (Esc to discard)'
+								: voiceState === 'transcribing'
+									? 'Transcribing…'
+									: 'Dictate into the composer'}
+							aria-pressed={voiceState === 'recording'}
+							onclick={() => void toggleVoice()}
+						>
+							<MicIcon size={12} />
+							{#if voiceState === 'recording'}
+								Listening…
+							{:else if voiceState === 'transcribing'}
+								Transcribing…
+							{/if}
+						</button>
+					{/if}
 					{#if showReasoningPick}
 						<span class="reasoning-pick">
 							<button
@@ -3727,7 +3778,13 @@
 {/if}
 
 {#if modelSettingsOpen}
-	<CoderModelSettingsModal onClose={() => (modelSettingsOpen = false)} />
+	<CoderModelSettingsModal
+		addKind={modelSettingsKind}
+		onClose={() => {
+			modelSettingsOpen = false;
+			modelSettingsKind = null;
+		}}
+	/>
 {/if}
 
 {#if hubSettingsOpen}
@@ -4950,6 +5007,21 @@
 		grid-row: 4;
 		grid-column: 1 / -1;
 	}
+	.connect {
+		display: flex;
+		flex-direction: column;
+		gap: var(--m-space-2);
+		width: min(260px, 100%);
+	}
+	.connect-other {
+		height: 32px;
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: var(--m-bg-3);
+		color: var(--m-fg);
+		font-size: var(--m-text-md);
+		cursor: pointer;
+	}
 	.empty-lede {
 		font-size: var(--m-text-md);
 		color: var(--m-fg-muted);
@@ -6104,21 +6176,18 @@
 		grid-row: 5;
 		grid-column: 1 / -1;
 	}
-	/* The prompt and its action row share one rounded box; the border
-	   is the box's, so focus lights the whole control. */
+	/* The prompt and its action row share one filled box; its edge shows
+	   only with the focus. */
 	.composer-box {
 		display: flex;
 		flex-direction: column;
 		background: var(--m-bg-2);
-		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-lg);
+		border: 1px solid transparent;
+		border-radius: 16px;
 		transition: border-color 120ms ease;
 	}
-	.composer-box:hover {
-		border-color: var(--m-border-strong);
-	}
 	.composer-box:focus-within {
-		border-color: var(--m-accent);
+		border-color: var(--m-border-strong);
 	}
 	/* Same fade as under the header, for the transcript's lower edge. */
 	.composer::before {

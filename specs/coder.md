@@ -145,7 +145,7 @@ Scopes asked upfront:
 
 ### Flow
 
-1. User clicks "Sign in with Hugging Face". `moon-coder` `POST`s
+1. User clicks "Sign in with Hugging Face" on that provider's tab in the model settings. `moon-coder` `POST`s
    `https://huggingface.co/oauth/device` with the client id + scopes.
 2. The IDE shows the returned `user_code` in a modal with an "Open in
    browser" button for `verification_uri`.
@@ -2588,8 +2588,9 @@ Panel`) and `Ctrl+L`.
 
 Top-to-bottom: identity (when signed in) → session header →
 transcript → session controls → composer.
-Empty states: "Sign in with Hugging Face" when signed out; identity
-card + "+ New session" when signed in with no session.
+Empty states: "Choose a provider", which opens the model settings, while
+the active provider is unusable ([ADR 0134](decisions/0134-neutral-palette-and-any-provider.md));
+identity card + "+ New session" when it is usable with no session.
 
 ## Frontend ↔ backend boundary
 

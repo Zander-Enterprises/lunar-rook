@@ -1225,9 +1225,11 @@ export type CoderAppState = {
  * ChatGPT plan via the Codex backend: no API key, the keyring slot
  * holds a device-code sign-in and `has_api_key` means "signed in"
  * (ADR 0101). `gemini` is Google's OpenAI-compatible endpoint, the
- * custom wire with an AI Studio key.
+ * custom wire with an AI Studio key. `claude_code` is a Claude plan: turns run
+ * in the user's own `claude` CLI, there is no key, and `base_url` is the
+ * command (ADR 0135).
  */
-export type ProviderKind = 'custom' | 'open_router' | 'anthropic' | 'chat_gpt' | 'gemini';
+export type ProviderKind = 'custom' | 'open_router' | 'anthropic' | 'chat_gpt' | 'gemini' | 'claude_code';
 
 /** A started ChatGPT device-code sign-in. Mirrors `moon_protocol::coder_models::ChatGptDeviceCode`. */
 export type ChatGptDeviceCode = {
@@ -1288,7 +1290,7 @@ export type AppState = {
 	bottom_panel: BottomPanelAppState;
 	/** Whether the files panel (the file tree, at the window's right
 	 * edge) was open at last shutdown. */
-	files_panel_visible: boolean;
+	side_panel_hidden: boolean;
 	coder: CoderAppState;
 	/** How diffs render; narrow panes show unified regardless. */
 	diff_layout: DiffLayout;
@@ -1472,7 +1474,7 @@ export const defaultAppState: AppState = {
 	workspaces: [],
 	theme: 'system',
 	bottom_panel: { visible: false, height: 240 },
-	files_panel_visible: false,
+	side_panel_hidden: false,
 	coder: { last_session_by_folder: {} },
 	diff_layout: 'split',
 };

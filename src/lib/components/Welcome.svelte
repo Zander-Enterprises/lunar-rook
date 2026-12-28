@@ -128,7 +128,7 @@
 		font-size: var(--m-text-md);
 		color: var(--m-fg);
 		background: var(--m-bg-2);
-		border: 1px solid var(--m-border);
+		border: 1px solid transparent;
 		border-radius: var(--m-radius-md);
 		padding: 0 var(--m-space-3);
 		height: 32px;

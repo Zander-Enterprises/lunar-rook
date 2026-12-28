@@ -13,9 +13,11 @@ fn a_write_in_the_project_gets_its_pass_without_a_question() {
 	// A file that is there, a new one, and one in a folder still to make.
 	s.file(&project.join("notes.txt"), "old");
 	for below in ["notes.txt", "new.txt", "deep/er/new.txt"] {
-		policy
-			.judge_write_in_project(&project, below)
-			.unwrap_or_else(|why| panic!("{below}: {why}"));
+		let verdict = policy.judge_write_in_project(&project, below);
+		assert!(
+			matches!(verdict, Ok(super::super::ProjectWrite::Write(_))),
+			"{below}: {verdict:?}"
+		);
 	}
 }
 
@@ -90,4 +92,85 @@ fn a_yes_lapses_when_the_path_was_swapped_while_the_question_was_open() {
 	s.file(&s.home().join(".ssh/id_ed25519"), "key");
 	std::os::unix::fs::symlink(s.home().join(".ssh/id_ed25519"), &path).unwrap();
 	assert!(asked.yes(&policy).is_err(), "a swapped path must not get the pass");
+}
+
+/// The policy as this app uses it: agent files ask.
+fn asking(s: &Scratch) -> super::super::Policy {
+	s.policy().asking_about_agent_files()
+}
+
+#[test]
+fn an_agent_file_in_the_project_asks_where_the_policy_asks_about_them() {
+	use super::super::{ProjectWrite, WhyAsked};
+	let s = Scratch::new("write-agent-file");
+	let project = s.project();
+	let policy = asking(&s);
+	for below in ["AGENTS.md", "sub/CLAUDE.md", ".claude/settings.json", ".mcp.json"] {
+		let asked = match policy.judge_write_in_project(&project, below) {
+			Ok(ProjectWrite::Ask(asked)) => asked,
+			other => panic!("{below} must ask, got {other:?}"),
+		};
+		assert_eq!(asked.why(), WhyAsked::AgentFile);
+		assert_eq!(asked.path(), project.join(below));
+		asked.yes(&policy).expect("a yes gives the pass");
+	}
+	// Every other file in the project still needs no question.
+	assert!(matches!(
+		policy.judge_write_in_project(&project, "notes.txt"),
+		Ok(ProjectWrite::Write(_))
+	));
+}
+
+#[test]
+fn asking_about_agent_files_lifts_no_other_refusal() {
+	let s = Scratch::new("write-agent-file-others");
+	let project = s.project();
+	let policy = asking(&s);
+	s.dir(&project.join(".git"));
+	s.dir(&s.home().join(".ssh"));
+	// The Git side, a name that may hold a sign-in, and out of the folder.
+	for below in [
+		".git/config",
+		".git/hooks/pre-commit",
+		".env",
+		".claude/.env",
+		".claude/.credentials.json",
+		"../other/AGENTS.md",
+	] {
+		assert!(
+			policy.judge_write_in_project(&project, below).is_err(),
+			"{below} must be refused"
+		);
+	}
+	// Outside the project, a private place and a login file stay refused.
+	for path in [s.home().join(".ssh/config"), s.home().join(".bashrc")] {
+		assert!(policy.judge_write_outside(&path).is_err(), "{path:?} must be refused");
+	}
+}
+
+#[test]
+fn an_agent_file_outside_the_project_asks_as_an_agent_file() {
+	use super::super::WhyAsked;
+	let s = Scratch::new("write-agent-file-outside");
+	let elsewhere = s.home().join("Documents/elsewhere");
+	s.dir(&elsewhere);
+	let asked = asking(&s)
+		.judge_write_outside(&elsewhere.join("AGENTS.md"))
+		.expect("asks");
+	assert_eq!(asked.why(), WhyAsked::AgentFile);
+	let plain = asking(&s).judge_write_outside(&elsewhere.join("a.txt")).expect("asks");
+	assert_eq!(plain.why(), WhyAsked::OutsideProject);
+	// Without the switch it is refused, as in Rook.
+	assert!(s.policy().judge_write_outside(&elsewhere.join("AGENTS.md")).is_err());
+}
+
+#[test]
+fn a_yes_to_an_agent_file_lapses_when_asked_of_a_policy_that_refuses_them() {
+	use super::super::ProjectWrite;
+	let s = Scratch::new("write-agent-file-other-policy");
+	let project = s.project();
+	let Ok(ProjectWrite::Ask(asked)) = asking(&s).judge_write_in_project(&project, "AGENTS.md") else {
+		panic!("must ask");
+	};
+	assert!(asked.yes(&s.policy()).is_err());
 }

@@ -135,8 +135,17 @@ const SOURCE_ENDINGS: &[&str] = &[
 /// `listed` made ready to match, all folded: the names, with the usual ones,
 /// apart from the patterns.
 pub(super) fn matchers(listed: &[&str]) -> (Runs, Vec<String>) {
+	matchers_with(listed, true)
+}
+
+/// As `matchers`. Without `settings`, the names of the engines' settings are
+/// left out, also where the home-only list has them.
+fn matchers_with(listed: &[&str], settings: bool) -> (Runs, Vec<String>) {
 	let (patterns, names): (Vec<&str>, Vec<&str>) = listed.iter().partition(|name| name.contains('*'));
-	let usual = HOME_ONLY.into_iter().chain(ENGINE_SETTINGS);
+	let usual = HOME_ONLY
+		.into_iter()
+		.chain(ENGINE_SETTINGS)
+		.filter(|name| settings || !ENGINE_SETTINGS.contains(name));
 	let folded = |pattern: &str| paths::fold(OsStr::new(pattern));
 	(
 		Runs::new(usual.chain(names)),
@@ -149,7 +158,20 @@ pub(super) fn matchers(listed: &[&str]) -> (Runs, Vec<String>) {
 /// of a Git folder.
 pub fn needs_card_by_name(path: &Path) -> bool {
 	static TABLE: LazyLock<(Runs, Vec<String>)> = LazyLock::new(|| matchers(NAMES_THAT_ASK));
-	let (runs, patterns) = &*TABLE;
+	named_in(&TABLE, path)
+}
+
+/// As `needs_card_by_name`, but a name of the engines' settings alone doesn't
+/// count. For a policy that asks the owner about those files instead: what
+/// else the name gives away, such as `.env`, still counts.
+pub fn needs_card_by_name_besides_settings(path: &Path) -> bool {
+	static TABLE: LazyLock<(Runs, Vec<String>)> = LazyLock::new(|| matchers_with(NAMES_THAT_ASK, false));
+	named_in(&TABLE, path)
+}
+
+/// Whether the file at `path` has a name in `table`, or one of the other marks.
+fn named_in(table: &(Runs, Vec<String>), path: &Path) -> bool {
+	let (runs, patterns) = table;
 	let mut names = paths::folded_names(path);
 	let Some(own) = names.pop() else {
 		return false;

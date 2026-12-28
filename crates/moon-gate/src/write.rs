@@ -16,18 +16,42 @@ const WRITE: Tool = Tool {
 	fields: &[("path", Field::Path)],
 };
 
-/// A write outside every project folder that waits for the owner's yes. Only
-/// `yes` turns it into a pass, so a caller can't write without having asked.
+/// What the gate says about a write inside the project folder.
 #[derive(Debug)]
-pub struct OutsideWrite {
+pub enum ProjectWrite {
+	/// It may be written now.
+	Write(Pass),
+	/// The owner must say yes first.
+	Ask(Box<AskedWrite>),
+}
+
+/// Why a write asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhyAsked {
+	/// It is outside every project folder.
+	OutsideProject,
+	/// Agents take their instructions or settings from the file. This comes
+	/// first: it is the more telling reason when both hold.
+	AgentFile,
+}
+
+/// A write that waits for the owner's yes. Only `yes` turns it into a pass,
+/// so a caller can't write without having asked.
+#[derive(Debug)]
+pub struct AskedWrite {
 	path: PathBuf,
+	why: WhyAsked,
 	approval: Approval,
 }
 
-impl OutsideWrite {
+impl AskedWrite {
 	/// The file as the owner must see it: its whole path.
 	pub fn path(&self) -> &Path {
 		&self.path
+	}
+
+	pub fn why(&self) -> WhyAsked {
+		self.why
 	}
 
 	/// The owner said yes to writing exactly this file. It is judged again,
@@ -40,15 +64,24 @@ impl OutsideWrite {
 
 impl Policy {
 	/// Judges a write of `below`, a path inside the project folder `folder`.
-	/// It gets its pass without a question unless a rule refuses it.
-	pub fn judge_write_in_project(&self, folder: &Path, below: &str) -> Result<Pass, Refusal> {
-		self.judge_write(folder, below)?;
-		Ok(Pass(()))
+	/// It gets its pass without a question unless a rule refuses it, or it
+	/// is a file agents take their instructions or settings from and this
+	/// policy asks about those.
+	pub fn judge_write_in_project(&self, folder: &Path, below: &str) -> Result<ProjectWrite, Refusal> {
+		let approval = self.judge_write(folder, below)?;
+		if !approval.agent_file() {
+			return Ok(ProjectWrite::Write(Pass(())));
+		}
+		Ok(ProjectWrite::Ask(Box::new(AskedWrite {
+			path: approval.folder().join(below),
+			why: WhyAsked::AgentFile,
+			approval,
+		})))
 	}
 
 	/// Judges a write of `path`, an absolute path outside every project
 	/// folder, on the PC itself. It is refused, or it waits for a yes.
-	pub fn judge_write_outside(&self, path: &Path) -> Result<OutsideWrite, Refusal> {
+	pub fn judge_write_outside(&self, path: &Path) -> Result<AskedWrite, Refusal> {
 		if !path.is_absolute() {
 			return Err(Refusal::new(format!("{path:?} is not an absolute path")));
 		}
@@ -61,8 +94,13 @@ impl Policy {
 			.and_then(Path::to_str)
 			.ok_or_else(|| unclear(path))?;
 		let approval = self.judge_write(&folder, below)?;
-		Ok(OutsideWrite {
+		let why = match approval.agent_file() {
+			true => WhyAsked::AgentFile,
+			false => WhyAsked::OutsideProject,
+		};
+		Ok(AskedWrite {
 			path: path.to_path_buf(),
+			why,
 			approval,
 		})
 	}

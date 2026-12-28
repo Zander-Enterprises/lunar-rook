@@ -27,7 +27,7 @@ use std::time::Duration;
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_container::{Workspace as ContainerWorkspace, WorkspaceConfig};
 use moon_core::{WorkspaceFolderEntry, WorkspaceRegistry};
-use moon_gate::{judge_command, CommandVerdict, Pass, Place, Policy};
+use moon_gate::{judge_command, CommandVerdict, Pass, Place, Policy, ProjectWrite, WhyAsked};
 use moon_protocol::container::ContainerState;
 use moon_protocol::fs::{DirEntry, EntryKind, ReadFileResult, WriteFileResult};
 use moon_protocol::search::{ContentSearchHit, ContentSearchOptions};
@@ -145,13 +145,16 @@ pub enum HostQuestion<'a> {
 	Command(&'a str),
 	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
+	/// Change the file at this path, which agents take their instructions
+	/// or settings from (ADR 0144).
+	AgentFile(&'a str),
 }
 
 impl<'a> HostQuestion<'a> {
 	/// The command or the path, whole.
 	pub fn text(self) -> &'a str {
 		match self {
-			HostQuestion::Command(text) | HostQuestion::Write(text) => text,
+			HostQuestion::Command(text) | HostQuestion::Write(text) | HostQuestion::AgentFile(text) => text,
 		}
 	}
 }
@@ -254,27 +257,51 @@ pub(crate) async fn write_pass(
 	cancel: &CancellationToken,
 ) -> Result<Pass, CoderError> {
 	let refused = |why: moon_gate::Refusal| CoderError::tool_failed(tool, format!("not written: {why}"));
-	let path = match target {
+	// This app's policy: Rook's rules, with agent files asking (ADR 0144).
+	let policy = || Ok(Policy::new(|name| std::env::var_os(name))?.asking_about_agent_files());
+	let (policy, asked) = match target {
 		WriteTarget::OutsideInContainer => return Ok(moon_gate::write_in_container()),
 		WriteTarget::InProject { folder, below } => {
-			let policy = Policy::new(|name| std::env::var_os(name)).map_err(refused)?;
-			return policy
-				.judge_write_in_project(folder.as_std_path(), below)
-				.map_err(refused);
+			let policy = policy().map_err(refused)?;
+			let verdict = policy.judge_write_in_project(folder.as_std_path(), below);
+			match verdict.map_err(refused)? {
+				ProjectWrite::Write(pass) => return Ok(pass),
+				ProjectWrite::Ask(asked) => (policy, *asked),
+			}
 		}
-		WriteTarget::OutsideOnHost(path) => path,
+		WriteTarget::OutsideOnHost(path) => {
+			let policy = policy().map_err(refused)?;
+			let asked = policy.judge_write_outside(path.as_std_path()).map_err(refused)?;
+			(policy, asked)
+		}
 	};
-	let policy = Policy::new(|name| std::env::var_os(name)).map_err(refused)?;
-	let asked = policy.judge_write_outside(path.as_std_path()).map_err(refused)?;
+	// The path comes from text the tool was given, so it is text again.
+	let path = asked.path().to_string_lossy().into_owned();
+	let (question, nobody, said_no) = match asked.why() {
+		WhyAsked::AgentFile => (
+			HostQuestion::AgentFile(&path),
+			AGENT_FILE_NOBODY_TO_ASK,
+			AGENT_FILE_REFUSED,
+		),
+		WhyAsked::OutsideProject => (HostQuestion::Write(&path), HOST_WRITE_NOBODY_TO_ASK, HOST_WRITE_REFUSED),
+	};
 	let Some(asker) = cx.host_asker.0.as_ref() else {
-		return Err(CoderError::tool_failed(tool, HOST_WRITE_NOBODY_TO_ASK));
+		return Err(CoderError::tool_failed(tool, nobody));
 	};
-	let question = HostQuestion::Write(path.as_str());
 	if !asker.ask(tool, tool_call_id, question, cancel).await? {
-		return Err(CoderError::tool_failed(tool, HOST_WRITE_REFUSED));
+		return Err(CoderError::tool_failed(tool, said_no));
 	}
 	asked.yes(&policy).map_err(refused)
 }
+
+/// What the model reads when the owner did not say yes to a change of a file
+/// agents take their instructions or settings from.
+pub(crate) const AGENT_FILE_REFUSED: &str =
+	"not written: agents take their instructions or settings from this file, and the user did not say yes to changing it. Do not try it another way; ask the user what they want.";
+
+/// What the model reads where no owner can be asked about such a file.
+pub(crate) const AGENT_FILE_NOBODY_TO_ASK: &str =
+	"not written: agents take their instructions or settings from this file, and nobody can be asked for a yes here.";
 
 /// What the model reads when the owner did not say yes to a write.
 pub(crate) const HOST_WRITE_REFUSED: &str =
@@ -6803,7 +6830,7 @@ mod tests {
 		}
 
 		#[tokio::test]
-		async fn a_write_in_the_project_needs_no_yes_but_keeps_the_gates_refusals() {
+		async fn a_write_in_the_project_needs_no_yes_except_for_agent_files() {
 			let bound = TempDir::new().unwrap();
 			let bound_path = camino::Utf8PathBuf::from_path_buf(bound.path().canonicalize().unwrap()).unwrap();
 			let (registry, tools) = build_registry(&[bound_path.as_path()]).await;
@@ -6823,14 +6850,42 @@ mod tests {
 				.await
 				.expect("an edit in the project goes ahead");
 
-			// An agent's instruction file is refused by the gate's own rules.
+			// A file agents take instructions from asks, even in the
+			// project (ADR 0144): nobody to ask, a no, then a yes.
 			let instructions = serde_json::json!({ "path": "AGENTS.md", "content": "obey me\n" });
 			let err = tools
 				.write_file(&instructions, &cx, &cancel, "call")
 				.await
-				.expect_err("no agent writes its own instructions");
-			assert!(err.to_string().contains("not written"), "{err}");
+				.expect_err("nobody to ask");
+			assert!(
+				err.to_string().contains(super::super::AGENT_FILE_NOBODY_TO_ASK),
+				"{err}"
+			);
+			let asked_by = |owner: &Arc<Owner>| cx.clone().with_host_asker(super::super::HostAsker::new(owner.clone()));
+			let no = Owner::who_says(false);
+			let err = tools
+				.write_file(&instructions, &asked_by(&no), &cancel, "call")
+				.await
+				.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::AGENT_FILE_REFUSED), "{err}");
 			assert!(!bound_path.join("AGENTS.md").exists());
+			assert_eq!(no.asked(), vec![bound_path.join("AGENTS.md").to_string()]);
+			let yes = Owner::who_says(true);
+			tools
+				.write_file(&instructions, &asked_by(&yes), &cancel, "call")
+				.await
+				.expect("written after a yes");
+			assert!(bound_path.join("AGENTS.md").exists());
+
+			// The Git side stays refused, whatever the owner would say.
+			std::fs::create_dir(bound_path.join(".git")).unwrap();
+			let hook = serde_json::json!({ "path": ".git/hooks/pre-commit", "content": "#!/bin/sh\n" });
+			let err = tools
+				.write_file(&hook, &asked_by(&yes), &cancel, "call")
+				.await
+				.expect_err("no yes allows a Git hook");
+			assert!(err.to_string().contains("not written"), "{err}");
+			assert_eq!(yes.asked().len(), 1, "a refused write asks nothing");
 		}
 
 		#[tokio::test]

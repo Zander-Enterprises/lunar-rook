@@ -8859,11 +8859,12 @@ mod tests {
 		run_git(&git, dir.path(), &["add", "."]);
 		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
 
-		// Slow but harmless hook.
+		// A slow hook. It makes the second commit's file, so that the first
+		// can't have staged it already, however busy the PC is.
 		let hooks_dir = dir.path().join(".git/hooks");
 		std::fs::create_dir_all(&hooks_dir).unwrap();
 		let hook_path = hooks_dir.join("pre-commit");
-		std::fs::write(&hook_path, "#!/bin/sh\nsleep 0.2\nexit 0\n").unwrap();
+		std::fs::write(&hook_path, "#!/bin/sh\nsleep 0.2\n[ -e b.txt ] || echo second > b.txt\n").unwrap();
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;
@@ -8883,7 +8884,6 @@ mod tests {
 		// usage overlaps. With the mutex, h2 just waits.
 		tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
-		std::fs::write(dir.path().join("b.txt"), "second\n").unwrap();
 		let host2 = host.clone();
 		let h2 = tokio::spawn(async move { host2.git_commit("second commit", false).await });
 

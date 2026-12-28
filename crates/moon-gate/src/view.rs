@@ -4,15 +4,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
-use std::fs::{self, Metadata};
+use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::git_side::{self, GitSide};
-use super::paths::{self, Budget, Lost, Node, PROJECT_CHAT, SMALLER_FOLDER};
+use super::paths::{self, Budget, Details, Lost, Node, PROJECT_CHAT, SMALLER_FOLDER};
 use super::secrets::{settings_link, EngineSettings, Places, Secrets, SignIn};
-use super::{Policy, Refusal};
+use super::{system, Policy, Refusal};
 
 /// The most entries Rook looks at for one start of an engine. More than for a
 /// tool call, since this happens once and covers all the engine may see.
@@ -120,7 +119,7 @@ impl Survey {
 		let mut at = root.to_path_buf();
 		for name in below {
 			let next = at.join(name);
-			let there = next.symlink_metadata();
+			let there = Details::named(&next);
 			let on_the_way = next != path;
 			if !there.is_ok_and(|meta| meta.is_dir() || (meta.is_file() && !on_the_way)) {
 				self.frozen.insert(at);
@@ -189,14 +188,14 @@ impl View {
 	pub fn follow(&self, path: &Path) -> Result<PathBuf, Refusal> {
 		let found = paths::resolve(path).map_err(|lost| lost.refusal(path))?;
 		self.secrets.refuse(path, &found)?;
-		if found.node.is_none() || found.real == Path::new("/") {
+		if found.node.is_none() || found.real.parent().is_none() {
 			return Err(cant_show(path));
 		}
 		Ok(found.real)
 	}
 
 	/// What the sandbox does with an entry met on a walk.
-	pub fn look(&self, path: &Path, meta: &Metadata) -> Result<Look, Refusal> {
+	pub fn look(&self, path: &Path, meta: &Details) -> Result<Look, Refusal> {
 		if self.secrets.holds(path, meta)? {
 			return Ok(Look::LeftOut);
 		}
@@ -211,13 +210,11 @@ impl View {
 		if paths::resolve(path).is_err() {
 			return Ok(Look::LeftOut);
 		}
-		// SAFETY: geteuid only reads.
-		let user = unsafe { libc::geteuid() };
 		Ok(match fs::read_dir(path) {
 			Ok(_) => Look::Shown,
 			Err(e) if e.kind() == ErrorKind::NotFound => Look::Shown,
 			// The engine could make its own folder readable again.
-			Err(_) if meta.uid() == user => Look::LeftOut,
+			Err(_) if system::is_own(meta) => Look::LeftOut,
 			Err(_) => Look::Locked,
 		})
 	}
@@ -339,7 +336,7 @@ impl View {
 		&self,
 		found: &mut Survey,
 		path: &Path,
-		meta: &Metadata,
+		meta: &Details,
 		ended: &dyn Fn() -> bool,
 	) -> Result<(bool, Option<PathBuf>), Refusal> {
 		self.secrets.seek_linked(meta, ended);
@@ -379,7 +376,7 @@ impl View {
 		Ok(found.real)
 	}
 
-	fn guards(&self, path: &Path, meta: &Metadata) -> bool {
+	fn guards(&self, path: &Path, meta: &Details) -> bool {
 		self.git.holds(path, meta.is_dir()) || self.settings.refuse_write(path).is_err()
 	}
 }
@@ -412,9 +409,9 @@ fn walk_budget(way_out: &'static str) -> Budget {
 /// The way out of a limit for a session in `folder`: its chat is a Home chat if
 /// that is the `home` folder itself.
 fn way_out(folder: &Path, home: &Path) -> &'static str {
-	let id = |path: &Path| fs::metadata(path).map(|meta| (meta.dev(), meta.ino()));
+	let id = |path: &Path| paths::identity(path);
 	match (id(folder), id(home)) {
-		(Ok(folder), Ok(home)) if folder == home => PROJECT_CHAT,
+		(Some(folder), Some(home)) if folder == home => PROJECT_CHAT,
 		_ => SMALLER_FOLDER,
 	}
 }

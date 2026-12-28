@@ -15,6 +15,9 @@ use super::paths::{self, fold, is_under, Lost};
 use super::secrets::{Places, Runs};
 use super::Refusal;
 
+/// What people name to switch a file or folder off.
+const NOWHERE: [&str; 3] = ["/dev/null", "nul", "NUL"];
+
 /// Names that belong to Git wherever they are. `.husky` and `.githooks` are
 /// the usual hooks folders inside a project; husky's scripts lie beside the
 /// folder its `core.hooksPath` names. The last three are Mercurial's, whose
@@ -201,7 +204,7 @@ pub fn shared_by_worktree(top: &Path) -> Result<Option<PathBuf>, Refusal> {
 	let [own, shared] = dirs.as_slice() else {
 		return Ok(None);
 	};
-	let (Ok(own), Ok(shared)) = (fs::canonicalize(own), fs::canonicalize(shared)) else {
+	let (Ok(own), Ok(shared)) = (paths::canonical(own), paths::canonical(shared)) else {
 		return Ok(None);
 	};
 	let entry = top.join(".git");
@@ -255,7 +258,7 @@ fn read_config(text: &str) -> Result<Config, String> {
 		let value = read_value(value)?;
 		// An empty value takes back an earlier one, which still counts here.
 		// `/dev/null` is the usual way to switch hooks off.
-		if !value.is_empty() && value != "/dev/null" {
+		if !value.is_empty() && !NOWHERE.contains(&value.as_str()) {
 			list.push(value);
 		}
 	}

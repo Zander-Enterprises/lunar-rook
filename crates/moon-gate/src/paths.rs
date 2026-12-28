@@ -2,15 +2,13 @@
 //! whatever can't be told for sure is an error, and the caller refuses it.
 
 use std::cell::Cell;
-use std::ffi::{CString, OsStr};
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use super::Refusal;
+pub use super::system::{canonical, is_null_device, Details, Id};
+use super::{system, Refusal};
 
 /// The most entries of each kind in `Budget` Rook walks through to judge one
 /// tool call.
@@ -44,22 +42,6 @@ const INVISIBLE: [(char, char); 15] = [
 	('\u{1d173}', '\u{1d17a}'),
 	('\u{e0000}', '\u{e0fff}'),
 ];
-
-/// A file's identity, the same under every name it has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Id {
-	dev: u64,
-	ino: u64,
-}
-
-impl Id {
-	pub fn of(meta: &Metadata) -> Id {
-		Id {
-			dev: meta.dev(),
-			ino: meta.ino(),
-		}
-	}
-}
 
 /// An existing file or folder.
 #[derive(Debug)]
@@ -107,6 +89,14 @@ pub fn is_unseen(c: char) -> bool {
 /// that a card can't show faithfully. A name that isn't UTF-8 reaches Rook
 /// with U+FFFD in it, so that is refused too.
 pub fn vet(text: &str) -> Result<&Path, Refusal> {
+	if let Some(why) = system::misread(text) {
+		return Err(Refusal::new(format!("the path {text:?} {why}")));
+	}
+	vet_text(text)
+}
+
+/// The same for text that isn't all of a path, such as a pattern.
+pub fn vet_text(text: &str) -> Result<&Path, Refusal> {
 	let refuse = |why: &str| Err(Refusal::new(format!("the path {text:?} {why}")));
 	let hidden = |c: char| c == char::REPLACEMENT_CHARACTER || is_unseen(c);
 	if text.is_empty() {
@@ -172,7 +162,7 @@ pub fn leaves(folder: &Path, path: &Path) -> Option<PathBuf> {
 			at.extend(rest.into_iter().rev());
 			return Some(plain(&at));
 		}
-		let Ok(target) = fs::read_link(&at) else {
+		let Ok(target) = system::read_link(&at) else {
 			continue;
 		};
 		// A loop that stays inside: `resolve` refuses it.
@@ -193,7 +183,7 @@ pub fn resolve(path: &Path) -> Result<Found, Lost> {
 	let mut missing = Vec::new();
 	let mut at = path.to_path_buf();
 	let held = loop {
-		match open_path(&at) {
+		match system::open_to_look(&at) {
 			Ok(held) => break held,
 			Err(e) if e.kind() == ErrorKind::NotFound => {}
 			Err(e) => return Err(unclear(e)),
@@ -209,14 +199,14 @@ pub fn resolve(path: &Path) -> Result<Found, Lost> {
 	};
 
 	// The list closes /proc by name, but it can be mounted elsewhere too.
-	if is_proc(&held).map_err(unclear)? {
+	if system::shows_memory(&held).map_err(unclear)? {
 		return Err(Lost::Unclear("it shows other programs' memory".into()));
 	}
-	let meta = held.metadata().map_err(unclear)?;
-	if meta.nlink() == 0 {
+	let meta = system::details_of(&held).map_err(unclear)?;
+	if meta.links == 0 {
 		return Err(Lost::Unclear("it was just deleted".into()));
 	}
-	let mut real = fs::read_link(fd_path(&held)).map_err(unclear)?;
+	let mut real = system::real_path(&held).map_err(unclear)?;
 	if !real.is_absolute() {
 		return Err(Lost::Unclear("it lies outside what Rook can see".into()));
 	}
@@ -227,10 +217,13 @@ pub fn resolve(path: &Path) -> Result<Found, Lost> {
 		let node = Node {
 			id: Id::of(&meta),
 			is_dir: meta.is_dir(),
-			links: meta.nlink(),
+			links: meta.links,
 			_held: held,
 		};
 		return Ok(Found { real, node: Some(node) });
+	}
+	if !meta.is_dir() {
+		return Err(Lost::Unclear("it goes on from a file, not a folder".into()));
 	}
 	real.extend(missing.iter().rev());
 	Ok(Found { real, node: None })
@@ -238,13 +231,7 @@ pub fn resolve(path: &Path) -> Result<Found, Lost> {
 
 /// Which file a path leads to, if it leads to one.
 pub fn identity(path: &Path) -> Option<Id> {
-	fs::metadata(path).ok().map(|meta| Id::of(&meta))
-}
-
-/// Whether `path` leads to the null device, which some name or link to where
-/// no file should be kept. By identity, not by name: a link to it is it too.
-pub fn is_null_device(path: &Path) -> bool {
-	identity(path).is_some_and(|found| identity(Path::new("/dev/null")) == Some(found))
+	Details::followed(path).ok().map(|meta| meta.id)
 }
 
 /// The identities of a real path and of every folder above it, so a secret
@@ -252,7 +239,7 @@ pub fn is_null_device(path: &Path) -> bool {
 pub fn ids_above(real: &Path) -> Result<Vec<Id>, Refusal> {
 	let mut ids = Vec::new();
 	for path in real.ancestors() {
-		match path.symlink_metadata() {
+		match Details::named(path) {
 			Ok(meta) => ids.push(Id::of(&meta)),
 			Err(e) if e.kind() == ErrorKind::NotFound => {}
 			Err(e) => return Err(unreadable(path, &e)),
@@ -274,12 +261,12 @@ pub fn is_under(path: &Path, root: &Path) -> bool {
 /// A name without letter case. Upper case first, so letters with several
 /// lower-case forms come out alike.
 pub fn fold(name: &OsStr) -> String {
-	#[cfg(test)]
+	#[cfg(all(test, unix))]
 	FOLDS.set(FOLDS.get() + 1);
 	name.to_string_lossy().to_uppercase().to_lowercase()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 thread_local! {
 		/// How often this thread folded a name, to test what a search costs.
 		pub static FOLDS: Cell<usize> = const { Cell::new(0) };
@@ -395,7 +382,7 @@ pub fn links_in(folder: &Path) -> io::Result<Vec<PathBuf>> {
 /// its last name. A missing target counts by name, since an engine could make
 /// it. A link that can't be followed for another reason is an error.
 pub fn follow(link: &Path) -> Result<Vec<PathBuf>, Refusal> {
-	match fs::canonicalize(link) {
+	match canonical(link) {
 		Ok(target) => Ok(vec![target]),
 		Err(e) if e.kind() == ErrorKind::NotFound => follow_dead(link),
 		Err(e) => Err(unreadable(link, &e)),
@@ -414,7 +401,7 @@ fn follow_dead(link: &Path) -> Result<Vec<PathBuf>, Refusal> {
 			.ancestors()
 			.find(|path| path.symlink_metadata().is_ok())
 			.unwrap_or(at.as_path());
-		let mut target = dead.with_file_name(fs::read_link(dead).map_err(odd)?);
+		let mut target = dead.with_file_name(system::read_link(dead).map_err(odd)?);
 		target.extend(at.iter().skip(dead.iter().count()));
 		let mut found = resolve(&target);
 		if matches!(found, Err(Lost::Unclear(_))) {
@@ -452,7 +439,7 @@ fn climb(path: &Path) -> Result<PathBuf, Refusal> {
 			}
 			part => {
 				out.push(part);
-				match fs::canonicalize(&out) {
+				match canonical(&out) {
 					Ok(real) => out = real,
 					Err(e) if e.kind() == ErrorKind::NotFound => {}
 					Err(e) => return Err(unreadable(&out, &e)),
@@ -465,7 +452,7 @@ fn climb(path: &Path) -> Result<PathBuf, Refusal> {
 
 /// Whether `link` leads in a circle, so that no program can open it.
 pub fn is_loop(link: &Path) -> bool {
-	fs::metadata(link).is_err_and(|e| e.raw_os_error() == Some(libc::ELOOP))
+	fs::metadata(link).is_err_and(|e| system::is_circle(&e))
 }
 
 /// Finds what a link leads to.
@@ -489,7 +476,7 @@ pub fn with_links(path: &Path, follow: &Follow) -> Result<Vec<PathBuf>, Refusal>
 }
 
 /// Looks at one entry, and names the folder to enter for it, if any.
-type Visit<'a> = dyn FnMut(&Path, &Metadata) -> Result<Option<PathBuf>, Refusal> + 'a;
+type Visit<'a> = dyn FnMut(&Path, &Details) -> Result<Option<PathBuf>, Refusal> + 'a;
 
 /// Shows `visit` everything below `start` and enters the folders it returns.
 pub fn walk(start: &Path, budget: &Entries, visit: &mut Visit<'_>) -> Result<(), Refusal> {
@@ -503,7 +490,7 @@ pub fn walk(start: &Path, budget: &Entries, visit: &mut Visit<'_>) -> Result<(),
 		for entry in entries {
 			budget.spend(&folder)?;
 			let path = entry.map_err(|e| unreadable(&folder, &e))?.path();
-			let meta = match path.symlink_metadata() {
+			let meta = match Details::named(&path) {
 				Ok(meta) => meta,
 				Err(e) if e.kind() == ErrorKind::NotFound => continue,
 				Err(e) => return Err(unreadable(&path, &e)),
@@ -517,11 +504,7 @@ pub fn walk(start: &Path, budget: &Entries, visit: &mut Visit<'_>) -> Result<(),
 /// The text of a settings file, or None if there is none. Never waits on a
 /// pipe left in its place.
 pub fn read_small(path: &Path) -> Result<Option<String>, Refusal> {
-	let opened = OpenOptions::new()
-		.read(true)
-		.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-		.open(path);
-	let file = match opened {
+	let file = match system::open_at_once(path) {
 		Ok(file) => file,
 		Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
 		Err(e) => return Err(unreadable(path, &e)),
@@ -542,13 +525,6 @@ pub fn unreadable(path: &Path, error: &io::Error) -> Refusal {
 	Refusal::new(format!("Rook can't check {path:?}: {error}"))
 }
 
-/// Opens a path only to look at it. The kernel refuses the special links in
-/// /proc (`self/root`, `<pid>/cwd`, `self/fd/N`): they would lead Rook
-/// somewhere else than the engine.
-fn open_path(path: &Path) -> io::Result<File> {
-	open_how(path, libc::O_PATH, libc::RESOLVE_NO_MAGICLINKS)
-}
-
 /// What whoever asked can do about a file that changed meanwhile.
 pub const ASK_AGAIN: &str = " Ask for it again";
 
@@ -557,15 +533,13 @@ pub const ASK_AGAIN: &str = " Ask for it again";
 /// no link, so the kernel is told to follow none.
 pub fn open_judged(real: &Path, node: Option<&Node>) -> Result<Option<File>, Refusal> {
 	let changed = || Refusal::new(format!("{real:?} changed while Rook looked at it.{ASK_AGAIN}"));
-	// A pipe put there meanwhile must not keep Rook waiting.
-	let flags = libc::O_RDONLY | libc::O_NONBLOCK | libc::O_NOCTTY;
-	let file = match open_how(real, flags, libc::RESOLVE_NO_SYMLINKS) {
+	let file = match system::open_unlinked(real) {
 		Ok(file) => file,
 		Err(e) if e.kind() == ErrorKind::NotFound && node.is_none() => return Ok(None),
 		Err(e) if e.kind() == ErrorKind::NotFound => return Err(changed()),
 		Err(e) => return Err(unreadable(real, &e)),
 	};
-	let meta = file.metadata().map_err(|e| unreadable(real, &e))?;
+	let meta = system::details_of(&file).map_err(|e| unreadable(real, &e))?;
 	let is_judged = node.is_some_and(|node| node.id == Id::of(&meta));
 	if !is_judged || !meta.is_file() {
 		return Err(changed());
@@ -575,45 +549,5 @@ pub fn open_judged(real: &Path, node: Option<&Node>) -> Result<Option<File>, Ref
 
 /// Opens the folder at the real path `real`, only to hold it, following no link.
 pub fn open_real_folder(real: &Path) -> io::Result<File> {
-	let flags = libc::O_PATH | libc::O_DIRECTORY;
-	open_how(real, flags, libc::RESOLVE_NO_SYMLINKS)
-}
-
-fn open_how(path: &Path, flags: i32, resolve: u64) -> io::Result<File> {
-	let name = CString::new(path.as_os_str().as_bytes())?;
-	// SAFETY: open_how holds only integers, for which zero is valid.
-	let mut how: libc::open_how = unsafe { std::mem::zeroed() };
-	how.flags = (flags | libc::O_CLOEXEC) as u64;
-	how.resolve = resolve;
-	// SAFETY: name and how outlive the call, and the size is how's own.
-	let fd = unsafe {
-		libc::syscall(
-			libc::SYS_openat2,
-			libc::AT_FDCWD,
-			name.as_ptr(),
-			&raw const how,
-			size_of::<libc::open_how>(),
-		)
-	};
-	if fd < 0 {
-		return Err(io::Error::last_os_error());
-	}
-	// SAFETY: the kernel just gave Rook this descriptor, and nothing else owns it.
-	Ok(unsafe { File::from_raw_fd(fd as i32) })
-}
-
-/// Whether a file belongs to a procfs, wherever that is mounted.
-fn is_proc(file: &File) -> io::Result<bool> {
-	// SAFETY: statfs holds only integers, for which zero is valid.
-	let mut info: libc::statfs = unsafe { std::mem::zeroed() };
-	// SAFETY: the descriptor is open, and info outlives the call.
-	if unsafe { libc::fstatfs(file.as_raw_fd(), &raw mut info) } != 0 {
-		return Err(io::Error::last_os_error());
-	}
-	Ok(info.f_type == libc::PROC_SUPER_MAGIC)
-}
-
-/// The path the kernel gives an open file, to read where it really is.
-fn fd_path(file: &File) -> PathBuf {
-	PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+	system::open_folder(real)
 }

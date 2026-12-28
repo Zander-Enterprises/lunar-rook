@@ -188,6 +188,13 @@
 		modelSettingsOpen = true;
 	}
 
+	$effect(() => {
+		if (coder.settingsWanted !== null) {
+			openModelSettings(coder.settingsWanted);
+			coder.settingsWanted = null;
+		}
+	});
+
 	async function connect(run: () => Promise<void>): Promise<void> {
 		connecting = true;
 		connectError = null;

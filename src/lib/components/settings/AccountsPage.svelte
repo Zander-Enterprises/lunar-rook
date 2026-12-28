@@ -8,6 +8,8 @@
 	import { formatError } from '../../protocol';
 	import type { ChatGptAccount, ChatGptDeviceCode, CoderProviderConfig, ProviderKind } from '../../protocol';
 
+	import CloudProjects from './CloudProjects.svelte';
+
 	type Props = {
 		/** Open straight on this kind's form. */
 		addKind: ProviderKind | null;
@@ -27,6 +29,8 @@
 	const PRESETS: readonly Preset[] = [
 		// Turns run in the user's own `claude` (ADR 0135), so its address is the command.
 		{ kind: 'claude_code', label: 'Claude', base_url: 'claude', key: null },
+		// A model server like Ollama's, with OpenCode doing the work (ADR 0156).
+		{ kind: 'open_code', label: 'OpenCode', base_url: 'http://localhost:11434/v1', key: null },
 		{ kind: 'chat_gpt', label: 'ChatGPT', base_url: 'https://chatgpt.com/backend-api/codex', key: null },
 		{
 			kind: 'open_router',
@@ -71,7 +75,7 @@
 
 	const accounts = $derived(coder.modelSettings === null ? [] : distinctAccounts(coder.modelSettings));
 	const hasClaude = $derived(accounts.some((p) => p.kind === 'claude_code'));
-	const hasOllama = $derived(accounts.some((p) => p.base_url === OLLAMA.base_url));
+	const hasOllama = $derived(accounts.some((p) => p.kind === 'custom' && p.base_url === OLLAMA.base_url));
 
 	onMount(() => {
 		if (addKind !== null) {
@@ -96,6 +100,9 @@
 	function status(account: CoderProviderConfig): string {
 		if (account.kind === 'claude_code') {
 			return 'Your Claude plan, through Claude Code';
+		}
+		if (account.kind === 'open_code') {
+			return `OpenCode with ${account.base_url}`;
 		}
 		if (account.kind === 'chat_gpt') {
 			const who = whoIs[account.id];
@@ -315,6 +322,7 @@
 			</button>
 		</div>
 	</section>
+	<CloudProjects />
 {:else}
 	{@const preset = PRESETS.find((p) => p.kind === draft?.kind)}
 	{@const hasKey = accounts.find((p) => p.id === draft?.id)?.has_api_key ?? false}
@@ -331,7 +339,7 @@
 			<span>Name</span>
 			<input type="text" bind:value={draft.label} spellcheck="false" autocomplete="off" />
 		</label>
-		{#if draft.kind === 'custom'}
+		{#if draft.kind === 'custom' || draft.kind === 'open_code'}
 			<label class="field">
 				<span>Address</span>
 				<input
@@ -347,6 +355,11 @@
 			<p class="hint">
 				Uses your Claude Pro or Max plan through the Claude Code on this computer, with the sign-in it already has. This
 				app never sees that sign-in. If it isn't signed in yet, run <code>claude</code> in a terminal first.
+			</p>
+		{:else if draft.kind === 'open_code'}
+			<p class="hint">
+				The OpenCode on this computer does the work, in this app's sandbox, with a model of this server. The server has
+				to run on a computer of yours and need no key, like Ollama.
 			</p>
 		{:else if draft.kind === 'chat_gpt'}
 			{#if code !== null}

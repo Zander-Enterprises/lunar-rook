@@ -27,6 +27,7 @@
 		type WorkerChild,
 	} from '../sessionGroups';
 	import { sessionDismissals } from '../sessionDismissals.svelte';
+	import { screen } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import SessionRenameInput from './SessionRenameInput.svelte';
 	import ArchiveIcon from './icons/ArchiveIcon.svelte';
@@ -166,7 +167,8 @@
 				header: null,
 			}));
 		}
-		const active = rolledUpRows.filter(
+		const shown = screen.current === 'opencode' ? rolledUpRows.filter((row) => row.session.open_code) : rolledUpRows;
+		const active = shown.filter(
 			(row) =>
 				!row.session.archived || row.state === 'running' || row.state === 'awaiting' || row.activeWorkers.length > 0,
 		);

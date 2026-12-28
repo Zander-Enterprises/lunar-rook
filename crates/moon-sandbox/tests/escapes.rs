@@ -55,6 +55,8 @@ impl Scene {
 		let job = Job {
 			folders: &[folder],
 			readable: &[],
+			writable: &[],
+			env: &[],
 			locked: &[],
 			cwd: folder,
 			program: &["bash", "-c", &line],
@@ -268,6 +270,8 @@ async fn a_repository_led_to_other_settings_before_runs_no_command() {
 	let job = Job {
 		folders: &[&scene.project],
 		readable: &[],
+		writable: &[],
+		env: &[],
 		locked: &[],
 		cwd: &scene.project,
 		program: &["true"],
@@ -291,6 +295,8 @@ async fn work_goes_on_in_a_project_and_all_its_worktrees_at_once() {
 		let job = Job {
 			folders: &[project, &one, &after],
 			readable: &[],
+			writable: &[],
+			env: &[],
 			locked: &[],
 			cwd,
 			program: &[

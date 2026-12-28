@@ -2,6 +2,7 @@
 //! `coder:event` channel.
 
 use camino::Utf8PathBuf;
+use moon_coder::shipped_models::ShippedModels;
 use moon_coder::{
 	AttachWorkerOutcome, CoderHandle, CoderStatus, DeviceCode, DisconnectWorkerOutcome, FleetMember, HfIdentity,
 	ImageAttachment, PromptResponse, RerunToolOutcome, RevertedMessage, SessionSummary, UnqueuedSteer, WorkerLinkState,
@@ -10,6 +11,7 @@ use moon_core::app_state as app_state_store;
 use moon_core::session as core_session;
 use moon_protocol::coder_hub::{CoderHubBucket, HubNamespace, HubUploadAllSummary};
 use moon_protocol::coder_mcp::{McpServerConfig, McpServerStatus};
+use moon_protocol::coder_memory::MemoryNote;
 use moon_protocol::coder_models::{
 	ChatGptAccount, ChatGptDeviceCode, CoderModelSettings, CoderProviderConfig, CoderProviderLock, OpenRouterCredits,
 	ProviderModelSummary, ProviderProbeResult, RouterModel,
@@ -160,7 +162,7 @@ pub async fn coder_suggest_branch_name(app: &AppCore, message: String) -> Result
 	let diff = entry.host.git_diff_summary().await.unwrap_or_default();
 	app
 		.coder
-		.suggest_branch_name(&message, &diff)
+		.suggest_branch_name(&entry.folder.path, &message, &diff)
 		.await
 		.map_err(MoonError::from)
 }
@@ -183,7 +185,7 @@ pub async fn coder_suggest_commit_message(
 	};
 	app
 		.coder
-		.suggest_commit_message(&message, &diff)
+		.suggest_commit_message(&entry.folder.path, &message, &diff)
 		.await
 		.map_err(MoonError::from)
 }
@@ -213,7 +215,8 @@ pub async fn coder_suggest_terminal_command(
 	// Git context is best-effort: a non-git folder (or no active
 	// folder at all) just means the model gets less to work with,
 	// not a hard error — a Ctrl+K request might be a plain `ls`.
-	if let Ok(entry) = app.workspaces.require_active_folder().await {
+	let folder = app.workspaces.require_active_folder().await.ok();
+	if let Some(entry) = &folder {
 		if let Ok(branch) = entry.host.git_branch().await {
 			ctx.git_branch = branch.name.unwrap_or_default();
 		}
@@ -223,7 +226,7 @@ pub async fn coder_suggest_terminal_command(
 	}
 	app
 		.coder
-		.suggest_terminal_command(&request, &ctx)
+		.suggest_terminal_command(folder.as_ref().map(|entry| entry.folder.path.as_str()), &request, &ctx)
 		.await
 		.map_err(MoonError::from)
 }
@@ -1336,7 +1339,9 @@ pub async fn coder_save_provider(app: &AppCore, config: CoderProviderConfig) -> 
 		if let Some(existing) = s.coder.providers.iter_mut().find(|p| p.id == cfg.id) {
 			*existing = cfg;
 		} else {
+			let known = s.coder.providers.clone();
 			s.coder.providers.push(cfg);
+			ShippedModels::shipped().fill_new(&mut s.coder.providers, &known);
 		}
 		(s.coder.providers.clone(), s.coder.active_provider.clone())
 	})
@@ -1385,9 +1390,12 @@ pub async fn coder_delete_provider(app: &AppCore, id: String) -> Result<(), Moon
 			s.coder.subagent_model = None;
 		}
 		s.coder.model_list.retain(|pick| !is_deleted(pick));
-		for job in &mut s.coder.job_models {
+		// A job left without a model by this follows the defaults again.
+		s.coder.job_models.retain_mut(|job| {
+			let had_models = !job.models.is_empty();
 			job.models.retain(|pick| !is_deleted(pick));
-		}
+			!had_models || !job.models.is_empty()
+		});
 		for provider in &mut s.coder.providers {
 			if points_at_deleted(&provider.subagent_model) {
 				provider.subagent_model = None;
@@ -1652,6 +1660,25 @@ pub async fn coder_remove_skill(app: &AppCore, name: String) -> Result<Vec<Skill
 	app.coder.remove_skill(&name).map_err(MoonError::from)
 }
 
+/// What the user asked to have remembered (ADR 0155).
+pub async fn coder_list_notes(app: &AppCore) -> Result<Vec<MemoryNote>, MoonError> {
+	Ok(app.coder.notes())
+}
+
+pub async fn coder_forget_note(app: &AppCore, id: String) -> Result<Vec<MemoryNote>, MoonError> {
+	app.coder.forget_note(&id).map_err(MoonError::from)
+}
+
+/// The projects whose text may go to cloud models (ADR 0154).
+pub async fn coder_cloud_projects(app: &AppCore) -> Result<Vec<String>, MoonError> {
+	Ok(app.coder.cloud_projects())
+}
+
+/// Takes the user's yes for a project back.
+pub async fn coder_forget_cloud_project(app: &AppCore, project: String) -> Result<Vec<String>, MoonError> {
+	app.coder.forget_cloud_project(&project).map_err(MoonError::from)
+}
+
 /// The user's own instructions for the agent in this workspace, as
 /// the settings dialog edits them.
 pub async fn coder_get_workspace_instructions(app: &AppCore) -> Result<String, MoonError> {
@@ -1874,6 +1901,10 @@ crate::commands! {
 	coder_look_for_skills([app] link: String),
 	coder_add_skills([app] paths: Vec<String>),
 	coder_remove_skill([app] name: String),
+	coder_list_notes([app]),
+	coder_forget_note([app] id: String),
+	coder_cloud_projects([app]),
+	coder_forget_cloud_project([app] project: String),
 	coder_get_workspace_instructions([app]),
 	coder_set_workspace_instructions([app] text: String),
 	coder_slack_status([app]),

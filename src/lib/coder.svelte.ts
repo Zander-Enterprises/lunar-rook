@@ -1164,6 +1164,9 @@ export class CoderPanelState {
 		await Promise.all(missing.map((p) => this.loadProviderModels(p.id)));
 	}
 
+	/** The account form another screen wants the chat to open. */
+	settingsWanted = $state<ProviderKind | null>(null);
+
 	/** The models to choose from (ADR 0139). */
 	get offeredModels(): ListedModel[] {
 		const settings = this.modelSettings;
@@ -1921,6 +1924,9 @@ export class CoderPanelState {
 	 *  a coordinator bound / unbound a folder, so the workspace
 	 *  snapshot needs re-adopting. `null` until registered. */
 	#onWorkspaceFoldersChanged: (() => Promise<void>) | null = null;
+
+	/** Shows a short message in the window. `null` until registered. */
+	#onNotice: ((message: string) => void) | null = null;
 
 	/** Guard against the recursive loop: opening a worktree session
 	 *  fires `#onWorktreeSessionOpen` → `state.setActiveFolder` →
@@ -2875,6 +2881,10 @@ export class CoderPanelState {
 	 *  snapshot after a coordinator bound or unbound a folder. */
 	registerWorkspaceFoldersChangedCallback(cb: () => Promise<void>): void {
 		this.#onWorkspaceFoldersChanged = cb;
+	}
+
+	registerNoticeCallback(cb: (message: string) => void): void {
+		this.#onNotice = cb;
 	}
 
 	/** Pick the session to show for the active folder's worktree
@@ -3915,6 +3925,11 @@ export class CoderPanelState {
 		// not folder-scoped: the workspace snapshot is what changed.
 		if (envelope.event.kind === 'workspace_folders_changed') {
 			void this.#onWorkspaceFoldersChanged?.();
+			return;
+		}
+		if (envelope.event.kind === 'remembered') {
+			const { saved, refused } = envelope.event;
+			this.#onNotice?.(saved === null ? `Not remembered. ${refused ?? ''}` : `Remembered: ${saved}`);
 			return;
 		}
 		// Workspace/global model settings or providers changed (from

@@ -256,6 +256,7 @@ pub(super) async fn run_claude_code_turn(
 		let effort = models.effort_for_override(&model, picked_effort.as_deref());
 		(model, entry.base_url.clone(), effort)
 	};
+	state.inference.cloud().check()?;
 	crate::claude_cli::check_signed_in(&program).await?;
 
 	let routing_path = session_routing_path(state, rt, folder_path).await;
@@ -339,6 +340,10 @@ pub(super) async fn run_claude_code_turn(
 	}
 	if state.tools.sandbox.takes(&folder_entry) {
 		notes.push(SANDBOX_NOTE.to_owned());
+	}
+	let remembered = state.notes_for(&routing_path).await;
+	if !remembered.is_empty() {
+		notes.push(remembered);
 	}
 	if !notes.is_empty() {
 		args.extend(["--append-system-prompt".to_owned(), notes.join("\n\n")]);
@@ -453,7 +458,7 @@ pub(super) async fn run_claude_code_turn(
 	outcome
 }
 
-async fn persist_header(rt: &Arc<SessionRuntime>) {
+pub(super) async fn persist_header(rt: &Arc<SessionRuntime>) {
 	let (dir, header) = {
 		let session = rt.session.lock().await;
 		(session.session_dir.clone(), session.header.clone())
@@ -469,7 +474,7 @@ async fn persist_header(rt: &Arc<SessionRuntime>) {
 /// The user messages after the last assistant or tool message: what
 /// Claude Code hasn't seen yet. A retry after a failed turn re-sends
 /// the same ones.
-fn unanswered_user_messages(messages: &[ChatMessage]) -> Vec<(String, Vec<ImageAttachment>)> {
+pub(super) fn unanswered_user_messages(messages: &[ChatMessage]) -> Vec<(String, Vec<ImageAttachment>)> {
 	let mut out = Vec::new();
 	for message in messages.iter().rev() {
 		match message {
@@ -564,7 +569,7 @@ fn user_line((text, images): &(String, Vec<ImageAttachment>)) -> Value {
 
 /// The conversation before the unanswered messages, when it happened
 /// on another provider: Claude Code's new session knows none of it.
-fn earlier_conversation(messages: &[ChatMessage]) -> Option<String> {
+pub(super) fn earlier_conversation(messages: &[ChatMessage]) -> Option<String> {
 	let answered = messages.len() - messages.iter().rev().take_while(|m| !is_reply(m)).count();
 	let lines: Vec<String> = messages[..answered]
 		.iter()
@@ -875,7 +880,7 @@ async fn write_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Re
 }
 
 /// Keeps the last few kilobytes of stderr for error messages.
-fn collect_stderr(stderr: Option<tokio::process::ChildStderr>) -> Arc<std::sync::Mutex<String>> {
+pub(super) fn collect_stderr(stderr: Option<tokio::process::ChildStderr>) -> Arc<std::sync::Mutex<String>> {
 	let tail = Arc::new(std::sync::Mutex::new(String::new()));
 	let Some(mut stderr) = stderr else {
 		return tail;
@@ -902,7 +907,7 @@ fn collect_stderr(stderr: Option<tokio::process::ChildStderr>) -> Arc<std::sync:
 }
 
 /// Claude Code's stream, translated into moon-ide events and records.
-struct TurnTranslator {
+pub(super) struct TurnTranslator {
 	state: Arc<CoderState>,
 	rt: Arc<SessionRuntime>,
 	sink: FolderEventSink,
@@ -910,7 +915,7 @@ struct TurnTranslator {
 	results: usize,
 	/// Claude Code announced its session (`system/init`).
 	started_session: bool,
-	model: String,
+	pub(super) model: String,
 	/// The assistant message being built, keyed by Claude's message
 	/// id: Claude Code sends one `assistant` line per content block.
 	current: Option<AssistantRow>,
@@ -933,7 +938,12 @@ struct AssistantRow {
 }
 
 impl TurnTranslator {
-	fn new(state: Arc<CoderState>, rt: Arc<SessionRuntime>, sink: FolderEventSink, provider_id: String) -> Self {
+	pub(super) fn new(
+		state: Arc<CoderState>,
+		rt: Arc<SessionRuntime>,
+		sink: FolderEventSink,
+		provider_id: String,
+	) -> Self {
 		Self {
 			state,
 			rt,
@@ -1006,7 +1016,12 @@ impl TurnTranslator {
 		})
 	}
 
-	fn stream_event(&mut self, event: &Value) {
+	/// Whether the tool call `id` is shown and has no result yet.
+	pub(super) fn knows_call(&self, id: &str) -> bool {
+		self.tool_started.contains_key(id)
+	}
+
+	pub(super) fn stream_event(&mut self, event: &Value) {
 		if event.get("type").and_then(Value::as_str) != Some("content_block_delta") {
 			return;
 		}
@@ -1045,7 +1060,7 @@ impl TurnTranslator {
 		}
 	}
 
-	async fn assistant(&mut self, message: &Value) {
+	pub(super) async fn assistant(&mut self, message: &Value) {
 		let claude_id = message.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
 		if let Some(model) = message.get("model").and_then(Value::as_str) {
 			if !model.starts_with('<') {
@@ -1123,7 +1138,7 @@ impl TurnTranslator {
 
 	/// Closes the assistant message in progress: final event, record,
 	/// and its place in the in-memory transcript.
-	async fn finish_assistant(&mut self) {
+	pub(super) async fn finish_assistant(&mut self) {
 		let Some(row) = self.current.take() else {
 			return;
 		};
@@ -1166,7 +1181,7 @@ impl TurnTranslator {
 		});
 	}
 
-	async fn tool_results(&mut self, message: &Value) {
+	pub(super) async fn tool_results(&mut self, message: &Value) {
 		let Some(blocks) = message.get("content").and_then(Value::as_array) else {
 			return;
 		};
@@ -1242,7 +1257,7 @@ impl TurnTranslator {
 		Err(CoderError::Internal(text))
 	}
 
-	async fn usage(&mut self, usage: &Value, model_usage: Option<&Value>) {
+	pub(super) async fn usage(&mut self, usage: &Value, model_usage: Option<&Value>) {
 		let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
 		let cache_read = n("cache_read_input_tokens");
 		let cache_creation = n("cache_creation_input_tokens");
@@ -1548,6 +1563,14 @@ cat > /dev/null
 	/// Sets up a workspace whose active provider is a Claude plan, with
 	/// `script` standing in for `claude`.
 	async fn claude_workspace(script: &str) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
+		let made = new_claude_workspace(script).await;
+		let project = made.0.active_folder().await.unwrap();
+		made.0.state.inference.cloud().allow(&project).unwrap();
+		made
+	}
+
+	/// The same before the user allowed the project for cloud models.
+	async fn new_claude_workspace(script: &str) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
 		// Every stand-in is signed in, and names chats without logging it.
 		let script = script.replacen(
 			"#!/bin/sh\n",
@@ -2152,6 +2175,85 @@ cat > /dev/null
 			reply.contains("\"behavior\":\"allow\"") && reply.contains("ls -la"),
 			"{reply}"
 		);
+	}
+
+	#[tokio::test]
+	async fn a_projects_text_goes_to_claude_only_after_the_owners_yes_which_lasts() {
+		// Answers each message, as Claude Code does.
+		let script = r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+while read -r line; do
+	printf '%s\n' "$line" >> "$(dirname "$0")/stdin.log"
+	echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+done
+"#;
+		let (coder, claude_home, _dirs, _) = new_claude_workspace(script).await;
+		let project = coder.active_folder().await.unwrap();
+		let mut events = coder.subscribe();
+		coder.send("what is here?".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, is_card).await;
+		let Some(CoderEvent::ToolCall { id, args, .. }) = seen.last() else {
+			panic!("no card: {seen:?}");
+		};
+		assert!(host_command::is_host_command_card(id), "only the owner can answer it");
+		let question = args.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
+		assert!(question.contains("Claude") && question.contains(&project), "{question}");
+		answer_card(&coder, id, "run", "no").await;
+		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::Error { .. })).await;
+		assert!(format!("{seen:?}").contains("nothing was sent"), "{seen:?}");
+		assert!(!claude_home.join("stdin.log").exists(), "Claude never started");
+		assert!(coder.cloud_projects().is_empty());
+		// A small request in the background doesn't ask, it is refused.
+		let suggested = coder.suggest_commit_message(&project, "", "+a line").await;
+		assert!(matches!(suggested, Err(CoderError::CloudNotAllowed)), "{suggested:?}");
+
+		coder.send("and now?".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, is_card).await;
+		let Some(CoderEvent::ToolCall { id, .. }) = seen.last() else {
+			panic!("no card: {seen:?}");
+		};
+		answer_card(&coder, id, "run", "yes").await;
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		assert_eq!(coder.cloud_projects(), std::slice::from_ref(&project));
+
+		coder.send("once more".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		assert!(!seen.iter().any(is_card), "asked once for a project");
+		coder.forget_cloud_project(&project).unwrap();
+		coder.send("after taking it back".into(), Vec::new()).await.unwrap();
+		wait_for(&mut events, is_card).await;
+	}
+
+	#[tokio::test]
+	async fn only_the_users_own_words_are_remembered_and_later_chats_are_told() {
+		let (coder, claude_home, _dirs, session) = claude_workspace(FAKE_CLAUDE).await;
+		let mut events = coder.subscribe();
+		let is_done = |e: &CoderEvent| matches!(e, CoderEvent::TurnComplete);
+		let words = "remember that I use pnpm";
+		coder.send_to(&session.id, words.into(), Vec::new()).await.unwrap();
+		wait_for(&mut events, is_done).await;
+		assert!(coder.notes().is_empty(), "a message the app sent");
+
+		coder
+			.send_to_as_user(&session.id, words.into(), Vec::new())
+			.await
+			.unwrap();
+		let seen = wait_for(&mut events, is_done).await;
+		let is_told =
+			|e: &CoderEvent| matches!(e, CoderEvent::Remembered { saved: Some(text), .. } if text == "I use pnpm");
+		assert!(seen.iter().any(is_told), "{seen:?}");
+		let project = coder.active_folder().await;
+		assert_eq!(coder.notes()[0].project, project);
+
+		coder
+			.send("remember: tabs, not spaces".into(), Vec::new())
+			.await
+			.unwrap();
+		wait_for(&mut events, is_done).await;
+		let args = std::fs::read_to_string(claude_home.join("args.log")).unwrap();
+		let last = args.lines().last().unwrap();
+		assert!(last.contains(r#"["tabs, not spaces","I use pnpm"]"#), "{last}");
+		assert!(!args.lines().next().unwrap().contains("asked to have remembered"));
 	}
 
 	#[tokio::test]

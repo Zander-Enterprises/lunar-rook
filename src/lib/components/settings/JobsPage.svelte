@@ -27,6 +27,9 @@
 
 	const settings = $derived(coder.modelSettings);
 	const listed = $derived(coder.offeredModels);
+	/** What the models that ship are called, for the jobs left to them. */
+	const defaultsName = $derived(settings?.defaults?.name ?? '');
+	const own = $derived((settings?.job_models ?? []).map((chosen) => chosen.job));
 
 	const keyOf = (ref: ModelRef): string => JSON.stringify([ref.account, ref.model]);
 	const refOf = (key: string): ModelRef => {
@@ -77,6 +80,9 @@
 			Add it under Models.
 		</p>
 	</div>
+	{#if own.length > 0 && defaultsName !== ''}
+		<button type="button" onclick={() => void save((now) => ({ ...now, job_models: [] }))}>Use {defaultsName}</button>
+	{/if}
 </div>
 
 {#if settings !== null}
@@ -101,7 +107,7 @@
 		{@const others = listed.filter((model) => !chosen.some((ref) => sameModel(settings, ref, model)))}
 		<section aria-label={name}>
 			<h4>{name}</h4>
-			<p class="hint">{hint}</p>
+			<p class="hint">{hint}{own.includes(job) || chosen.length === 0 ? '' : ` From ${defaultsName}.`}</p>
 			<div class="rows">
 				{#each chosen as ref, place (keyOf(ref))}
 					{@const model = known(settings, ref)}

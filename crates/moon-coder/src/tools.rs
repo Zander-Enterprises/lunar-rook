@@ -147,6 +147,8 @@ pub enum HostQuestion<'a> {
 	Command(&'a str),
 	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
+	/// Send this project's text to a cloud model (ADR 0154).
+	Cloud { project: &'a str, service: &'a str },
 	/// Change the file at this path, which agents take their instructions
 	/// or settings from (ADR 0144).
 	AgentFile(&'a str),
@@ -157,6 +159,7 @@ impl<'a> HostQuestion<'a> {
 	pub fn text(self) -> &'a str {
 		match self {
 			HostQuestion::Command(text) | HostQuestion::Write(text) | HostQuestion::AgentFile(text) => text,
+			HostQuestion::Cloud { project, .. } => project,
 		}
 	}
 }
@@ -1463,6 +1466,19 @@ impl ToolRegistry {
 		cx: &ToolContext,
 		tool: &'static str,
 	) -> Result<ResolvedTarget, CoderError> {
+		let target = self.find_target(raw, cx, tool).await?;
+		if let ResolvedTarget::InWorkspace { folder, .. } = &target {
+			let project = crate::cloud::project_of(&folder.folder);
+			if !crate::cloud::may_show(project) {
+				return Err(CoderError::OtherProjectNotAllowed {
+					project: project.to_owned(),
+				});
+			}
+		}
+		Ok(target)
+	}
+
+	async fn find_target(&self, raw: &str, cx: &ToolContext, tool: &'static str) -> Result<ResolvedTarget, CoderError> {
 		let folders = self.workspaces.folders().await;
 		let active_name = cx.folder.folder.name.as_str();
 		let path = Utf8Path::new(raw);
@@ -2945,6 +2961,22 @@ impl ToolRegistry {
 		}))
 	}
 
+	/// Whether a program in the sandbox may write the file at the absolute `path`
+	/// without asking: it is in an open project and not one that agents take
+	/// instructions from, or it is the sandbox's own.
+	pub(crate) async fn sandbox_writes_freely(&self, path: &Utf8Path) -> bool {
+		let folders = self.workspaces.folders().await;
+		let Some((folder, below)) = match_bound_folder_root(&folders, path) else {
+			return has_its_own(path);
+		};
+		let policy = Policy::new(|name| std::env::var_os(name));
+		let verdict = policy.and_then(|policy| {
+			let policy = policy.asking_about_agent_files();
+			policy.judge_write_in_project(Path::new(&folder.folder.path), &below)
+		});
+		matches!(verdict, Ok(ProjectWrite::Write(_)))
+	}
+
 	/// Gets the gate's pass for a write another program will make on the
 	/// host, at the absolute `path`: Claude Code, which never writes in
 	/// the container (ADR 0146). Inside a bound folder it is judged as a
@@ -2998,7 +3030,7 @@ impl ToolRegistry {
 		Ok((write_pass(tool, cx, target, tool_call_id, cancel).await?, in_container))
 	}
 
-	async fn write_file(
+	pub(crate) async fn write_file(
 		&self,
 		args: &Value,
 		cx: &ToolContext,
@@ -6410,6 +6442,35 @@ mod tests {
 
 			tools.slack().set_token_for_tests(None);
 			assert!(slack_tools(&tools).is_empty());
+		}
+
+		#[tokio::test]
+		async fn a_cloud_models_agent_reads_no_project_the_user_has_not_allowed() {
+			use crate::cloud::{sending, CloudProjects, Source};
+
+			let (paths, _dirs, _terminals, tools) = harness(2).await;
+			for path in &paths {
+				std::fs::write(path.join("a.txt"), "words").unwrap();
+			}
+			let cx = cx_for(&tools, 0).await;
+			let list = TempDir::new().unwrap();
+			let cloud = CloudProjects::new(list.path().join("list.json"));
+			let from = Source::Project(paths[0].to_string());
+			let read = |of: usize| {
+				let args = serde_json::json!({ "path": paths[of].join("a.txt") });
+				let (tools, cx) = (&tools, &cx);
+				async move { tools.read_file(&args, cx).await.map_err(|err| err.to_string()) }
+			};
+			let to_cloud = |of| sending(from.clone(), Some(cloud.clone()), read(of));
+			assert!(to_cloud(0).await.is_ok(), "the chat's own project");
+			let refused = to_cloud(1).await.unwrap_err();
+			assert!(refused.contains("hasn't allowed"), "{refused}");
+			assert!(
+				sending(from.clone(), None, read(1)).await.is_ok(),
+				"a model of their own"
+			);
+			cloud.allow(paths[1].as_str()).unwrap();
+			assert!(to_cloud(1).await.is_ok(), "allowed since");
 		}
 
 		#[tokio::test]

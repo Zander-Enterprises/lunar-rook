@@ -19,6 +19,7 @@ import type {
 	SlackStatus,
 	ChatGptAccount,
 	ChatGptDeviceCode,
+	MemoryNote,
 	OfferedSkill,
 	OpenRouterCredits,
 	Skill,
@@ -576,6 +577,12 @@ export const ipc = {
 		lookForSkills: (link: string) => call<OfferedSkill[]>('coder_look_for_skills', { link }),
 		addSkills: (paths: string[]) => call<Skill[]>('coder_add_skills', { paths }),
 		removeSkill: (name: string) => call<Skill[]>('coder_remove_skill', { name }),
+		/** What the user asked to have remembered (ADR 0155). */
+		listNotes: () => call<MemoryNote[]>('coder_list_notes'),
+		forgetNote: (id: string) => call<MemoryNote[]>('coder_forget_note', { id }),
+		/** The projects whose text may go to cloud models (ADR 0154). */
+		cloudProjects: () => call<string[]>('coder_cloud_projects'),
+		forgetCloudProject: (project: string) => call<string[]>('coder_forget_cloud_project', { project }),
 
 		/** The user's own instructions for the agent in this workspace,
 		 * part of every session's system prompt. */

@@ -3,15 +3,18 @@ import {
 	defaultIsUsable,
 	distinctAccounts,
 	hubCatalog,
+	isLocalUrl,
 	modelName,
 	modelsForJob,
+	newestOpenCodeChat,
 	offeredModels,
+	openCodeModel,
 	sameModel,
 	toPick,
 	withDefaultModel,
 	withModelsForJob,
 } from './modelList';
-import type { CoderModelSettings, CoderProviderConfig, ProviderModelSummary } from './protocol';
+import type { CoderModelSettings, CoderProviderConfig, CoderSessionSummary, ProviderModelSummary } from './protocol';
 
 function provider(id: string, over: Partial<CoderProviderConfig> = {}): CoderProviderConfig {
 	return {
@@ -58,13 +61,33 @@ describe('models for a job', () => {
 		expect(modelsForJob(both, 'images')).toEqual([]);
 	});
 
-	it('drops a job without models', () => {
-		const chosen = withModelsForJob(settings(), '3d', [astra]);
-		expect(withModelsForJob(chosen, '3d', []).job_models).toEqual([]);
+	it('follows what ships until the user changes the job, also to nothing', () => {
+		const defaults = {
+			name: 'Test Defaults',
+			model_list: [],
+			job_models: [
+				{ job: '3d' as const, models: [toPick(astra)] },
+				{ job: 'coding' as const, models: [toPick(opus)] },
+			],
+		};
+		const untouched = settings({ defaults });
+		expect(modelsForJob(untouched, '3d')).toEqual([astra]);
+		const emptied = withModelsForJob(untouched, '3d', []);
+		expect(modelsForJob(emptied, '3d')).toEqual([]);
+		expect(modelsForJob(emptied, 'coding')).toEqual([opus]);
+		expect(modelsForJob({ ...emptied, job_models: [] }, '3d')).toEqual([astra]);
 	});
 });
 
 describe('offeredModels', () => {
+	it('starts with the models that ship, and fills in accounts they leave out', () => {
+		const other = provider('o', { standard_model: 'theirs' });
+		const defaults = { name: 'D', model_list: [toPick({ account: 'c1', model: 'sonnet' })], job_models: [] };
+		const automatic = settings({ providers: [claude, other], defaults });
+		const catalog = { c1: rows('opus', 'sonnet') };
+		expect(offeredModels(automatic, catalog, false).map((m) => m.model)).toEqual(['sonnet', 'theirs']);
+	});
+
 	it('offers single Claude versions only once they are added', () => {
 		const catalog = { c1: rows('opus', 'claude-opus-5-6') };
 		const automatic = settings({ providers: [claude] });
@@ -177,4 +200,68 @@ it('lists a Hugging Face model once per host that can call tools', () => {
 		},
 	]);
 	expect(catalog).toEqual([{ model: 'org/m:fast', name: 'm on fast', detail: '200k context' }]);
+});
+
+describe('OpenCode', () => {
+	const ollama = 'http://localhost:11434/v1';
+	const openCode = provider('oc', { kind: 'open_code', base_url: ollama, has_api_key: false });
+
+	it('starts chats on its account’s model, else on the first of its models listed', () => {
+		expect(openCodeModel(settings())).toBeNull();
+		expect(openCodeModel(settings({ providers: [provider('p', { standard_model: 'm' })] }))).toBeNull();
+		expect(openCodeModel(settings({ providers: [openCode] }))).toBeNull();
+		const listed = [toPick({ account: 'p', model: 'other' }), toPick({ account: 'oc', model: 'qwen' })];
+		expect(openCodeModel(settings({ providers: [openCode], model_list: listed }))).toEqual({
+			account: 'oc',
+			model: 'qwen',
+		});
+		const chosen = { ...openCode, standard_model: 'gemma' };
+		expect(openCodeModel(settings({ providers: [chosen], model_list: listed }))?.model).toBe('gemma');
+	});
+
+	it('goes back to its newest chat, and to no other', () => {
+		const chat = (id: string, at: number, over: Partial<CoderSessionSummary> = {}): CoderSessionSummary => ({
+			id,
+			title: id,
+			created_at_ms: at,
+			updated_at_ms: at,
+			...over,
+		});
+		expect(newestOpenCodeChat([chat('plain', 9)])).toBeNull();
+		const chats = [
+			chat('old', 1, { open_code: true }),
+			chat('new', 5, { open_code: true }),
+			chat('archived', 7, { open_code: true, archived: true }),
+			chat('plain', 9),
+		];
+		expect(newestOpenCodeChat(chats)).toBe('new');
+	});
+});
+
+describe('isLocalUrl', () => {
+	it('knows the user’s own computers', () => {
+		for (const url of [
+			'http://localhost:11434/v1',
+			'localhost:8080/v1',
+			'http://127.0.0.1',
+			'http://[::1]:8080',
+			'http://192.168.1.20:11434',
+			'http://100.64.0.1',
+			'http://mini.example.ts.net/v1',
+			'http://mini.local',
+		]) {
+			expect(isLocalUrl(url), url).toBe(true);
+		}
+		for (const url of [
+			'https://openrouter.ai/api/v1',
+			'http://localhost:x@example.com',
+			'http://localhost.example.com',
+			'http://100.128.0.1',
+			'http://172.32.0.1',
+			'claude',
+			'',
+		]) {
+			expect(isLocalUrl(url), url).toBe(false);
+		}
+	});
 });

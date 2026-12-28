@@ -1229,7 +1229,7 @@ export type CoderAppState = {
  * in the user's own `claude` CLI, there is no key, and `base_url` is the
  * command (ADR 0135).
  */
-export type ProviderKind = 'custom' | 'open_router' | 'anthropic' | 'chat_gpt' | 'gemini' | 'claude_code';
+export type ProviderKind = 'custom' | 'open_router' | 'anthropic' | 'chat_gpt' | 'gemini' | 'claude_code' | 'open_code';
 
 /** A started ChatGPT device-code sign-in. Mirrors `moon_protocol::coder_models::ChatGptDeviceCode`. */
 export type ChatGptDeviceCode = {
@@ -1970,6 +1970,7 @@ export type CoderEvent =
 	| { kind: 'session_list_changed' }
 	| { kind: 'workspace_folders_changed' }
 	| { kind: 'folder_summary_ready'; folder: string; description: string }
+	| { kind: 'remembered'; saved: string | null; refused: string | null }
 	| {
 			kind: 'subagent_spawned';
 			tool_call_id: string;
@@ -2180,6 +2181,8 @@ export type CoderSessionSummary = {
 	committed_branch?: string | null;
 	/** The coordinator that spawned this session, for a worker. */
 	orchestrator_session_id?: string | null;
+	/** Its turns run in OpenCode (ADR 0156). */
+	open_code?: boolean;
 	/**
 	 * True when the session's newest conversational record is a
 	 * persisted turn error — the last turn failed and nothing has
@@ -2277,6 +2280,10 @@ export type CoderModelSettings = {
 	/** The models for each kind of work handed off (ADR 0150). Absent on
 	 *  write = leave the saved ones alone. */
 	job_models?: JobModels[] | null;
+	/** What ships with the app, for these accounts (ADR 0152): holds for
+	 *  a job that isn't in `job_models`, and while `model_list` is empty.
+	 *  Read-only. */
+	defaults?: ModelDefaults | null;
 	/** Effective standard-model slug the next round-trip will use,
 	 *  after the runner's fallback chain (active provider's pick →
 	 *  HF pick → hardcoded default). Read-only: filled by the
@@ -2316,12 +2323,20 @@ export type OfferedSkill = {
 	is_added: boolean;
 };
 
+/** A note the user asked to have remembered (ADR 0155), for one project or
+ *  for all. Mirrors `moon_protocol::coder_memory::MemoryNote`. */
+export type MemoryNote = { id: string; text: string; project: string | null };
+
 /** A kind of work an agent hands off (ADR 0150). Mirrors
  *  `moon_protocol::coder_models::ModelJob`. */
 export type ModelJob = 'coding' | 'research' | '3d' | 'images' | 'visuals';
 
 /** The models for one kind of work, the preferred one first. */
 export type JobModels = { job: ModelJob; models: SubagentModelPick[] };
+
+/** The models that ship with the app. Mirrors
+ *  `moon_protocol::coder_models::ModelDefaults`. */
+export type ModelDefaults = { name: string; model_list: SubagentModelPick[]; job_models: JobModels[] };
 
 /** Result of `coder_probe_provider`. Mirrors
  *  `moon_protocol::coder_models::ProviderProbeResult`. */

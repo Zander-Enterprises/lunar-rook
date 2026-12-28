@@ -5,6 +5,8 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { coder } from './coder.svelte';
 import { ipc } from './ipc';
 import { formatError, type CoderSessionSummary } from './protocol';
+import { openCodeModel } from './modelList';
+import { screen } from './screen.svelte';
 import { workspace } from './state.svelte';
 
 // A session is associated with a **branch** (ADR 0028): the branch
@@ -117,5 +119,10 @@ export function revealComposer(): void {
 
 export async function startNewSession(): Promise<void> {
 	await coder.newSession();
+	const settings = coder.modelSettings;
+	const model = screen.current === 'opencode' && settings !== null ? openCodeModel(settings) : null;
+	if (model !== null) {
+		await coder.chooseModel(model);
+	}
 	revealComposer();
 }

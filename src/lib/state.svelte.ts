@@ -2079,6 +2079,7 @@ class WorkspaceState {
 		// A coordinator bound or unbound a folder (ADR 0044) — every
 		// UI-driven bind returns a snapshot from its own command, but an
 		// agent-driven one has no round trip to piggyback on.
+		coder.registerNoticeCallback((message) => this.flash(message));
 		coder.registerWorkspaceFoldersChangedCallback(async () => {
 			try {
 				const ws = await ipc.workspace.active();

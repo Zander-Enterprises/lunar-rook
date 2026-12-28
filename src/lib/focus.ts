@@ -24,7 +24,7 @@ export function regionOrder(): Region[] {
 		return ['status'];
 	}
 	// The sessions beside the chat have no focus of their own to give.
-	if (screen.current === 'chat') {
+	if (screen.isChat) {
 		return ['coder', 'status'];
 	}
 	const list: Region[] = [];

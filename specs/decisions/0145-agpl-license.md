@@ -1,4 +1,4 @@
-# ADR 0141: Lunar Rook is licensed AGPL-3.0-or-later
+# ADR 0145: Lunar Rook is licensed AGPL-3.0-or-later
 
 ## Context
 

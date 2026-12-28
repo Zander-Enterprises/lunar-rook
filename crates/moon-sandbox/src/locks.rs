@@ -105,8 +105,13 @@ impl<'a> Locks<'a> {
 	/// folder `project`.
 	fn lock_repository(&mut self, real: &Path, shown: &Path, project: &Path, folder: &Path) -> io::Result<()> {
 		let settings = Settings::read(&real.join("config"));
-		for path in settings.names(real, project) {
-			self.lock_named(&path, project, folder)?;
+		for path in &settings.hooks {
+			let path = resolved(project, path);
+			self.lock_named(&path, project, folder, |path| fs::create_dir_all(path))?;
+		}
+		for path in &settings.more {
+			let path = resolved(real, path);
+			self.lock_named(&path, project, folder, make_file)?;
 		}
 		if !self.repositories.insert(shown.to_path_buf()) {
 			return Ok(());
@@ -138,13 +143,19 @@ impl<'a> Locks<'a> {
 
 	/// Locks a file or folder in the project that Git's settings name. One that
 	/// isn't there is made first, or an agent could make it.
-	fn lock_named(&mut self, path: &Path, project: &Path, folder: &Path) -> io::Result<()> {
+	fn lock_named(
+		&mut self,
+		path: &Path,
+		project: &Path,
+		folder: &Path,
+		make: fn(&Path) -> io::Result<()>,
+	) -> io::Result<()> {
 		let Ok(below) = path.strip_prefix(project) else {
 			// Outside the project a command can't write.
 			return Ok(());
 		};
 		if path.symlink_metadata().is_err() {
-			fs::create_dir_all(path)?;
+			make(path)?;
 		}
 		self.pin(project, folder, below);
 		Ok(())
@@ -194,8 +205,12 @@ fn is_itself(path: &Path) -> bool {
 	path.canonicalize().is_ok_and(|found| found == path)
 }
 
-/// Makes an empty file, if there is none.
+/// Makes an empty file, if there is none. Git reads one as no settings, but
+/// stops at a folder in its place.
 fn make_file(path: &Path) -> io::Result<()> {
+	if let Some(folder) = path.parent() {
+		fs::create_dir_all(folder)?;
+	}
 	fs::OpenOptions::new().append(true).create(true).open(path).map(drop)
 }
 
@@ -271,19 +286,15 @@ impl Settings {
 		}
 		settings
 	}
-
-	/// The files and folders named, for the repository `git` of `project`.
-	fn names(&self, git: &Path, project: &Path) -> Vec<PathBuf> {
-		let hooks = self.hooks.iter().map(|path| resolved(project, path));
-		let more = self.more.iter().map(|path| resolved(git, path));
-		hooks.chain(more).collect()
-	}
 }
 
-/// `path` from `folder`, without the `..` in it. It may not be there yet.
+/// `path` from `folder`, without the `..` in it. It may not be there yet. Git
+/// reads a `~` in front as the home folder.
 fn resolved(folder: &Path, path: &Path) -> PathBuf {
+	let in_home = path.strip_prefix("~").ok().zip(std::env::home_dir());
+	let path = in_home.map_or(folder.join(path), |(below, home)| home.join(below));
 	let mut found = PathBuf::new();
-	for part in folder.join(path).components() {
+	for part in path.components() {
 		match part {
 			Component::ParentDir => _ = found.pop(),
 			Component::CurDir => {}

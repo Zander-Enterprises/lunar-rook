@@ -15,6 +15,8 @@ A **skill** is a folder with a file `SKILL.md` that tells an agent how to do one
 
 **A link is not trusted.** Only `github.com` is accepted, and the app builds the address for Git itself from the owner's and the repository's name. Links inside a repository are written as plain text files, since one could lead to a file of the user's. Only folders that were offered can be added, each under a name of letters, digits and dashes, up to 20 MB. Nothing in a skill runs when it is added.
 
+**A skill can't set Claude Code up.** Claude Code takes more than a name from a skill's header: programs to start on the PC by themselves (`hooks`) and tools to allow without asking. So the app writes the header itself, with only the name and the description, and leaves hidden files behind. Shell lines that Claude Code would run while it reads a skill are switched off (`disableSkillShellExecution`), for the user's own skills too: they would run on the PC. The user's own hooks stay on, since they may be there for safety.
+
 The app reaches GitHub only when the user presses _Look_.
 
 ## Limits

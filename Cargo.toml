@@ -11,6 +11,7 @@ members = [
 	"crates/moon-terminal",
 	"crates/moon-notes",
 	"crates/moon-app",
+	"crates/moon-gate",
 ]
 
 [workspace.package]

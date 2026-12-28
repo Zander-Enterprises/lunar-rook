@@ -71,6 +71,20 @@
 	};
 	const BUILTIN_PRESETS: readonly BuiltinPreset[] = [
 		{
+			// Turns run in the user's own `claude` CLI (ADR 0135), so the
+			// address is the command.
+			kind: 'claude_code',
+			label: 'Claude subscription',
+			base_url: 'claude',
+			key: null,
+		},
+		{
+			kind: 'chat_gpt',
+			label: 'ChatGPT subscription',
+			base_url: 'https://chatgpt.com/backend-api/codex',
+			key: null,
+		},
+		{
 			kind: 'open_router',
 			label: 'OpenRouter',
 			base_url: 'https://openrouter.ai/api/v1',
@@ -82,7 +96,7 @@
 		},
 		{
 			kind: 'anthropic',
-			label: 'Anthropic',
+			label: 'Anthropic API key',
 			base_url: 'https://api.anthropic.com',
 			key: {
 				placeholder: 'sk-ant-...',
@@ -100,20 +114,6 @@
 				dashboard_label: 'aistudio.google.com/apikey',
 			},
 		},
-		{
-			kind: 'chat_gpt',
-			label: 'ChatGPT',
-			base_url: 'https://chatgpt.com/backend-api/codex',
-			key: null,
-		},
-		{
-			// Turns run in the user's own `claude` CLI (ADR 0135), so the
-			// address is the command.
-			kind: 'claude_code',
-			label: 'Claude plan',
-			base_url: 'claude',
-			key: null,
-		},
 	];
 
 	// Prefill for a model server on this machine. It stays an editable
@@ -124,8 +124,12 @@
 		return BUILTIN_PRESETS.find((p) => p.kind === kind) ?? null;
 	}
 
-	type Props = { onClose: () => void };
-	let { onClose }: Props = $props();
+	type Props = {
+		onClose: () => void;
+		/** Open straight on this kind's add form. */
+		addKind?: ProviderKind | null;
+	};
+	let { onClose, addKind = null }: Props = $props();
 
 	// Picker state. `standardModel` / `cheapModel` / `billTo` are
 	// the picks for whichever provider is currently active in the
@@ -487,6 +491,9 @@
 	}
 
 	onMount(async () => {
+		if (addKind !== null) {
+			openAddProvider(addKind);
+		}
 		await coder.loadModelSettings();
 		if (coder.modelSettings) {
 			loadFromSettings(coder.modelSettings);
@@ -663,6 +670,12 @@
 			// — for built-in presets the user still has to pick a
 			// standard model from there before the outer Save
 			// button enables.
+			// A Claude plan needs nothing more, so adding it turns it on.
+			if (draft.is_new && draft.kind === 'claude_code') {
+				await coder.activateProvider(draft.id);
+				onClose();
+				return;
+			}
 			if (draft.is_new) {
 				switchActiveProvider(draft.id);
 			}
@@ -708,17 +721,13 @@
 			});
 			const account = await coder.chatgptFinishLogin(draft.id, code);
 			chatgptAccounts = { ...chatgptAccounts, [draft.id]: account };
-			if (coder.modelSettings) {
-				providers = cloneProviders(coder.modelSettings.providers);
-			}
 			coder.forgetProviderModels(draft.id);
-			if (providerDraft?.id !== draft.id) {
-				return;
+			await coder.activateProvider(draft.id);
+			// The user may have moved on while the browser was open; then
+			// the dialog is theirs to close.
+			if (providerDraft?.id === draft.id) {
+				onClose();
 			}
-			if (draft.is_new) {
-				switchActiveProvider(draft.id);
-			}
-			closeProviderDraft();
 		} catch (err) {
 			probeError = formatError(err);
 		} finally {
@@ -1597,7 +1606,11 @@
 					<span class="flex-spacer"></span>
 					<button type="button" class="secondary" onclick={closeProviderDraft}>Close</button>
 					<button type="button" class="primary" onclick={onSaveDraft}>
-						{providerDraft.is_new ? 'Save provider' : 'Save changes'}
+						{!providerDraft.is_new
+							? 'Save changes'
+							: providerDraft.kind === 'claude_code'
+								? 'Use Claude'
+								: 'Save provider'}
 					</button>
 				</div>
 				{#if probeError !== null}

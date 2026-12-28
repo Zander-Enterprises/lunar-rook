@@ -1264,6 +1264,56 @@ export class CoderPanelState {
 		return await ipc.coder.chatgptAccount(id);
 	}
 
+	/** Use the Claude plan `claude` is signed in with: adds the provider
+	 *  the first time, then switches to it. Throws, saying what to do,
+	 *  when Claude Code is missing or signed out. */
+	async connectClaudePlan(): Promise<void> {
+		await this.probeProvider('claude', '', 'claude_code');
+		await this.loadModelSettings();
+		const existing = this.modelSettings?.providers.find((p) => p.kind === 'claude_code');
+		if (existing) {
+			await this.activateProvider(existing.id);
+			return;
+		}
+		const id = await this.newProviderId();
+		await this.saveProvider({
+			id,
+			label: 'Claude',
+			kind: 'claude_code',
+			base_url: 'claude',
+			standard_model: '',
+			cheap_model: '',
+			payload_cap_mb: null,
+			subagent_model: null,
+			has_api_key: false,
+		});
+		await this.activateProvider(id);
+	}
+
+	/** Make a saved provider the active one. ChatGPT without a model gets
+	 *  its catalog's first, so signing in is all it takes; Claude Code
+	 *  chooses for itself. */
+	async activateProvider(id: string): Promise<void> {
+		await this.loadModelSettings();
+		const settings = this.modelSettings;
+		const provider = settings?.providers.find((p) => p.id === id);
+		if (!settings || !provider) {
+			throw new Error('That provider is no longer there.');
+		}
+		let model = provider.standard_model;
+		if (provider.kind === 'chat_gpt' && model.trim() === '') {
+			const catalog = await ipc.coder.listProviderModels(id);
+			model = catalog[0]?.id ?? '';
+			if (model === '') {
+				throw new Error('ChatGPT listed no models for this account. Pick one in the model settings.');
+			}
+		}
+		const providers = settings.providers.map((p) =>
+			p.id === id ? Object.assign({}, p, { standard_model: model }) : p,
+		);
+		await this.saveModelSettings({ ...settings, providers, active_provider: id });
+	}
+
 	/** Allocate a fresh opaque provider id from the runner. The
 	 *  Add-provider modal uses this so the keyring slot for the
 	 *  API key is addressable before the provider config lands

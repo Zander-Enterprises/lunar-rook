@@ -74,6 +74,7 @@
 		type CoderProviderLock,
 		type FileSearchResult,
 		type FleetMember,
+		type ProviderKind,
 		type WorkerLinkState,
 	} from '../protocol';
 	import { textInputUndo } from '../actions/textInputUndo';
@@ -86,6 +87,37 @@
 	// off the global store also means closing the popover doesn't
 	// emit a Svelte re-render of every panel consumer.
 	let modelSettingsOpen = $state(false);
+	let modelSettingsKind = $state<ProviderKind | null>(null);
+	let connecting = $state(false);
+	let connectError = $state<string | null>(null);
+
+	/** `kind` opens that provider's add form. */
+	function openModelSettings(kind: ProviderKind | null): void {
+		modelSettingsKind = kind;
+		modelSettingsOpen = true;
+	}
+
+	async function connect(run: () => Promise<void>): Promise<void> {
+		connecting = true;
+		connectError = null;
+		try {
+			await run();
+		} catch (err) {
+			connectError = formatError(err);
+		} finally {
+			connecting = false;
+		}
+	}
+
+	// Signed in before: just switch to it. Otherwise the sign-in form.
+	async function connectChatGpt(): Promise<void> {
+		const known = coder.modelSettings?.providers.find((p) => p.kind === 'chat_gpt' && p.has_api_key);
+		if (!known) {
+			openModelSettings('chat_gpt');
+			return;
+		}
+		await connect(() => coder.activateProvider(known.id));
+	}
 	let hubSettingsOpen = $state(false);
 
 	// Draft for the sub-agent pop-out's composer. Separate from
@@ -3060,8 +3092,24 @@
 
 	{#if !coder.signedIn}
 		<div class="empty">
-			<p class="empty-lede">Connect a model provider, or a model running on this machine, to use the AI coder.</p>
-			<button type="button" class="primary" onclick={() => (modelSettingsOpen = true)}>Choose a provider</button>
+			<p class="empty-lede">Use a subscription you already have, an API key, or a model on this machine.</p>
+			<div class="connect">
+				<button
+					type="button"
+					class="primary"
+					disabled={connecting}
+					onclick={() => void connect(() => coder.connectClaudePlan())}
+				>
+					{connecting ? 'Connecting…' : 'Use my Claude subscription'}
+				</button>
+				<button type="button" class="primary" disabled={connecting} onclick={() => void connectChatGpt()}>
+					Use my ChatGPT subscription
+				</button>
+				<button type="button" class="connect-other" onclick={() => openModelSettings(null)}>Something else…</button>
+			</div>
+			{#if connectError !== null}
+				<p class="error" role="alert">{connectError}</p>
+			{/if}
 			{#if coder.signInError && coder.deviceCode === null}
 				<p class="error">{coder.signInError}</p>
 			{/if}
@@ -3730,7 +3778,13 @@
 {/if}
 
 {#if modelSettingsOpen}
-	<CoderModelSettingsModal onClose={() => (modelSettingsOpen = false)} />
+	<CoderModelSettingsModal
+		addKind={modelSettingsKind}
+		onClose={() => {
+			modelSettingsOpen = false;
+			modelSettingsKind = null;
+		}}
+	/>
 {/if}
 
 {#if hubSettingsOpen}
@@ -4952,6 +5006,21 @@
 		text-align: center;
 		grid-row: 4;
 		grid-column: 1 / -1;
+	}
+	.connect {
+		display: flex;
+		flex-direction: column;
+		gap: var(--m-space-2);
+		width: min(260px, 100%);
+	}
+	.connect-other {
+		height: 32px;
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: var(--m-bg-3);
+		color: var(--m-fg);
+		font-size: var(--m-text-md);
+		cursor: pointer;
 	}
 	.empty-lede {
 		font-size: var(--m-text-md);

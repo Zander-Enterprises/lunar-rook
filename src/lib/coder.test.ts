@@ -7,7 +7,7 @@ import {
 	type TerminalAttachment,
 } from './coder.svelte';
 import { ipc } from './ipc';
-import type { CoderModelSettings, CoderSessionSummary, CoderStatus } from './protocol';
+import type { CoderModelSettings, CoderProviderConfig, CoderSessionSummary, CoderStatus } from './protocol';
 
 const PARENT = '/repo';
 const WORKTREE = '/repo/.worktrees/agent-abc';
@@ -254,5 +254,80 @@ describe('signedIn after a provider change (ADR 0134)', () => {
 
 		expect(coder.signedIn).toBe(true);
 		expect(coder.identity).toBeNull();
+	});
+});
+
+describe('turning a plan provider on', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	/** A backend that keeps whatever is saved. */
+	function backend(providers: CoderProviderConfig[]): () => CoderModelSettings {
+		let settings: CoderModelSettings = {
+			standard_model: '',
+			cheap_model: '',
+			bill_to: '',
+			active_provider: null,
+			providers,
+			context_window_overrides: {},
+			rotation: [],
+			resolved_standard_model: '',
+		};
+		vi.spyOn(ipc.coder, 'getModelSettings').mockImplementation(() => Promise.resolve(settings));
+		vi.spyOn(ipc.coder, 'setModelSettings').mockImplementation((next) => {
+			settings = next;
+			return Promise.resolve();
+		});
+		vi.spyOn(ipc.coder, 'saveProvider').mockImplementation((config) => {
+			settings = { ...settings, providers: [...settings.providers, config] };
+			return Promise.resolve();
+		});
+		vi.spyOn(ipc.coder, 'newProviderId').mockResolvedValue('new');
+		vi.spyOn(ipc.coder, 'status').mockResolvedValue({
+			signed_in: true,
+			identity: null,
+			busy: false,
+			bash_target: null,
+			force_host_override: false,
+		});
+		return () => settings;
+	}
+
+	it('adds Claude once and switches to it', async () => {
+		const saved = backend([]);
+		vi.spyOn(ipc.coder, 'probeProvider').mockResolvedValue({ model_count: 0, sample_model_ids: [] });
+		const coder = new CoderPanelState();
+		await coder.connectClaudePlan();
+		await coder.connectClaudePlan();
+		expect(saved().active_provider).toBe('new');
+		expect(saved().providers.map((p) => p.kind)).toEqual(['claude_code']);
+	});
+
+	it('changes nothing when Claude Code is signed out', async () => {
+		const saved = backend([]);
+		vi.spyOn(ipc.coder, 'probeProvider').mockRejectedValue(new Error('sign in first'));
+		await expect(new CoderPanelState().connectClaudePlan()).rejects.toThrow('sign in first');
+		expect(saved().providers).toEqual([]);
+	});
+
+	it('gives a signed-in ChatGPT without a model its first one', async () => {
+		const gpt: CoderProviderConfig = {
+			id: 'gpt',
+			label: 'ChatGPT',
+			kind: 'chat_gpt',
+			base_url: 'x',
+			standard_model: '',
+			cheap_model: '',
+			has_api_key: true,
+		};
+		const saved = backend([gpt]);
+		vi.spyOn(ipc.coder, 'listProviderModels').mockResolvedValue([
+			{ id: 'gpt-a', owned_by: null },
+			{ id: 'gpt-b', owned_by: null },
+		]);
+		await new CoderPanelState().activateProvider('gpt');
+		expect(saved().active_provider).toBe('gpt');
+		expect(saved().providers[0]?.standard_model).toBe('gpt-a');
 	});
 });

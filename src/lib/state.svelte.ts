@@ -320,7 +320,9 @@ function pinInbox(state: FolderState): void {
 }
 
 class FolderState {
-	paths = $state<string[]>([]);
+	// Raw: always replaced whole, and a deep proxy over tens of thousands
+	// of entries makes every pass over them many times slower.
+	paths = $state.raw<string[]>([]);
 
 	// Directories the backend stopped recursion at because we hit
 	// `MAX_TREE_DEPTH`. The file tree treats these like ignored
@@ -328,7 +330,7 @@ class FolderState {
 	// on expansion via `collect_paths_under` instead of being
 	// enumerated up-front. Empty for shallow projects where the
 	// depth cap never kicked in.
-	depthCappedPaths = $state<string[]>([]);
+	depthCappedPaths = $state.raw<string[]>([]);
 
 	// Loaded text/image buffers, keyed by folder-relative path. A
 	// buffer is shared across panes — typing in pane A updates the same
@@ -2919,7 +2921,7 @@ class WorkspaceState {
 	 * straight to Pierre's `setGitStatus`, and separately walks it
 	 * for `Deleted` rows to merge back into the visible path list.
 	 */
-	gitStatusEntries = $state<readonly GitStatusEntry[]>([]);
+	gitStatusEntries = $state.raw<readonly GitStatusEntry[]>([]);
 
 	/**
 	 * Per-folder aggregate change counts driving the project-bar

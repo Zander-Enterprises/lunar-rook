@@ -112,7 +112,7 @@
 		enrolling = true;
 		localStorage.setItem(LAST_RELAY_KEY, enrollUrl.trim());
 		try {
-			await ipc.companion.enroll(enrollUrl, enrollCode, 'moon-ide');
+			await ipc.companion.enroll(enrollUrl, enrollCode, 'Rook IDE');
 			await companion.refreshRemote();
 			enrollCode = '';
 		} catch (err) {

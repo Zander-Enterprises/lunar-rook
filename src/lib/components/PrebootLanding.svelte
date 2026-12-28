@@ -29,6 +29,7 @@
 
 <div class="landing">
 	<div class="card">
+		<img src="/lunar-rook.svg" alt="" width="64" height="64" />
 		<h1>Welcome to Rook IDE</h1>
 		<p class="hint">Name your first workspace. Each workspace opens in its own window with its own folders.</p>
 		<input

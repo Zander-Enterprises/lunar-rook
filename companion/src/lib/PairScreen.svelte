@@ -37,9 +37,9 @@
 </script>
 
 <div class="screen">
-	<h1>Pair with moon-ide</h1>
+	<h1>Pair with Rook IDE</h1>
 	<p class="muted">
-		Scan the pairing QR from moon-ide's Companion panel (or from <code>moon-remote pair</code> on a server), or paste its
+		Scan the pairing QR from Rook IDE's Companion panel (or from <code>moon-remote pair</code> on a server), or paste its
 		link below.
 	</p>
 

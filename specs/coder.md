@@ -2403,7 +2403,7 @@ checkout can be switched in place, so creation takes the first free
 `<slug>-2`, `<slug>-3`, … when the derived path is taken. Switching
 in place is what the IDE refuses for a worktree a session runs in
 (branch switcher, companion), and a session whose worktree changed
-branch between its turns gets a `[moon-ide]` notice before its next
+branch between its turns gets a `[Rook IDE]` notice before its next
 round-trip ([ADR 0100](decisions/0100-worktree-branch-guards.md)).
 
 A **coordinator-spawned worker** skips that default: `spawn_worker`
@@ -2731,8 +2731,7 @@ Push events: `coder:event` (every loop event, envelope-wrapped),
   models and bill-to all answer for that provider, whatever the
   workspace's is. Picking a model alone pins the provider active at
   that moment. The phone picks the provider from the session header.
-  A Claude Code session can't switch away (ADR 0131), so choosing another
-  account's model there starts a new chat. Sub-agents
+  Sub-agents
   inherit their parent session's picks.
 - **Compaction cut is tool-boundary-safe** (ADR-worthy): the
   summary cut snaps forward past any Tool run whose owning

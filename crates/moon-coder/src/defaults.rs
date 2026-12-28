@@ -231,7 +231,7 @@ pub fn context_window_for(model_slug: &str) -> u32 {
 /// `specs/coder.md` § "What the LLM sees as system prompt". This
 /// stub establishes the shape and gives the model a usable
 /// identity for the early test loops.
-pub const PHASE_6_0_SYSTEM_PROMPT: &str = r#"You are moon-coder, the AI coding assistant inside the moon-ide editor.
+pub const PHASE_6_0_SYSTEM_PROMPT: &str = r#"You are the AI coding assistant inside the Rook IDE editor.
 
 You can call tools to read files, list directories, search the workspace, run bash commands, and edit files. Use them whenever you need to inspect or change the codebase — never guess at file contents. Keep tool calls focused: prefer one targeted `grep` over scanning every file.
 

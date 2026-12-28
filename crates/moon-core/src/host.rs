@@ -3269,7 +3269,7 @@ fn store_safety_snapshot_for_manual_recovery(root: &Utf8Path, sha: &str, target:
 			"store",
 			"--quiet",
 			"-m",
-			"moon-ide commit safety snapshot — recover with `git stash pop`",
+			"Rook IDE commit safety snapshot — recover with `git stash pop`",
 			sha,
 		])
 		.output();

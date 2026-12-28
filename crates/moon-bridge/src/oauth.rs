@@ -122,8 +122,8 @@ fn callback(query: &str, parked: &ParkedCodes) -> Reply {
 		return page("400 Bad Request", "This sign-in link is incomplete.");
 	};
 	let message = match &outcome {
-		Outcome::Code(_) => "Signed in to Hugging Face. You can close this tab and go back to moon-ide.",
-		Outcome::Error(_) => "Hugging Face did not sign you in. Go back to moon-ide to try again.",
+		Outcome::Code(_) => "Signed in to Hugging Face. You can close this tab and go back to Rook IDE.",
+		Outcome::Error(_) => "Hugging Face did not sign you in. Go back to Rook IDE to try again.",
 	};
 	parked.park(state.clone(), outcome);
 	page("200 OK", message)
@@ -151,7 +151,7 @@ fn collect(query: &str, parked: &ParkedCodes) -> Reply {
 fn page(status: &'static str, message: &str) -> Reply {
 	let body = format!(
 		"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" \
-		 content=\"width=device-width, initial-scale=1\"><title>moon-ide</title>\
+		 content=\"width=device-width, initial-scale=1\"><title>Rook IDE</title>\
 		 <link rel=\"icon\" href=\"/icon-192.png\"></head>\
 		 <body style=\"font-family: system-ui, sans-serif; max-width: 28rem; margin: 4rem auto; \
 		 padding: 0 1rem; text-align: center\"><img src=\"/icon-192.png\" alt=\"\" width=\"72\" \

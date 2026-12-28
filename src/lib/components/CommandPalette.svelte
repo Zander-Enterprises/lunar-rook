@@ -747,8 +747,8 @@
 		color: var(--m-fg-muted);
 	}
 	.result.selected {
-		background: var(--m-accent);
-		color: #0d1017;
+		background: var(--m-bg-3);
+		color: var(--m-fg);
 	}
 	.result .title {
 		overflow: hidden;

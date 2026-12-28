@@ -311,7 +311,6 @@
 		min-height: 0;
 		height: 100%;
 		background: var(--m-bg-1);
-		border-top: 1px solid var(--m-border);
 		font-size: var(--m-text-sm);
 	}
 	.strip {

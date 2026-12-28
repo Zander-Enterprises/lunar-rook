@@ -249,7 +249,7 @@
 	.error {
 		margin: 0;
 		font-size: 12px;
-		color: var(--m-fg-danger, #ff6b6b);
+		color: var(--m-danger);
 	}
 	.rows {
 		display: flex;
@@ -291,7 +291,7 @@
 	}
 	.badge {
 		background: var(--m-accent);
-		color: #0d1017;
+		color: var(--m-bg);
 		font-size: 10px;
 		font-weight: 600;
 		padding: 1px 6px;
@@ -323,8 +323,8 @@
 	}
 	.forget:hover {
 		background: var(--m-bg-2);
-		color: var(--m-fg-danger, #ff6b6b);
-		border-color: var(--m-fg-danger, #ff6b6b);
+		color: var(--m-danger);
+		border-color: var(--m-danger);
 	}
 	.rename {
 		background: transparent;

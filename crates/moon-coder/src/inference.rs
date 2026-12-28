@@ -1887,6 +1887,12 @@ impl InferenceClient {
 		tools: &[ToolDefinition],
 		cancel: &tokio_util::sync::CancellationToken,
 	) -> Result<AssistantResponse, CoderError> {
+		// moon-ide's one-shot calls (commit messages, titles) follow a
+		// Claude Code provider too; it has no route of its own.
+		let claude = self.models.read().await.active_claude_code().cloned();
+		if let Some(provider) = claude {
+			return crate::claude_cli::one_shot(&provider, messages, cancel).await;
+		}
 		let route = self.resolve_route_or_abort(cancel).await?;
 		if route.kind == RouteKind::Anthropic {
 			return crate::anthropic::chat_completion(&self.http, &route, model, messages, tools, cancel).await;

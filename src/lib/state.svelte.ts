@@ -67,6 +67,7 @@ import { isMarkdownPath } from './util/markdown';
 import { isReviewPath, REVIEW_PATH } from './util/reviewPath';
 import { INBOX_PATH, isInboxPath } from './util/inboxPath';
 import { inbox } from './inbox.svelte';
+import { screen } from './screen.svelte';
 import { sessionDismissals } from './sessionDismissals.svelte';
 import { commitPath, isCommitPath, shaFromCommitPath } from './util/commitPath';
 import { isIssuePath, issuePath, parseIssuePath } from './util/issuePath';
@@ -320,7 +321,9 @@ function pinInbox(state: FolderState): void {
 }
 
 class FolderState {
-	paths = $state<string[]>([]);
+	// Raw: always replaced whole, and a deep proxy over tens of thousands
+	// of entries makes every pass over them many times slower.
+	paths = $state.raw<string[]>([]);
 
 	// Directories the backend stopped recursion at because we hit
 	// `MAX_TREE_DEPTH`. The file tree treats these like ignored
@@ -328,7 +331,7 @@ class FolderState {
 	// on expansion via `collect_paths_under` instead of being
 	// enumerated up-front. Empty for shallow projects where the
 	// depth cap never kicked in.
-	depthCappedPaths = $state<string[]>([]);
+	depthCappedPaths = $state.raw<string[]>([]);
 
 	// Loaded text/image buffers, keyed by folder-relative path. A
 	// buffer is shared across panes — typing in pane A updates the same
@@ -684,8 +687,8 @@ class WorkspaceState {
 
 	/** Whether the files panel (the file tree, at the window's right
 	 *  edge) is on screen. Persisted as
-	 *  `AppState.files_panel_visible`. */
-	filesPanelVisible = $state(false);
+	 *  `AppState.side_panel_hidden`. */
+	sidePanelVisible = $state(true);
 
 	// "Scroll-to-section" signal for the Review changes pseudo-tab.
 	// When the review tab is active in some pane and the user clicks
@@ -2098,7 +2101,7 @@ class WorkspaceState {
 		// ms on a large session; no reason to gate the first paint on
 		// them — empty panes fill in as each file loads.
 		this.hydrated = true;
-		this.filesPanelVisible = state.files_panel_visible;
+		this.sidePanelVisible = !state.side_panel_hidden;
 		// Per-workspace, like the terminals below: both come from
 		// `session.json`.
 		inbox.hydrate(
@@ -2818,7 +2821,7 @@ class WorkspaceState {
 				workspaces: [],
 				theme: this.theme,
 				bottom_panel: bottomPanel.serialise(),
-				files_panel_visible: this.filesPanelVisible,
+				side_panel_hidden: !this.sidePanelVisible,
 				coder: { last_session_by_folder: {} },
 				diff_layout: this.diffLayout,
 			};
@@ -2919,7 +2922,7 @@ class WorkspaceState {
 	 * straight to Pierre's `setGitStatus`, and separately walks it
 	 * for `Deleted` rows to merge back into the visible path list.
 	 */
-	gitStatusEntries = $state<readonly GitStatusEntry[]>([]);
+	gitStatusEntries = $state.raw<readonly GitStatusEntry[]>([]);
 
 	/**
 	 * Per-folder aggregate change counts driving the project-bar
@@ -3044,11 +3047,11 @@ class WorkspaceState {
 	 */
 	scmFilterOn = $state(false);
 
-	toggleScmFilter() {
-		this.scmFilterOn = !this.scmFilterOn;
-		// The filtered tree is what turning the filter on asks for.
-		if (this.scmFilterOn) {
-			this.setFilesPanelVisible(true);
+	/** The sidebar's Git tab (`true`) or its Files tab. */
+	setScmFilter(on: boolean) {
+		this.scmFilterOn = on;
+		if (on) {
+			this.setSidePanelVisible(true);
 		}
 	}
 
@@ -3261,12 +3264,6 @@ class WorkspaceState {
 			const result = await ipc.fs.gitCommit(trimmed, amend);
 			const verb = amend ? 'Amended' : 'Committed';
 			this.flash(`${verb} ${result.shortSha}: ${result.summary}`);
-			// "Stage everything then commit" clears the working tree,
-			// so the SCM filter has nothing left to show — flip it
-			// off so the file tree snaps back to the regular full
-			// view instead of stranding the user on an empty
-			// changes-only pane with the filter pill still lit.
-			this.scmFilterOn = false;
 			await this.refreshGitBranch();
 			void this.refreshActiveFolder();
 			// Tie the visible coder session to the branch this commit
@@ -3324,11 +3321,6 @@ class WorkspaceState {
 		try {
 			const result = await ipc.fs.gitCommitOnNewBranch(trimmedBranch, trimmedMessage);
 			this.flash(`Committed ${result.shortSha} on ${trimmedBranch}: ${result.summary}`);
-			// Same reasoning as `commitChanges`: post-commit working
-			// tree is empty, so the SCM filter has nothing to filter
-			// to — flip it off rather than stranding the user on an
-			// empty changes-only pane.
-			this.scmFilterOn = false;
 			await this.refreshGitBranch();
 			void this.refreshActiveFolder();
 			// Same as `commitChanges`: tie the visible session to the
@@ -3518,7 +3510,6 @@ class WorkspaceState {
 		try {
 			const result = await ipc.fs.gitCommit(message, false);
 			this.flash(`Committed ${result.shortSha}: ${result.summary}`);
-			this.scmFilterOn = false;
 			// Refresh `gitMergeState` *before* returning so the SCM
 			// panel's merge-prefill `$effect` sees `inProgress: false`
 			// the moment the local handler clears `commitDraft`. The
@@ -6588,6 +6579,11 @@ class WorkspaceState {
 		if (!this.tabsFor(side).includes(path)) {
 			return;
 		}
+		// Opening something means wanting to see it, also from a link in
+		// the Chat screen. Restoring the last session's tabs doesn't.
+		if (!this.suppressPersist && options.focus !== false) {
+			screen.show('editor');
+		}
 		if (side === 'left') {
 			this.leftActive = path;
 		} else {
@@ -7053,16 +7049,16 @@ class WorkspaceState {
 		this.sidebarFocusTick += 1;
 	}
 
-	setFilesPanelVisible(visible: boolean) {
-		if (this.filesPanelVisible === visible) {
+	setSidePanelVisible(visible: boolean) {
+		if (this.sidePanelVisible === visible) {
 			return;
 		}
-		this.filesPanelVisible = visible;
+		this.sidePanelVisible = visible;
 		this.persistAppState();
 	}
 
-	toggleFilesPanel() {
-		this.setFilesPanelVisible(!this.filesPanelVisible);
+	toggleSidePanel() {
+		this.setSidePanelVisible(!this.sidePanelVisible);
 	}
 
 	/** Open the files panel if needed and move focus into its tree.
@@ -7073,7 +7069,8 @@ class WorkspaceState {
 			this.requestSidebarFocus();
 			return;
 		}
-		this.setFilesPanelVisible(true);
+		screen.show('editor');
+		this.setSidePanelVisible(true);
 		this.filesFocusTick += 1;
 	}
 

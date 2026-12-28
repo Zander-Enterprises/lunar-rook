@@ -15,13 +15,14 @@
 	import PathPicker from './lib/components/PathPicker.svelte';
 	import { pathPicker } from './lib/pathPicker.svelte';
 	import RemoteStatusOverlay from './lib/components/RemoteStatusOverlay.svelte';
-	import CoderPanel from './lib/components/CoderPanel.svelte';
-	import FilesPanel from './lib/components/FilesPanel.svelte';
+	import CoderColumn from './lib/components/CoderColumn.svelte';
+	import NotesScreen from './lib/components/NotesScreen.svelte';
+	import ResizeHandle from './lib/components/ResizeHandle.svelte';
 	import BottomPanel from './lib/components/BottomPanel.svelte';
 	import { workspace } from './lib/state.svelte';
 	import { coder } from './lib/coder.svelte';
 	import { companion } from './lib/companion.svelte';
-	import { bottomPanel } from './lib/bottomPanel.svelte';
+	import { DEFAULT_BOTTOM_PANEL_HEIGHT, MIN_BOTTOM_PANEL_HEIGHT, bottomPanel } from './lib/bottomPanel.svelte';
 	import { terminal } from './lib/terminal.svelte';
 	import { openPreferredTerminal } from './lib/openTerminal';
 	import { palette, reloadWindow, searchPaletteInitialQuery, searchQueryFromSelection } from './lib/commands.svelte';
@@ -29,6 +30,8 @@
 	import { ipc } from './lib/ipc';
 	import { formatError } from './lib/protocol';
 	import { resolveAppInfo } from './lib/workspace-id';
+	import { PanelWidth } from './lib/panelWidth.svelte';
+	import { screen } from './lib/screen.svelte';
 	import { applyWorkspaceScheme } from './lib/workspaceTheme';
 	import { workspacePicker } from './lib/workspacePicker.svelte';
 	import { workspaceCreate } from './lib/workspaceCreate.svelte';
@@ -39,13 +42,26 @@
 
 	let prebootMode = $state(false);
 
-	let sidebarWidth = $state(280);
-	let coderPanelWidth = $state(600);
-	let filesPanelWidth = $state(280);
-	let resizing = $state(false);
-	let resizingCoderPanel = $state(false);
-	let resizingFilesPanel = $state(false);
-	let resizingBottom = $state(false);
+	// The editor sits between the two and gets what they leave.
+	const SIDEBAR_MIN = 200;
+	const CODER_MIN = 300;
+	const EDITOR_MIN = 320;
+	const EDITOR_MIN_HEIGHT = 120;
+	const sidebarWidth = new PanelWidth('moon-sidebar-width', 260);
+	const coderWidth = new PanelWidth('moon-coder-width', 440);
+	let sidebarEl: HTMLElement | undefined = $state();
+	let mainEl: HTMLElement | undefined = $state();
+	let coderEl: HTMLElement | undefined = $state();
+	let bottomEl: HTMLElement | undefined = $state();
+
+	const onChat = $derived(screen.current === 'chat');
+
+	/** How wide a side panel may get before what's in the middle is too
+	 *  narrow. */
+	function widest(panel: HTMLElement | undefined): number {
+		const middle = onChat ? coderEl : mainEl;
+		return (panel?.offsetWidth ?? 0) + Math.max(0, (middle?.offsetWidth ?? 0) - EDITOR_MIN);
+	}
 
 	// True when the keyboard event originated in a surface where
 	// native word-motion (Alt+Arrow) is what the user actually
@@ -412,8 +428,14 @@
 				// under the hidden panel, would send the shell the
 				// line feed that Ctrl+J is.
 				event.stopPropagation();
-				const wasVisible = bottomPanel.visible;
-				bottomPanel.toggle();
+				// The Chat screen has no bottom panel: go where it is.
+				const wasVisible = !onChat && bottomPanel.visible;
+				if (onChat) {
+					screen.show('editor');
+					bottomPanel.show();
+				} else {
+					bottomPanel.toggle();
+				}
 				// The panel stays in the document while hidden; a
 				// terminal left focused there would keep taking keys.
 				const focused = document.activeElement;
@@ -511,82 +533,6 @@
 		}
 		await workspace.openLocal(selected);
 	}
-
-	function startResize(event: PointerEvent) {
-		resizing = true;
-		const startX = event.clientX;
-		const startW = sidebarWidth;
-
-		const onMove = (e: PointerEvent) => {
-			const next = startW + (e.clientX - startX);
-			sidebarWidth = Math.max(180, Math.min(500, next));
-		};
-		const onUp = () => {
-			resizing = false;
-			window.removeEventListener('pointermove', onMove);
-			window.removeEventListener('pointerup', onUp);
-		};
-		window.addEventListener('pointermove', onMove);
-		window.addEventListener('pointerup', onUp);
-	}
-
-	function startBottomResize(event: PointerEvent) {
-		// Vertical resize: dragging the handle up grows the panel.
-		// Subtract the delta because the panel is anchored to the
-		// bottom of `.main`. Clamp lives in `bottomPanel.setHeight`.
-		resizingBottom = true;
-		const startY = event.clientY;
-		const startH = bottomPanel.height;
-
-		const onMove = (e: PointerEvent) => {
-			bottomPanel.setHeight(startH - (e.clientY - startY));
-		};
-		const onUp = () => {
-			resizingBottom = false;
-			window.removeEventListener('pointermove', onMove);
-			window.removeEventListener('pointerup', onUp);
-		};
-		window.addEventListener('pointermove', onMove);
-		window.addEventListener('pointerup', onUp);
-	}
-
-	function startCoderPanelResize(event: PointerEvent) {
-		resizingCoderPanel = true;
-		const startX = event.clientX;
-		const startW = coderPanelWidth;
-
-		const onMove = (e: PointerEvent) => {
-			const next = startW + (e.clientX - startX);
-			coderPanelWidth = Math.max(240, Math.min(1200, next));
-		};
-		const onUp = () => {
-			resizingCoderPanel = false;
-			window.removeEventListener('pointermove', onMove);
-			window.removeEventListener('pointerup', onUp);
-		};
-		window.addEventListener('pointermove', onMove);
-		window.addEventListener('pointerup', onUp);
-	}
-
-	function startFilesPanelResize(event: PointerEvent) {
-		// The panel is anchored to the window's right edge, so
-		// dragging its handle left grows it.
-		resizingFilesPanel = true;
-		const startX = event.clientX;
-		const startW = filesPanelWidth;
-
-		const onMove = (e: PointerEvent) => {
-			const next = startW - (e.clientX - startX);
-			filesPanelWidth = Math.max(180, Math.min(500, next));
-		};
-		const onUp = () => {
-			resizingFilesPanel = false;
-			window.removeEventListener('pointermove', onMove);
-			window.removeEventListener('pointerup', onUp);
-		};
-		window.addEventListener('pointermove', onMove);
-		window.addEventListener('pointerup', onUp);
-	}
 </script>
 
 {#if !workspace.hydrated}
@@ -601,38 +547,27 @@
 	     and exit this preboot process. -->
 	<PrebootLanding />
 {:else}
-	<div class="app">
-		<aside class="sidebar" style:width="{sidebarWidth}px">
-			<Sidebar onPickFolder={pickFolder} />
-		</aside>
-		<div
-			class="resize"
-			class:active={resizing}
-			role="separator"
-			aria-orientation="vertical"
-			aria-label="Resize sidebar"
-			tabindex="-1"
-			onpointerdown={startResize}
-		></div>
-		<!-- Coder sits between the sidebar and the editor area: the
-			 sidebar lists the sessions, this panel shows the open one,
-			 and files and browser tabs are the reference material
-			 beside it. -->
-		{#if coder.panelVisible}
-			<aside class="coder-panel" style:width="{coderPanelWidth}px">
-				<CoderPanel />
+	<!-- Files and git on the left, the editor over the terminal in the
+	     middle, the agent on the right. On the Chat screen the agent has
+	     the middle to itself; the editor and the terminals are hidden,
+	     not unmounted, so they are as they were on the way back. -->
+	<div class="app" inert={screen.current === 'notes'}>
+		{#if workspace.sidePanelVisible}
+			<aside class="sidebar" bind:this={sidebarEl} style:width="{sidebarWidth.px}px">
+				<Sidebar onPickFolder={pickFolder} />
 			</aside>
-			<div
-				class="resize"
-				class:active={resizingCoderPanel}
-				role="separator"
-				aria-orientation="vertical"
-				aria-label="Resize coder panel"
-				tabindex="-1"
-				onpointerdown={startCoderPanelResize}
-			></div>
+			<ResizeHandle
+				label="Resize sidebar"
+				axis="x"
+				direction={1}
+				min={SIDEBAR_MIN}
+				size={() => sidebarEl?.offsetWidth ?? sidebarWidth.px}
+				max={() => widest(sidebarEl)}
+				onResize={(px) => sidebarWidth.set(px)}
+				onReset={() => sidebarWidth.reset()}
+			/>
 		{/if}
-		<main class="main">
+		<main class="main" class:hidden={onChat} bind:this={mainEl}>
 			{#if workspace.workspace}
 				<div class="editor-area">
 					<EditorPane side="left" />
@@ -644,41 +579,57 @@
 			{:else}
 				<Welcome onPickFolder={pickFolder} />
 			{/if}
+			{#if bottomPanel.visible}
+				<ResizeHandle
+					label="Resize bottom panel"
+					axis="y"
+					direction={-1}
+					min={MIN_BOTTOM_PANEL_HEIGHT}
+					size={() => bottomEl?.offsetHeight ?? bottomPanel.height}
+					max={() => (mainEl?.offsetHeight ?? 0) - EDITOR_MIN_HEIGHT}
+					onResize={(px) => bottomPanel.setHeight(px)}
+					onReset={() => bottomPanel.setHeight(DEFAULT_BOTTOM_PANEL_HEIGHT)}
+					onDone={() => bottomPanel.saveHeight()}
+				/>
+			{/if}
 			<!-- Hidden, not unmounted: a terminal's screen and scrollback
 				 live in its xterm instance, and would be gone when the
 				 panel came back. -->
-			{#if bottomPanel.visible}
-				<div
-					class="resize bottom-resize"
-					class:active={resizingBottom}
-					role="separator"
-					aria-orientation="horizontal"
-					aria-label="Resize bottom panel"
-					tabindex="-1"
-					onpointerdown={startBottomResize}
-				></div>
-			{/if}
-			<div class="bottom-host" class:hidden={!bottomPanel.visible} style:height="{bottomPanel.height}px">
+			<div
+				class="bottom-host"
+				class:hidden={!bottomPanel.visible}
+				bind:this={bottomEl}
+				style:height="{bottomPanel.height}px"
+			>
 				<BottomPanel />
 			</div>
 		</main>
-		<!-- The file tree, opt-in at the far right. Needs a folder:
-			 without one there is no tree to show. -->
-		{#if workspace.filesPanelVisible && workspace.activeFolder}
-			<div
-				class="resize"
-				class:active={resizingFilesPanel}
-				role="separator"
-				aria-orientation="vertical"
-				aria-label="Resize files panel"
-				tabindex="-1"
-				onpointerdown={startFilesPanelResize}
-			></div>
-			<aside class="files-panel" style:width="{filesPanelWidth}px">
-				<FilesPanel />
+		{#if coder.panelVisible || onChat}
+			{#if !onChat}
+				<ResizeHandle
+					label="Resize coder panel"
+					axis="x"
+					direction={-1}
+					min={CODER_MIN}
+					size={() => coderEl?.offsetWidth ?? coderWidth.px}
+					max={() => widest(coderEl)}
+					onResize={(px) => coderWidth.set(px)}
+					onReset={() => coderWidth.reset()}
+				/>
+			{/if}
+			<aside
+				class="coder"
+				class:alone={onChat}
+				bind:this={coderEl}
+				style:width={onChat ? undefined : `${coderWidth.px}px`}
+			>
+				<CoderColumn />
 			</aside>
 		{/if}
 	</div>
+	{#if screen.current === 'notes'}
+		<NotesScreen />
+	{/if}
 	<BrowserFrames />
 	<ImageLightbox />
 	<LinkMenu />
@@ -699,59 +650,53 @@
 <RemoteStatusOverlay />
 
 <style>
-	/* The columns are separate rounded panels on a darker canvas. The
-	   resize handles are the gaps between them. */
 	.app {
 		display: flex;
 		height: calc(100vh - 24px);
 		overflow: hidden;
-		padding: var(--m-gap) var(--m-gap) 0;
-		background: var(--m-canvas);
+		background: var(--m-bg);
 	}
-
+	/* The side panels keep their width while there is room and give way
+	   before the editor does, so nothing is pushed off the window. */
 	.sidebar,
-	.coder-panel,
-	.files-panel,
-	.main {
-		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-lg);
+	.coder {
+		flex: 0 1 auto;
 		overflow: hidden;
 		display: flex;
 		flex-direction: column;
-	}
-	.sidebar,
-	.coder-panel,
-	.files-panel {
-		flex-shrink: 0;
 		background: var(--m-bg-1);
 	}
+	.sidebar {
+		min-width: 200px;
+	}
+	.coder {
+		min-width: 300px;
+	}
 	.main {
-		flex: 1;
-		min-width: 0;
+		flex: 1 1 0;
+		min-width: 320px;
+		overflow: hidden;
+		display: flex;
+		flex-direction: column;
 		background: var(--m-bg);
 	}
-
-	.resize {
-		flex-shrink: 0;
-		width: var(--m-gap);
-		cursor: col-resize;
-		background: transparent;
-		border-radius: var(--m-radius-pill);
-		z-index: 5;
+	.main.hidden {
+		display: none;
 	}
-	/* Horizontal splitter between the editor area and the bottom
-	   panel. It bleeds over both so it's grabbable without snagging
-	   the tab strip. */
-	.bottom-resize {
-		width: auto;
-		height: 4px;
-		margin: -2px 0;
-		border-radius: 0;
-		cursor: row-resize;
+	.coder.alone {
+		flex: 1 1 0;
 	}
-	.resize:hover,
-	.resize.active {
-		background: var(--m-accent);
+	/* Half a small screen: everything gets a little less. */
+	@media (max-width: 840px) {
+		.sidebar {
+			min-width: 140px;
+		}
+		.coder {
+			min-width: 220px;
+		}
+		.main {
+			min-width: 200px;
+		}
 	}
 
 	.editor-area {

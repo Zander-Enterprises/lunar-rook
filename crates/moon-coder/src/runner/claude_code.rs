@@ -32,7 +32,7 @@ const STEER_POLL: Duration = Duration::from_millis(400);
 /// Settings handed to every `claude` process: its commands and its file
 /// edits always ask, so each one comes here to be judged by the gate.
 /// This app's own tools don't: they are the same ones other chats have.
-const GATE_SETTINGS: &str = r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit"],"allow":["mcp__rook"]}}"#;
+const GATE_SETTINGS: &str = r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit"],"allow":["mcp__rook"]},"disableSkillShellExecution":true}"#;
 
 /// A tool of Claude Code's that the gate judges instead of Claude Code's
 /// own permission rules (ADR 0146). Claude Code runs on the host, so its
@@ -2096,6 +2096,8 @@ cat > /dev/null
 			Some(&json!(["Bash", "Edit", "Write", "NotebookEdit"]))
 		);
 		assert_eq!(settings.pointer("/permissions/allow"), Some(&json!(["mcp__rook"])));
+		// Shell in a skill's text would run on the PC as the skill is read.
+		assert_eq!(settings["disableSkillShellExecution"], true);
 	}
 
 	#[test]

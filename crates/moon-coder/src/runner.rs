@@ -12013,7 +12013,7 @@ async fn notice_worktree_branch_drift(state: &Arc<CoderState>, rt: &Arc<SessionR
 
 fn worktree_drift_notice(root: &str, expected: &str, live: &str) -> String {
 	format!(
-		"[moon-ide] Your worktree `{root}` was on branch `{expected}` but is now checked out on `{live}` — something switched it since your last turn. Unless you expected this, its files are another branch's, not your work: don't edit or commit there, and don't switch it back (whoever switched it may be using it). To continue on `{expected}`, call `enter_worktree` with `branch: \"{expected}\"`; if unsure, ask the user."
+		"[Rook IDE] Your worktree `{root}` was on branch `{expected}` but is now checked out on `{live}` — something switched it since your last turn. Unless you expected this, its files are another branch's, not your work: don't edit or commit there, and don't switch it back (whoever switched it may be using it). To continue on `{expected}`, call `enter_worktree` with `branch: \"{expected}\"`; if unsure, ask the user."
 	)
 }
 

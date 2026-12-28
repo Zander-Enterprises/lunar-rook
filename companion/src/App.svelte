@@ -50,7 +50,7 @@
 	<PairScreen />
 {:else if app.phase === 'error'}
 	<div class="screen">
-		<h2>Can't reach moon-ide</h2>
+		<h2>Can't reach Rook IDE</h2>
 		<p class="error">{app.error}</p>
 		<button class="ghost" onclick={() => app.unpair()}>Pair a different bridge</button>
 		<button class="primary" onclick={() => app.boot()}>Retry</button>

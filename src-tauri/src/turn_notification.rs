@@ -45,7 +45,7 @@ pub fn notify(app: &AppHandle, workspace_id: &str, event: &TurnSettled) {
 	let body = escape_markup(&truncate(body, BODY_MAX_CHARS));
 	let mut notification = notify_rust::Notification::new();
 	notification
-		.appname("Rook IDE")
+		.appname(crate::SHOWN_NAME)
 		.icon("moon-ide")
 		.summary(&summary)
 		.body(&body);

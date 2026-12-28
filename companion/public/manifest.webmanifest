@@ -1,7 +1,7 @@
 {
-	"name": "moon-ide companion",
-	"short_name": "moon-ide",
-	"description": "Run coder sessions and review changes on a moon-ide workspace from your phone",
+	"name": "Rook IDE companion",
+	"short_name": "Rook IDE",
+	"description": "Run coder sessions and review changes on a Rook IDE workspace from your phone",
 	"display": "standalone",
 	"start_url": "/",
 	"background_color": "#0d1117",

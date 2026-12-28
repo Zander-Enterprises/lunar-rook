@@ -9,6 +9,7 @@
 </script>
 
 <div class="splash" aria-hidden="true">
+	<img src="/lunar-rook.svg" alt="" width="96" height="96" />
 	<div class="wordmark">Rook IDE</div>
 	<div class="bar"><span class="bar-fill"></span></div>
 </div>

@@ -38,7 +38,7 @@ const BUNDLE_IDENTIFIER: &str = "moon-ide";
 #[command(
 	name = "moon-remote",
 	version,
-	about = "headless moon-ide: serve coder sessions to the companion via a moon-bridge relay"
+	about = "headless Rook IDE: serve coder sessions to the companion via a moon-bridge relay"
 )]
 struct Args {
 	#[command(subcommand)]

@@ -679,7 +679,7 @@ impl McpConnection {
 						_ => json!({
 							"jsonrpc": "2.0",
 							"id": id,
-							"error": { "code": -32601, "message": format!("method `{method}` not supported by moon-ide") },
+							"error": { "code": -32601, "message": format!("method `{method}` not supported by Rook IDE") },
 						}),
 					};
 					let mut guard = reader_stdin.lock().await;

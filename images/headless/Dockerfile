@@ -56,6 +56,7 @@ RUN apt-get update \
  && install -d -o moon -g moon /home/moon/.local/share/moon-ide
 COPY --from=build /out/moon-bridge /usr/local/bin/moon-bridge
 COPY --from=companion /src/companion/dist /usr/share/moon-bridge/companion
+COPY LICENSE NOTICE /usr/share/doc/lunar-rook/
 USER moon
 # Everything the relay must keep across restarts — its TLS identity,
 # enrollments and pairings — is under this one directory.
@@ -90,6 +91,7 @@ FROM ${MOON_BASE} AS moon-remote
 COPY --from=docker-cli /out/bin/docker /usr/local/bin/docker
 COPY --from=docker-cli /out/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
 COPY --from=build /out/moon-remote /usr/local/bin/moon-remote
+COPY LICENSE NOTICE /usr/share/doc/lunar-rook/
 ENV MOON_SECRETS_DIR=/home/dev/.local/share/moon-ide/secrets
 ENTRYPOINT ["moon-remote"]
 CMD ["--help"]

@@ -22,6 +22,7 @@
 	import { copyImageToClipboard } from '../copyImage';
 	import CoderConnectModal from './CoderConnectModal.svelte';
 	import CoderMarkdown from './CoderMarkdown.svelte';
+	import ActivityLine from './ActivityLine.svelte';
 	import CoderModelSettingsModal from './CoderModelSettingsModal.svelte';
 	import ModelMenu from './ModelMenu.svelte';
 	import HfBucketSettingsModal from './HfBucketSettingsModal.svelte';
@@ -3209,6 +3210,7 @@
 			{/if}
 		</div>
 		<div class="composer">
+			<ActivityLine />
 			<CoderPlanStrip />
 			<CoderLaterNotes />
 			{#if coder.hasBackgroundWork || coder.runningWorkers.length > 0}

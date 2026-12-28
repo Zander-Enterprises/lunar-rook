@@ -2865,19 +2865,21 @@
 					<button
 						type="button"
 						class="target"
-						class:container={coder.bashTarget === 'container'}
+						class:container={coder.bashTarget !== 'host'}
 						class:overridden={coder.forceHostOverride}
 						title={coder.forceHostOverride
 							? 'Forced to host mode — bash runs on the host, not the container. Click to change.'
 							: coder.bashTarget === 'container'
 								? 'bash and shell tools run inside the workspace container. Click to change.'
-								: 'bash and shell tools run on the host machine. Click to change.'}
+								: coder.bashTarget === 'sandbox'
+									? 'Commands run in the built-in sandbox, without asking. Click to change.'
+									: 'bash and shell tools run on the host machine. Click to change.'}
 						aria-label="Shell target: {coder.bashTarget}{coder.forceHostOverride ? ' (forced)' : ''}"
 						aria-haspopup="menu"
 						aria-expanded={shellTargetOpen}
 						onclick={() => (shellTargetOpen = !shellTargetOpen)}
 					>
-						<TerminalTargetIcon kind={coder.bashTarget} size={12} />
+						<TerminalTargetIcon kind={coder.bashTarget === 'host' ? 'host' : 'container'} size={12} />
 						{#if coder.forceHostOverride}
 							<span class="override-dot" aria-hidden="true"></span>
 						{/if}
@@ -2896,7 +2898,8 @@
 								<span class="opt-text">
 									<span class="opt-title">Auto</span>
 									<span class="opt-sub">
-										Run bash in the workspace container when it's running.
+										Run commands in the workspace container when it's running, and in the built-in sandbox when it
+										isn't. Neither asks.
 										{#if !coder.forceHostOverride && coder.bashTarget}
 											<em>Currently: {coder.bashTarget}.</em>
 										{/if}
@@ -2915,8 +2918,7 @@
 								<span class="opt-text">
 									<span class="opt-title">Force host</span>
 									<span class="opt-sub">
-										Run bash on the host machine even while the workspace is containerized. For inspecting Docker, host
-										networking, etc. Files are edited the same way either way.
+										Run commands on this PC itself. Each one asks first. For inspecting Docker, host networking, etc.
 									</span>
 								</span>
 							</button>

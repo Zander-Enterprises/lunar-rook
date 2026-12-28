@@ -42,6 +42,7 @@ use crate::browser_tabs::BrowserTabRegistry;
 use crate::error::CoderError;
 use crate::inference::ToolDefinition;
 use crate::mcp::{McpManager, McpMount, McpRoot, McpSpawnKind, McpSpawnTarget};
+use crate::sandbox::{has_its_own, WorkspaceSandbox};
 use crate::slack::SlackClient;
 use crate::web::WebClient;
 
@@ -194,10 +195,10 @@ impl std::fmt::Debug for HostAsker {
 	}
 }
 
-/// The gate's place for one of `resolve_bash_target`'s answers. Only the
+/// The gate's place for one of `bash_target`'s answers. Only the sandbox's and the
 /// container's own name counts as the container.
 pub(crate) fn place_of_target(target: &str) -> Place {
-	if target == BASH_TARGET_CONTAINER {
+	if target == BASH_TARGET_CONTAINER || target == BASH_TARGET_SANDBOX {
 		return Place::Container;
 	}
 	Place::Host
@@ -1286,6 +1287,8 @@ pub struct ToolRegistry {
 	/// model swap changes what the *next* image-producing tool call
 	/// does — same freshness discipline as the inference client.
 	models: crate::models::SharedCoderModels,
+	/// Where commands run while no workspace container does (ADR 0148).
+	pub(crate) sandbox: WorkspaceSandbox,
 }
 
 impl ToolRegistry {
@@ -1306,6 +1309,7 @@ impl ToolRegistry {
 			terminals,
 			browser_tabs: Arc::new(BrowserTabRegistry::new()),
 			models,
+			sandbox: WorkspaceSandbox::default(),
 		}
 	}
 
@@ -1363,6 +1367,16 @@ impl ToolRegistry {
 	/// actually run. `folder` is the session's bound folder — a
 	/// folder the running container doesn't mount reports `false`
 	/// too, matching the bash tool's host fallback.
+	/// Where a `bash` command of `folder` runs: the workspace container
+	/// while it is up, else the app's own sandbox, else the host.
+	pub(crate) async fn bash_target(&self, force_host: bool, folder: &WorkspaceFolderEntry) -> &'static str {
+		let target = resolve_bash_target(&self.workspaces, &self.workspaces_dir, force_host, folder).await;
+		if target == BASH_TARGET_HOST && !force_host && self.sandbox.takes(folder) {
+			return BASH_TARGET_SANDBOX;
+		}
+		target
+	}
+
 	pub async fn bash_target_is_container(&self, force_host: bool, folder: &WorkspaceFolderEntry) -> bool {
 		resolve_bash_target(&self.workspaces, &self.workspaces_dir, force_host, folder).await == BASH_TARGET_CONTAINER
 	}
@@ -1622,7 +1636,7 @@ impl ToolRegistry {
 					"properties": {
 						"cmd": {
 							"type": "string",
-							"description": "Shell command. Host: `bash -lc <cmd>`. Workspace shell container: `docker exec … bash -c <cmd>` so moon-base `ENV PATH` (fnm, cargo, bun, …) is preserved."
+							"description": "Shell command. The result's `target` says where it ran. `sandbox`: the workspace's folders and the network are there, the user's other files, sign-ins and SSH keys are not, and `.git/hooks`, `.git/config` and agent files such as AGENTS.md are read-only; its home folder and /tmp are its own and are kept."
 						},
 						"timeout_ms": {
 							"type": "integer",
@@ -1635,6 +1649,10 @@ impl ToolRegistry {
 						"notify": {
 							"type": "boolean",
 							"description": "With `detach: true`: when the process exits, its exit code and output tail arrive as a `<background_result>` message (mid-turn, or waking you after your turn ended), so you can end your turn instead of waiting. For long jobs whose outcome you need; not for dev servers or watchers. Ignored inside sub-agents."
+						},
+						"on_host": {
+							"type": "boolean",
+							"description": "Run it on the user's own machine instead of the sandbox. The user is asked to approve each such command, so set it only for what the sandbox can't do, such as `git push` with their key."
 						}
 					},
 					"required": ["cmd"]
@@ -2965,7 +2983,7 @@ impl ToolRegistry {
 			}
 			ResolvedTarget::OutOfWorkspace { abs_path } => abs_path,
 		};
-		let in_container = self.oow_target_is_container(cx).await;
+		let in_container = self.oow_target_is_inside(abs_path, cx).await;
 		let target = if in_container {
 			WriteTarget::OutsideInContainer
 		} else {
@@ -3016,7 +3034,9 @@ impl ToolRegistry {
 			// file (`/etc/hosts`, `~/.config/...`) has no project
 			// config to apply. Raw bytes, no FormatQueue entry.
 			ResolvedTarget::OutOfWorkspace { abs_path } => {
-				self.oow_write_file(&abs_path, &parsed.content, in_container).await?
+				self
+					.oow_write_file(&abs_path, &parsed.content, cx, in_container)
+					.await?
 			}
 		};
 		Ok(json!({
@@ -3084,7 +3104,9 @@ impl ToolRegistry {
 			}
 			// Out-of-workspace: raw bytes, no format-on-save. Same
 			// reasoning as `write_file`'s out-of-workspace arm.
-			ResolvedTarget::OutOfWorkspace { abs_path } => self.oow_write_file(&abs_path, &new_text, in_container).await?,
+			ResolvedTarget::OutOfWorkspace { abs_path } => {
+				self.oow_write_file(&abs_path, &new_text, cx, in_container).await?
+			}
 		};
 		Ok(json!({
 			"path": parsed.path,
@@ -3472,12 +3494,14 @@ impl ToolRegistry {
 			detach: bool,
 			#[serde(default)]
 			notify: bool,
+			#[serde(default)]
+			on_host: bool,
 		}
 		let parsed: BashArgs =
 			serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("bash", err.to_string()))?;
 		let folder = &cx.folder;
 		let (command, target_kind) = self
-			.build_bash_command(folder, &parsed.cmd, cx.force_host_bash())
+			.build_bash_command(folder, &parsed.cmd, cx.force_host_bash() || parsed.on_host)
 			.await?;
 		// Judged after the target is chosen, so the place asked about
 		// is the place the command was built for.
@@ -3677,6 +3701,8 @@ impl ToolRegistry {
 	///   `~/.config/fnm-bash-env.sh`, which runs the fnm switch
 	///   against the `-w` cwd before the command (see
 	///   specs/containers.md, "The moon-base image").
+	/// - **Sandbox** (no container, and the sandbox works): `bash -c`
+	///   in the app's own sandbox (ADR 0148).
 	/// - **Host** (otherwise): `bash -lc <cmd>` rooted at the folder.
 	///
 	/// **Why host uses `bash -lc` and not `sh -lc`.** On most modern
@@ -3695,7 +3721,14 @@ impl ToolRegistry {
 		cmd: &str,
 		force_host: bool,
 	) -> Result<(tokio::process::Command, &'static str), CoderError> {
-		let target = resolve_bash_target(&self.workspaces, &self.workspaces_dir, force_host, folder).await;
+		let target = self.bash_target(force_host, folder).await;
+		if target == BASH_TARGET_SANDBOX {
+			let bound = self.workspaces.folders().await;
+			if let Some(command) = self.sandbox.command(folder, &bound, &["bash", "-c", cmd]) {
+				let command = command.map_err(|err| CoderError::tool_failed("bash", format!("the sandbox: {err}")))?;
+				return Ok((command.into(), BASH_TARGET_SANDBOX));
+			}
+		}
 		if target == BASH_TARGET_CONTAINER {
 			let workspace_id = self.workspaces.workspace_id().await;
 			let container_name = container_name_for_workspace(&workspace_id);
@@ -3724,15 +3757,38 @@ impl ToolRegistry {
 	/// tools and `bash` agree on where an external path lives — an
 	/// agent that `ls`'d `/etc` via `bash` and then `read_file`'d
 	/// `/etc/hosts` reaches the same filesystem both times.
-	async fn oow_target_is_container(&self, cx: &ToolContext) -> bool {
-		resolve_bash_target(&self.workspaces, &self.workspaces_dir, cx.force_host_bash(), &cx.folder).await
-			== BASH_TARGET_CONTAINER
+	///
+	/// The app's own sandbox shares the host's files, but for `/tmp`.
+	async fn oow_target_is_inside(&self, abs_path: &Utf8Path, cx: &ToolContext) -> bool {
+		match self.bash_target(cx.force_host_bash(), &cx.folder).await {
+			BASH_TARGET_CONTAINER => true,
+			BASH_TARGET_SANDBOX => has_its_own(abs_path),
+			_ => false,
+		}
+	}
+
+	/// As above, for a read. What the sandbox's own `/tmp` doesn't have is
+	/// read from the host's, such as a screenshot the user names.
+	async fn oow_read_is_inside(&self, abs_path: &Utf8Path, cx: &ToolContext) -> bool {
+		if !self.oow_target_is_inside(abs_path, cx).await {
+			return false;
+		}
+		if self.bash_target(cx.force_host_bash(), &cx.folder).await == BASH_TARGET_CONTAINER {
+			return true;
+		}
+		let mut test = self.container_exec(cx, "test", &["-e", abs_path.as_str()]).await;
+		test.status().await.is_ok_and(|status| status.success())
 	}
 
 	/// `docker exec` (no TTY) against the workspace shell container,
 	/// invoking `program` with `args` directly — no shell, so the
 	/// path arguments need no quoting and can't be re-interpreted.
-	async fn container_exec(&self, program: &str, args: &[&str]) -> tokio::process::Command {
+	///
+	/// In the app's own sandbox where that is what `bash` uses.
+	async fn container_exec(&self, cx: &ToolContext, program: &str, args: &[&str]) -> tokio::process::Command {
+		if let Some(command) = self.sandbox_exec(cx, program, args).await {
+			return command;
+		}
 		let workspace_id = self.workspaces.workspace_id().await;
 		let container_name = container_name_for_workspace(&workspace_id);
 		let mut command = tokio::process::Command::new("docker");
@@ -3752,7 +3808,7 @@ impl ToolRegistry {
 	/// `docker exec` round-trip via a tiny `sh` wrapper; the host
 	/// arm calls [`moon_core::read_host_file`] directly.
 	async fn oow_read_file(&self, abs_path: &Utf8Path, cx: &ToolContext) -> Result<ReadFileResult, CoderError> {
-		if !self.oow_target_is_container(cx).await {
+		if !self.oow_read_is_inside(abs_path, cx).await {
 			return Ok(moon_core::read_host_file(abs_path).await?);
 		}
 		// `cat -- <path>`: direct exec, no shell, so the path can't
@@ -3760,7 +3816,7 @@ impl ToolRegistry {
 		// separate `stat` exec — cheaper to reason about than
 		// multiplexing both onto one stdout, and the file tools
 		// only use mtime as an advisory freshness hint.
-		let mut cat = self.container_exec("cat", &["--", abs_path.as_str()]).await;
+		let mut cat = self.container_exec(cx, "cat", &["--", abs_path.as_str()]).await;
 		let output = run_capturing(&mut cat, "read_file").await?;
 		if !output.status.success() {
 			return Err(CoderError::tool_failed(
@@ -3768,7 +3824,7 @@ impl ToolRegistry {
 				container_io_error(abs_path, &output.stderr),
 			));
 		}
-		let mtime_ms = self.container_stat_mtime_ms(abs_path).await;
+		let mtime_ms = self.container_stat_mtime_ms(abs_path, cx).await;
 		if looks_binary_bytes(&output.stdout) {
 			return Ok(ReadFileResult {
 				text: String::new(),
@@ -3812,12 +3868,12 @@ impl ToolRegistry {
 					.map_err(|err| CoderError::tool_failed(tool, format!("{path}: {err}")))
 			}
 			ResolvedTarget::OutOfWorkspace { abs_path } => {
-				if !self.oow_target_is_container(cx).await {
+				if !self.oow_read_is_inside(abs_path, cx).await {
 					return tokio::fs::read(abs_path.as_std_path())
 						.await
 						.map_err(|err| CoderError::tool_failed(tool, format!("{path}: {err}")));
 				}
-				let mut cat = self.container_exec("cat", &["--", abs_path.as_str()]).await;
+				let mut cat = self.container_exec(cx, "cat", &["--", abs_path.as_str()]).await;
 				let output = run_capturing(&mut cat, tool).await?;
 				if !output.status.success() {
 					return Err(CoderError::tool_failed(
@@ -3898,6 +3954,7 @@ impl ToolRegistry {
 		&self,
 		abs_path: &Utf8Path,
 		content: &str,
+		cx: &ToolContext,
 		in_container: bool,
 	) -> Result<WriteFileResult, CoderError> {
 		if !in_container {
@@ -3908,7 +3965,7 @@ impl ToolRegistry {
 		// from `/dev/stdin` lands the bytes verbatim. `-i` keeps
 		// stdin open for the pipe.
 		let mut cmd = self
-			.container_exec_stdin("cp", &["/dev/stdin", abs_path.as_str()])
+			.container_exec_stdin(cx, "cp", &["/dev/stdin", abs_path.as_str()])
 			.await;
 		cmd
 			.stdin(std::process::Stdio::piped())
@@ -3938,7 +3995,7 @@ impl ToolRegistry {
 				container_io_error(abs_path, &output.stderr),
 			));
 		}
-		let mtime_ms = self.container_stat_mtime_ms(abs_path).await;
+		let mtime_ms = self.container_stat_mtime_ms(abs_path, cx).await;
 		Ok(WriteFileResult {
 			mtime_ms,
 			bytes_written: content.len() as u64,
@@ -3951,7 +4008,7 @@ impl ToolRegistry {
 	/// `path` carries the absolute child path so the model can feed
 	/// it straight back into another tool call).
 	async fn oow_read_dir(&self, abs_path: &Utf8Path, cx: &ToolContext) -> Result<Vec<DirEntry>, CoderError> {
-		if !self.oow_target_is_container(cx).await {
+		if !self.oow_read_is_inside(abs_path, cx).await {
 			return host_read_dir_abs(abs_path).await;
 		}
 		// One `find` exec lists the directory's direct children with
@@ -3962,7 +4019,7 @@ impl ToolRegistry {
 			"find {} -maxdepth 1 -mindepth 1 -printf '%y\\t%f\\n' 2>&1",
 			shell_single_quote(abs_path.as_str())
 		);
-		let mut cmd = self.container_exec("sh", &["-c", &arg]).await;
+		let mut cmd = self.container_exec(cx, "sh", &["-c", &arg]).await;
 		let output = run_capturing(&mut cmd, "list_dir").await?;
 		if !output.status.success() {
 			return Err(CoderError::tool_failed(
@@ -4006,12 +4063,12 @@ impl ToolRegistry {
 	/// Best-effort container-side mtime (epoch ms). Used only as the
 	/// advisory `mtime_ms` on read/write results, so any failure
 	/// collapses to `None` rather than failing the tool.
-	async fn container_stat_mtime_ms(&self, abs_path: &Utf8Path) -> Option<i64> {
+	async fn container_stat_mtime_ms(&self, abs_path: &Utf8Path, cx: &ToolContext) -> Option<i64> {
 		// `stat -c %Y` is seconds since epoch on GNU coreutils
 		// (moon-base is Debian). Multiply to ms for parity with the
 		// host path's `system_time_to_ms`.
 		let mut cmd = self
-			.container_exec("stat", &["-c", "%Y", "--", abs_path.as_str()])
+			.container_exec(cx, "stat", &["-c", "%Y", "--", abs_path.as_str()])
 			.await;
 		let output = run_capturing(&mut cmd, "stat").await.ok()?;
 		if !output.status.success() {
@@ -4021,9 +4078,23 @@ impl ToolRegistry {
 		Some(secs * 1000)
 	}
 
+	/// `program` in the app's own sandbox, if that is what `bash` uses.
+	async fn sandbox_exec(&self, cx: &ToolContext, program: &str, args: &[&str]) -> Option<tokio::process::Command> {
+		if self.bash_target(cx.force_host_bash(), &cx.folder).await != BASH_TARGET_SANDBOX {
+			return None;
+		}
+		let bound = self.workspaces.folders().await;
+		let program: Vec<&str> = std::iter::once(program).chain(args.iter().copied()).collect();
+		let command = self.sandbox.command(&cx.folder, &bound, &program)?;
+		command.ok().map(Into::into)
+	}
+
 	/// Like [`container_exec`](Self::container_exec) but adds `-i` so
 	/// stdin stays open for the caller to pipe bytes through.
-	async fn container_exec_stdin(&self, program: &str, args: &[&str]) -> tokio::process::Command {
+	async fn container_exec_stdin(&self, cx: &ToolContext, program: &str, args: &[&str]) -> tokio::process::Command {
+		if let Some(command) = self.sandbox_exec(cx, program, args).await {
+			return command;
+		}
 		let workspace_id = self.workspaces.workspace_id().await;
 		let container_name = container_name_for_workspace(&workspace_id);
 		let mut command = tokio::process::Command::new("docker");
@@ -4284,6 +4355,7 @@ fn parse_browser_url(tool: &'static str, raw: &str) -> Result<String, CoderError
 
 pub(crate) const BASH_TARGET_HOST: &str = "host";
 pub(crate) const BASH_TARGET_CONTAINER: &str = "container";
+pub(crate) const BASH_TARGET_SANDBOX: &str = "sandbox";
 
 /// Find every byte-offset at which `needle` appears in `haystack`.
 /// Used by `edit_file` to (a) detect zero-match / multi-match cases
@@ -6052,6 +6124,88 @@ mod tests {
 				.await
 				.expect("runs after a yes");
 			assert!(marker.exists());
+		}
+
+		/// As `harness`, with the app's own sandbox set up.
+		async fn sandboxed() -> (Vec<Utf8PathBuf>, Vec<TempDir>, ToolRegistry) {
+			let (paths, mut dirs, _terminals, tools) = harness(1).await;
+			let state = TempDir::new().unwrap();
+			tools.sandbox.set_up(state.path());
+			dirs.push(state);
+			(paths, dirs, tools)
+		}
+
+		#[tokio::test]
+		async fn bash_runs_in_the_sandbox_without_a_question() {
+			let (paths, _dirs, tools) = sandboxed().await;
+			let owner = Owner::who_says(false);
+			let cx = cx_with(&tools, &owner).await;
+			let cancel = CancellationToken::new();
+			let run = |args: serde_json::Value| {
+				let (tools, cx, cancel) = (&tools, &cx, &cancel);
+				async move { tools.bash(&args, cx, cancel, "call").await }
+			};
+			let out = run(serde_json::json!({ "cmd": "echo made > made.txt && cat made.txt" }));
+			let out = out.await.expect("runs");
+			assert_eq!(out["target"], super::super::BASH_TARGET_SANDBOX);
+			assert_eq!(out["stdout"].as_str().unwrap().trim(), "made");
+			assert!(paths[0].join("made.txt").exists());
+			assert!(owner.asked().is_empty());
+
+			// The user's machine is asked for, and this owner says no.
+			let host = run(serde_json::json!({ "cmd": "touch on-host", "on_host": true }));
+			let err = host.await.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::HOST_COMMAND_REFUSED), "{err}");
+			assert_eq!(owner.asked(), vec!["touch on-host"]);
+			assert!(!paths[0].join("on-host").exists());
+		}
+
+		#[tokio::test]
+		async fn a_chat_set_to_the_host_still_asks_beside_the_sandbox() {
+			let (_paths, _dirs, tools) = sandboxed().await;
+			let owner = Owner::who_says(false);
+			let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+			let cx = cx_with(&tools, &owner).await.with_force_host_bash(on);
+			let args = serde_json::json!({ "cmd": "true" });
+			let out = tools.bash(&args, &cx, &CancellationToken::new(), "call").await;
+			assert!(out.is_err());
+			assert_eq!(owner.asked(), vec!["true"]);
+		}
+
+		#[tokio::test]
+		async fn a_stopped_command_ends_inside_the_sandbox_too() {
+			let (paths, _dirs, tools) = sandboxed().await;
+			let cx = cx_for(&tools, 0).await;
+			let args = serde_json::json!({ "cmd": "sleep 2; touch late", "timeout_ms": 300 });
+			let out = tools.bash(&args, &cx, &CancellationToken::new(), "call").await;
+			assert_eq!(out.expect("returns")["timed_out"], true);
+			tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+			assert!(!paths[0].join("late").exists());
+		}
+
+		#[tokio::test]
+		async fn files_in_tmp_are_the_sandboxs_own_and_need_no_question() {
+			let (_paths, _dirs, tools) = sandboxed().await;
+			let cx = cx_for(&tools, 0).await;
+			let cancel = CancellationToken::new();
+			let path = format!("/tmp/moon-sandbox-test-{}.md", std::process::id());
+			let write = serde_json::json!({ "path": path, "content": "body" });
+			tools.write_file(&write, &cx, &cancel, "call").await.expect("writes");
+			assert!(!std::path::Path::new(&path).exists(), "it is not on the host");
+			let cat = serde_json::json!({ "cmd": format!("cat {path}") });
+			let out = tools.bash(&cat, &cx, &cancel, "call").await.expect("runs");
+			assert_eq!(out["stdout"], "body");
+			let read = tools.read_file(&serde_json::json!({ "path": path }), &cx).await;
+			assert_eq!(read.expect("reads")["content"], "1|body\n");
+
+			// What only the host has is still read.
+			std::fs::write(&path, "").unwrap();
+			std::fs::remove_file(&path).unwrap();
+			let shot = format!("{path}.host");
+			std::fs::write(&shot, "host").unwrap();
+			let read = tools.read_file(&serde_json::json!({ "path": shot }), &cx).await;
+			std::fs::remove_file(&shot).unwrap();
+			assert_eq!(read.expect("reads")["content"], "1|host\n");
 		}
 
 		#[tokio::test]

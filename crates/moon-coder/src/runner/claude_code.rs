@@ -35,7 +35,8 @@ const GATE_SETTINGS: &str = r#"{"permissions":{"ask":["Bash","Edit","Write","Not
 
 /// A tool of Claude Code's that the gate judges instead of Claude Code's
 /// own permission rules (ADR 0146). Claude Code runs on the host, so its
-/// commands and writes are host commands and host writes.
+/// writes are host writes. Its commands are put in the app's sandbox (ADR
+/// 0148), and one that can't be there is a host command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GatedTool {
 	Bash,
@@ -101,6 +102,11 @@ impl GatedTool {
 				let Some(command) = input.get("command").and_then(Value::as_str) else {
 					return deny("not run: the request names no command.");
 				};
+				if let Some(line) = sandbox_line(state, rt, folder, &input, command).await {
+					let mut input = input;
+					input["command"] = json!(line);
+					return json!({ "behavior": "allow", "updatedInput": input });
+				}
 				let place = moon_gate::Place::Host;
 				crate::tools::command_pass(self.name(), &cx, place, command, &call_id, cancel).await
 			}
@@ -124,6 +130,31 @@ impl GatedTool {
 		}
 	}
 }
+
+/// The line of shell that runs `command` in the app's sandbox. None where
+/// there is no sandbox, the chat is set to run on the host, or Claude says the
+/// command needs the user's own machine.
+async fn sandbox_line(
+	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	folder: &Arc<WorkspaceFolderEntry>,
+	input: &Value,
+	command: &str,
+) -> Option<String> {
+	let wants_host = input.get("dangerouslyDisableSandbox").and_then(Value::as_bool) == Some(true);
+	if wants_host || rt.force_host_bash.load(std::sync::atomic::Ordering::Relaxed) {
+		return None;
+	}
+	let bound = state.workspaces.folders().await;
+	let line = state
+		.tools
+		.sandbox
+		.shell_line(folder, &bound, &["bash", "-c", command])?;
+	line.ok()
+}
+
+/// What Claude is told of the sandbox its commands run in.
+const SANDBOX_NOTE: &str = "Your Bash commands run in this app's sandbox. The workspace's folders and the network are there; the user's other files, sign-ins and SSH keys are not, and .git/hooks, .git/config and agent files such as AGENTS.md are read-only. Each command starts in the project folder. For a command that needs the user's own machine, such as git push with their key, set dangerouslyDisableSandbox: true, and the user is asked to approve it.";
 
 /// Claude Code's answer for a tool use that may not go ahead.
 fn deny(message: &str) -> Value {
@@ -285,6 +316,9 @@ pub(super) async fn run_claude_code_turn(
 	}
 	if !model.trim().is_empty() {
 		args.extend(["--model".to_owned(), model.trim().to_owned()]);
+	}
+	if state.tools.sandbox.takes(&folder_entry) {
+		args.extend(["--append-system-prompt".to_owned(), SANDBOX_NOTE.to_owned()]);
 	}
 	if let Some(effort) = effort.as_deref().and_then(claude_effort) {
 		args.extend(["--effort".to_owned(), effort.to_owned()]);
@@ -1979,6 +2013,28 @@ cat > /dev/null
 			reply.contains("\"behavior\":\"allow\"") && reply.contains("ls -la"),
 			"{reply}"
 		);
+	}
+
+	#[tokio::test]
+	async fn claudes_commands_run_in_the_sandbox_unless_it_asks_for_the_pc() {
+		let (coder, _home, dirs, _) = claude_workspace("#!/bin/sh\n").await;
+		let state = &coder.state;
+		state.tools.sandbox.set_up(&dirs[1].path().join("sandbox"));
+		let folder = state.workspaces.folders().await[0].clone();
+		let (rt, _) = {
+			let id = coder.new_session().await.unwrap().id;
+			state.runtime_for_session(&id).await.unwrap()
+		};
+		let command = "echo \"it's $(pwd)\"";
+		let line = sandbox_line(state, &rt, &folder, &json!({}), command).await.unwrap();
+		let output = std::process::Command::new("sh").args(["-c", &line]).output().unwrap();
+		let said = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+		assert_eq!(said, format!("it's {}", folder.folder.path));
+
+		let on_the_pc = json!({ "dangerouslyDisableSandbox": true });
+		assert_eq!(sandbox_line(state, &rt, &folder, &on_the_pc, command).await, None);
+		rt.force_host_bash.store(true, std::sync::atomic::Ordering::Relaxed);
+		assert_eq!(sandbox_line(state, &rt, &folder, &json!({}), command).await, None);
 	}
 
 	#[tokio::test]

@@ -6,26 +6,32 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::login::LoginFiles;
-use super::secrets::{Places, Runs};
+use super::secrets::{Places, Runs, ENGINE_SETTINGS};
 use super::sign_ins::{needs_card_by_name, needs_card_by_name_besides_settings};
 use super::Refusal;
 
 /// The files agents take their instructions from, by name or by folder,
 /// anywhere in a path and whatever the letters' case.
-static INSTRUCTIONS: LazyLock<Runs> = LazyLock::new(|| {
-	Runs::new([
-		"AGENTS.md",
-		"AGENTS.override.md",
-		"CLAUDE.md",
-		"CLAUDE.local.md",
-		"GEMINI.md",
-		"QWEN.md",
-		".cursorrules",
-		".windsurfrules",
-		".cursor/rules",
-		".github/copilot-instructions.md",
-	])
-});
+static INSTRUCTIONS: LazyLock<Runs> = LazyLock::new(|| Runs::new(INSTRUCTION_NAMES));
+
+const INSTRUCTION_NAMES: [&str; 10] = [
+	"AGENTS.md",
+	"AGENTS.override.md",
+	"CLAUDE.md",
+	"CLAUDE.local.md",
+	"GEMINI.md",
+	"QWEN.md",
+	".cursorrules",
+	".windsurfrules",
+	".cursor/rules",
+	".github/copilot-instructions.md",
+];
+
+/// The names agents take their instructions and settings from, below a project
+/// folder. For a sandbox to keep as they are: the owner is asked about those.
+pub fn agent_files() -> impl Iterator<Item = &'static str> {
+	INSTRUCTION_NAMES.into_iter().chain(ENGINE_SETTINGS)
+}
 
 /// Files that can start a program later, by name or by folder, anywhere in a
 /// path and whatever the letters' case. The card warns of them. Never a

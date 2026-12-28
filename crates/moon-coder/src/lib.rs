@@ -37,6 +37,7 @@ pub mod prompts;
 pub mod providers;
 mod request_compression;
 pub mod runner;
+mod sandbox;
 pub mod sessions;
 pub mod slack;
 pub mod subagent;

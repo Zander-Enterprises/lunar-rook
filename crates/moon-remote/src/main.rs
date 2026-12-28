@@ -621,6 +621,7 @@ async fn serve(slug: String) -> anyhow::Result<()> {
 	)
 	.map_err(|err| anyhow::anyhow!("could not init moon-coder: {err}"))?;
 	coder.spawn_prime_context_windows();
+	coder.start_sandbox();
 
 	// The full desktop surface (ADR 0095), delivered to whichever
 	// desktop is attached.

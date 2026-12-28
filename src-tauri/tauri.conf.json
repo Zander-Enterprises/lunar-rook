@@ -48,9 +48,11 @@
 		"longDescription": "Rook IDE — a team-specialized IDE built around Tauri, Svelte, and a Rust core.",
 		"linux": {
 			"deb": {
+				"depends": ["bubblewrap"],
 				"desktopTemplate": "linux/app.desktop"
 			},
 			"rpm": {
+				"depends": ["bubblewrap"],
 				"desktopTemplate": "linux/app.desktop"
 			}
 		}

@@ -1826,7 +1826,7 @@ export type CoderStatus = {
 	 * the `target` field on the bash tool result. `null` when the
 	 * workspace has no active folder yet.
 	 */
-	bash_target: 'host' | 'container' | null;
+	bash_target: 'host' | 'container' | 'sandbox' | null;
 	/**
 	 * True when the active folder's visible session has the per-session
 	 * force-host override engaged. Distinct from `bash_target === 'host'`:

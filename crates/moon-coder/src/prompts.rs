@@ -197,6 +197,17 @@ impl PromptRegistry {
 		self.pending.lock().await.contains_key(tool_call_id)
 	}
 
+	#[cfg(test)]
+	pub(crate) async fn pending_starting_with(&self, start: &str) -> Option<String> {
+		self
+			.pending
+			.lock()
+			.await
+			.keys()
+			.find(|id| id.starts_with(start))
+			.cloned()
+	}
+
 	/// The `tool_call_id` of the single parked prompt, if any.
 	/// Used by an orchestrator's `respond_to_worker_prompt` (ADR 0030)
 	/// to discover the call id it needs to answer — a worker has at

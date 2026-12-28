@@ -477,6 +477,10 @@ it — the ring denominator and compaction trigger need the full input.
 A second OAuth flow in its own keyring slot, when somebody wants
 subscription billing. Not in the initial sub-phases.
 
+### A yes before a cloud model
+
+Before the first text of a project goes to a model that does not run on one of the user's own computers, a card asks, once per project. `InferenceClient` refuses every request without that yes, and one that does not say which project it is for ([ADR 0154](decisions/0154-ask-before-cloud-models.md)). New code that calls a model outside a turn wraps the call in `InferenceClient::sending`.
+
 ## Tool surface
 
 Every tool is a moon-core method dispatched through the active

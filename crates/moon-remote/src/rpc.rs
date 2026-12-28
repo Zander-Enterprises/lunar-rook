@@ -1010,7 +1010,7 @@ impl BridgeRpcHandler for BridgeRpc {
 					let diff = folder.host.git_diff_patch().await.unwrap_or_default();
 					self
 						.coder
-						.suggest_commit_message("", &diff)
+						.suggest_commit_message(&folder.folder.path, "", &diff)
 						.await
 						.map_err(|e| e.to_string())?
 				} else {
@@ -1029,7 +1029,7 @@ impl BridgeRpcHandler for BridgeRpc {
 				let diff = folder.host.git_diff_patch().await.unwrap_or_default();
 				let suggestion = self
 					.coder
-					.suggest_commit_message("", &diff)
+					.suggest_commit_message(&folder.folder.path, "", &diff)
 					.await
 					.map_err(|e| e.to_string())?;
 				Ok(serde_json::json!({ "message": suggestion }))

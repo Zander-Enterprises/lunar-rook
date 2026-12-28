@@ -825,23 +825,27 @@ async fn run_subagent_wrapped(
 	// to its own fireworks replica (via `X-HF-Session-Id`) gets its
 	// cache hits without competing with the parent's. Also covers
 	// detached sub-agents, which run outside the parent's task scope.
+	let source = crate::cloud::Source::Project(crate::cloud::project_of(&spec.folder.folder).to_owned());
 	let outcome = crate::inference::SESSION_HINT
 		.scope(
 			id.clone(),
 			crate::inference::TURN_STICKY_MODEL.scope(
 				std::sync::Mutex::new(None),
-				run_subagent_loop(
-					tools,
-					inference,
-					sink,
-					models,
-					spec,
-					&session_dir,
-					&header,
-					state,
-					cancel,
-					format_queue.clone(),
-					background.clone(),
+				inference.sending(
+					source,
+					run_subagent_loop(
+						tools,
+						inference,
+						sink,
+						models,
+						spec,
+						&session_dir,
+						&header,
+						state,
+						cancel,
+						format_queue.clone(),
+						background.clone(),
+					),
 				),
 			),
 		)

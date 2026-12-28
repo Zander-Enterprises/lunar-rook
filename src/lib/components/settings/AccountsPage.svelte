@@ -8,6 +8,8 @@
 	import { formatError } from '../../protocol';
 	import type { ChatGptAccount, ChatGptDeviceCode, CoderProviderConfig, ProviderKind } from '../../protocol';
 
+	import CloudProjects from './CloudProjects.svelte';
+
 	type Props = {
 		/** Open straight on this kind's form. */
 		addKind: ProviderKind | null;
@@ -315,6 +317,7 @@
 			</button>
 		</div>
 	</section>
+	<CloudProjects />
 {:else}
 	{@const preset = PRESETS.find((p) => p.kind === draft?.kind)}
 	{@const hasKey = accounts.find((p) => p.id === draft?.id)?.has_api_key ?? false}

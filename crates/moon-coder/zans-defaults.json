@@ -1,0 +1,101 @@
+{
+	"name": "Zan's Defaults",
+	"models": [
+		{
+			"account": "claude_code",
+			"model": "opus"
+		},
+		{
+			"account": "claude_code",
+			"model": "sonnet"
+		},
+		{
+			"account": "claude_code",
+			"model": "haiku"
+		},
+		{
+			"account": "chat_gpt",
+			"model": "gpt-6-astra"
+		},
+		{
+			"account": "chat_gpt",
+			"model": "gpt-6-sol"
+		},
+		{
+			"account": "chat_gpt",
+			"model": "gpt-6-luna"
+		},
+		{
+			"account": "chat_gpt",
+			"model": "gpt-5.6-luna"
+		},
+		{
+			"account": "custom",
+			"address": "https://ai-gateway.vercel.sh/v1",
+			"model": "alibaba/qwen4-35b-a3b"
+		},
+		{
+			"account": "custom",
+			"address": "https://ai-gateway.vercel.sh/v1",
+			"model": "deepseek/deepseek-v4.1-flash-1214"
+		}
+	],
+	"jobs": [
+		{
+			"job": "coding",
+			"models": [
+				{
+					"account": "claude_code",
+					"model": "sonnet"
+				},
+				{
+					"account": "claude_code",
+					"model": "opus"
+				}
+			]
+		},
+		{
+			"job": "3d",
+			"models": [
+				{
+					"account": "chat_gpt",
+					"model": "gpt-6-astra"
+				}
+			]
+		},
+		{
+			"job": "images",
+			"models": [
+				{
+					"account": "chat_gpt",
+					"model": "gpt-6-astra"
+				}
+			]
+		},
+		{
+			"job": "visuals",
+			"models": [
+				{
+					"account": "chat_gpt",
+					"model": "gpt-6-astra"
+				}
+			]
+		}
+	],
+	"sub_agents": {
+		"account": "custom",
+		"address": "https://ai-gateway.vercel.sh/v1",
+		"model": "deepseek/deepseek-v4.1-flash-1214"
+	},
+	"small_jobs": [
+		{
+			"account": "claude_code",
+			"model": "sonnet"
+		},
+		{
+			"account": "custom",
+			"address": "https://ai-gateway.vercel.sh/v1",
+			"model": "deepseek/deepseek-v4.1-flash-1214"
+		}
+	]
+}

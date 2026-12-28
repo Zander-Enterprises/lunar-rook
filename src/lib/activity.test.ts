@@ -41,6 +41,7 @@ const chat = (over: Partial<ChatState> = {}): ChatState => ({
 	busy: false,
 	awaitingInput: false,
 	agents: [],
+	sessions: [],
 	commands: [],
 	...over,
 });
@@ -75,6 +76,22 @@ describe('describeActivity', () => {
 		expect(describeActivity(chat({ rows, agents: [agent, agent] }))?.text).toBe(
 			'2 sub-agents working in the background',
 		);
+	});
+
+	it('shows sessions the chat started, and when one of them asks', () => {
+		const rows = [user(), tool('spawn_worker', {}, { hasResult: true }), said('Started.')];
+		const session = (name: string, waiting = false) => ({ toolCallId: 't-spawn_worker', name, waiting });
+		expect(describeActivity(chat({ rows, sessions: [session('models')] }))).toEqual({
+			text: 'Session working',
+			detail: 'models',
+			since: 5000,
+			waiting: false,
+		});
+		expect(describeActivity(chat({ rows, sessions: [session('models'), session('icons', true)] }))).toMatchObject({
+			text: 'Session needs your answer',
+			detail: 'icons',
+			waiting: true,
+		});
 	});
 
 	it('shows a command left running', () => {

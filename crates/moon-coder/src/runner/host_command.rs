@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{current_time_ms, new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
+use super::{new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
 use crate::error::CoderError;
 use crate::event::CoderEvent;
 use crate::prompts::{PromptOutcome, PromptResponse};
@@ -28,13 +28,21 @@ const NO: &str = "no";
 
 /// What the owner allowed for the rest of one chat (ADR 0147). Kept in
 /// memory with the chat, so it ends when the app closes.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ChatGrants {
 	commands: bool,
 	writes: bool,
 }
 
 impl ChatGrants {
+	#[cfg(test)]
+	pub(crate) fn for_commands() -> Self {
+		Self {
+			commands: true,
+			writes: false,
+		}
+	}
+
 	fn covers(self, kind: Kind) -> bool {
 		match kind {
 			Kind::Command => self.commands,
@@ -111,12 +119,7 @@ impl AskHostCommand for OwnerAsker {
 		// would never show.
 		let card_id = format!("{CARD_PREFIX}{tool_call_id}:{}", new_message_id());
 		let args = card(tool, question);
-		self.sink.send(CoderEvent::ToolCall {
-			id: card_id.clone(),
-			name: "ask_user".to_owned(),
-			args: args.clone(),
-			started_at_ms: Some(current_time_ms()),
-		});
+		self.rt.show_card(&self.sink, &card_id, &args);
 		let answer = self.rt.prompts.register(&card_id).await;
 		publish_needs_input(&self.state, &self.rt, &args).await;
 		let outcome = tokio::select! {
@@ -148,6 +151,7 @@ impl OwnerAsker {
 	/// Closes the card in the panel, showing the answer taken; `None` when
 	/// nobody answered it.
 	fn settle(&self, card_id: &str, picked: Option<&str>) {
+		self.rt.close_card(card_id);
 		self.sink.send(CoderEvent::ToolResult {
 			id: card_id.to_owned(),
 			result: settled(picked),
@@ -392,7 +396,18 @@ mod tests {
 		// From now on commands go ahead without a card; a write still asks.
 		assert!(asker.ask("bash", "c4", command, &cancel).await.unwrap());
 		let write = HostQuestion::Write("/elsewhere/a.txt");
-		let (no, ()) = tokio::join!(asker.ask("write_file", "c5", write, &cancel), answer("c5", NO));
+		// Opened while it waits, the session shows the card too.
+		let opened = async {
+			while !rt.prompts.has_pending().await {
+				tokio::task::yield_now().await;
+			}
+			let shown = rt.open_cards.lock().unwrap().clone();
+			answer("c5", NO).await;
+			shown
+		};
+		let (no, shown) = tokio::join!(asker.ask("write_file", "c5", write, &cancel), opened);
+		assert!(shown.len() == 1 && shown[0].args.to_string().contains("/elsewhere/a.txt"));
+		assert!(rt.open_cards.lock().unwrap().is_empty(), "and no longer once answered");
 		assert!(!no.unwrap());
 	}
 

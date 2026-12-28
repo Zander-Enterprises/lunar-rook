@@ -340,6 +340,10 @@ pub struct Subagent {
 	/// of silently auto-routing delegated commands into a different
 	/// environment. Nested sub-agents share the same handle.
 	pub force_host_bash: Arc<std::sync::atomic::AtomicBool>,
+	/// Who answers before one of its commands runs on the host (ADR
+	/// 0138): the parent session's asker, so the owner is asked in the
+	/// parent's panel. Empty when the parent has none.
+	pub host_asker: crate::tools::HostAsker,
 }
 
 /// What the sub-agent runner returns to the parent's tool
@@ -904,6 +908,7 @@ async fn run_subagent_loop(
 	// (ADR 0041 semantics, one level down).
 	let cx = ToolContext::with_format_queue(spec.folder.clone(), spec.mode, format_queue)
 		.with_force_host_bash(spec.force_host_bash.clone())
+		.with_host_asker(spec.host_asker.clone())
 		.with_background(background);
 	// Terminals of the sub-agent's *own* target folder (ADR 0048) —
 	// the same folder its `bash` and `grep` run against.
@@ -1471,6 +1476,7 @@ async fn handle_nested_task(
 	// The nested schema has no `mode` (validated above), so the
 	// spec builder's `agent` default must be overridden here.
 	nested.mode = CoderMode::Research;
+	nested.host_asker = outer.host_asker.clone();
 	let nested_id = nested.id.clone();
 	persist_subagent(
 		session_dir,
@@ -2013,6 +2019,7 @@ pub fn build_subagent_spec(
 		detach: false,
 		folder,
 		force_host_bash,
+		host_asker: crate::tools::HostAsker::default(),
 	})
 }
 

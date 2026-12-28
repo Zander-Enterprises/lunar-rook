@@ -5,6 +5,7 @@
 
 pub mod call;
 mod changes;
+mod command;
 mod git_side;
 mod login;
 mod paths;
@@ -28,6 +29,7 @@ use serde::{Deserialize, Serialize};
 
 pub use call::{Action, Call, Field, Tool};
 pub use changes::{starts_programs, START_MARK};
+pub use command::{judge_command, CommandVerdict, HostCommand, Place};
 pub use paths::{is_unseen, open_real_folder, plain, vet, ASK_AGAIN};
 pub use secrets::SignIn;
 pub use view::{is_in, shown_of_owner, Look, Survey, View};

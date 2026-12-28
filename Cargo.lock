@@ -3564,6 +3564,7 @@ dependencies = [
  "libc",
  "moon-container",
  "moon-core",
+ "moon-gate",
  "moon-protocol",
  "moon-terminal",
  "png 0.18.1",

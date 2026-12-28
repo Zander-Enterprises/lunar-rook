@@ -29,6 +29,7 @@ moon-core = { path = "crates/moon-core" }
 moon-protocol = { path = "crates/moon-protocol" }
 moon-coder = { path = "crates/moon-coder" }
 moon-container = { path = "crates/moon-container" }
+moon-gate = { path = "crates/moon-gate" }
 tempfile = "3.16"
 moon-terminal = { path = "crates/moon-terminal" }
 moon-remote = { path = "crates/moon-remote" }

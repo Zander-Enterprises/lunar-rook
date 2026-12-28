@@ -191,3 +191,9 @@ docker build -t moon-base:dev images/moon-base/
 - **Improve the default model / provider onboarding.** The default model choice after connecting could be better. Ideally:
   - Pick a sensible default model automatically after connecting to HF.
 - Better LSP restart on changed revs/..., need to restart manually at the moment to remove TS errors
+
+## License
+
+Lunar Rook is licensed under the GNU Affero General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+It is a fork of [moon-ide](https://github.com/huggingface/moon-ide) by Hugging Face, whose code was released under the MIT license. That notice is kept in [NOTICE](NOTICE).

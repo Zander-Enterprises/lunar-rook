@@ -19,7 +19,7 @@ The owner decided on 2026-12-27, for the old Rook: project text goes to a cloud 
 ## Limits
 
 - **Commands and searches can read other projects.** The sandbox lets an agent's command read files outside the project, and Claude Code has tools of its own. Only the app's own file tools hold other projects back.
-- **Which other projects a chat has read is forgotten when the app closes**, and what an agent read with a command is never known.
+- **Which other projects a chat has read is forgotten when the app closes.** What an agent read with a command is never known, nor what a worker of the chat reported from a third project unless the agent looked at that worker.
 - **Not every file system knows when a folder was made.** There the path alone counts.
 - **An own computer may pass the text on.** A server on this PC that forwards to a cloud model is not noticed.
 - **The inbox and the terminal's command helper** send what a website lists or what the user typed. With a project open, the helper also sends its branch names, and so needs the project's yes. The inbox asks for none.

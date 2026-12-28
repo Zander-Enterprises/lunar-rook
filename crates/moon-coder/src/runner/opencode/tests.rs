@@ -508,3 +508,26 @@ async fn agents_do_not_get_to_the_apps_own_files() {
 	}
 	assert!(read(format!("{own}/skills/one/SKILL.md")).await.is_ok());
 }
+
+#[tokio::test]
+async fn a_path_as_the_container_has_it_never_stands_for_a_file_of_the_project() {
+	let folder = tempfile::tempdir().unwrap();
+	let project = folder.path().join("project");
+	std::fs::create_dir_all(&project).unwrap();
+	std::fs::write(project.join("a.txt"), "theirs").unwrap();
+	let coder = coder_for(&project, folder.path(), "http://127.0.0.1:1/v1").await;
+	let entry = coder.state.workspaces.active_folder().await.unwrap();
+	let cx = ToolContext::new(entry, CoderMode::Agent);
+	let cancel = CancellationToken::new();
+	let write = |path: &'static str, seen: Option<&'static str>| {
+		let (tools, cx, cancel) = (&coder.state.tools, &cx, &cancel);
+		async move {
+			tools
+				.write_seen_file(Utf8Path::new(path), seen, "mine", cx, cancel)
+				.await
+		}
+	};
+	assert!(write("/workspace/project/a.txt", None).await.is_err());
+	assert_eq!(std::fs::read_to_string(project.join("a.txt")).unwrap(), "theirs");
+	assert!(write("/dev/null", Some("")).await.is_err(), "not a file");
+}

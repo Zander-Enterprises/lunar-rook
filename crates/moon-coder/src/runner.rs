@@ -1249,6 +1249,13 @@ impl CoderState {
 		}
 	}
 
+	/// Tells a chat's new runtime which other projects the `old` one had read.
+	async fn carry_over_shown(&self, old: &SessionRuntime, session_id: &str) {
+		if let Some((new, _)) = self.runtime_for_session(session_id).await {
+			old.shown.list().iter().for_each(|project| new.shown.add(project));
+		}
+	}
+
 	/// `cloud::ask_to_show` for the project of the folder at `path`.
 	async fn ask_to_show_folder(&self, path: &str) -> Result<(), CoderError> {
 		match self.source_of(path).await {
@@ -3623,7 +3630,8 @@ impl CoderHandle {
 			let (fs, _) = self.state.active_folder_session().await?;
 			fs.runtimes.write().await.remove(&session_id);
 		}
-		self.open_session(session_id).await?;
+		self.open_session(session_id.clone()).await?;
+		self.state.carry_over_shown(&rt, &session_id).await;
 
 		Ok(RevertedMessage {
 			text: reverted.dropped_text,
@@ -3675,6 +3683,7 @@ impl CoderHandle {
 		self
 			.open_session_impl(Some(folder_path.as_str()), session_id.to_owned(), false, None)
 			.await?;
+		self.state.carry_over_shown(&rt, session_id).await;
 
 		Ok(RevertedMessage {
 			text: reverted.dropped_text,
@@ -5902,6 +5911,7 @@ impl CoderHandle {
 			detach: false,
 			folder: target_entry,
 			force_host_bash,
+			shown: Default::default(),
 			host_asker: crate::tools::HostAsker::default(),
 		};
 		// Events land in the parent session's UI bucket, same as
@@ -9058,6 +9068,7 @@ async fn handle_task(
 	)?;
 	// Its report comes back into this chat.
 	cloud::ask_to_show(cloud::project_of(&spec.folder.folder))?;
+	spec.shown = rt.shown.clone();
 	spec.host_asker = cx.host_asker();
 	let mut worktree = crate::worktree_tool::parse_optional_worktree_target("task", args.get("worktree"))?;
 	let mut worktree_note = None;
@@ -10125,8 +10136,11 @@ async fn handle_observe_worker(state: &Arc<CoderState>, args: &Value) -> Result<
 	}
 	let parsed: ObserveArgs =
 		serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("observe_worker", err.to_string()))?;
-	if let Some((_, folder)) = state.runtime_for_session(&parsed.worker_id).await {
+	if let Some((worker, folder)) = state.runtime_for_session(&parsed.worker_id).await {
 		state.ask_to_show_folder(folder.as_str()).await?;
+		for project in worker.shown.list() {
+			cloud::ask_to_show(&project)?;
+		}
 	}
 	let handle = CoderHandle { state: state.clone() };
 	let Some(snapshot) = handle.observe_session(&parsed.worker_id).await else {
@@ -10367,8 +10381,11 @@ async fn handle_respond_to_worker_prompt(state: &Arc<CoderState>, args: &Value) 
 	ensure_worker_still_attached(state, "respond_to_worker_prompt", &parsed.worker_id).await?;
 	// Find the worker's parked prompt call id. A worker has at most
 	// one pending `ask_user` at a time (the loop blocks on it).
-	if let Some((_, folder)) = state.runtime_for_session(&parsed.worker_id).await {
+	if let Some((worker, folder)) = state.runtime_for_session(&parsed.worker_id).await {
 		state.ask_to_show_folder(folder.as_str()).await?;
+		for project in worker.shown.list() {
+			cloud::ask_to_show(&project)?;
+		}
 	}
 	let handle = CoderHandle { state: state.clone() };
 	let Some(snapshot) = handle.observe_session(&parsed.worker_id).await else {
@@ -12562,7 +12579,9 @@ fn spawn_auto_rename(state: Arc<CoderState>, rt: Arc<SessionRuntime>, sink: Fold
 		let cheap_model = state.models.read().await.cheap().to_owned();
 		let cancel = CancellationToken::new();
 		let title = state.inference.chat_completion(&cheap_model, &messages, &[], &cancel);
-		let response = match state.inference.sending(source, title).await {
+		let cloud = Some(state.inference.cloud().clone());
+		let title = cloud::sending_in_chat(source, cloud, rt.shown.clone(), title);
+		let response = match title.await {
 			Ok(resp) => resp,
 			Err(err) => {
 				tracing::info!(error = %err, "auto-rename: cheap-model call failed; keeping fallback title");

@@ -3069,20 +3069,19 @@ impl ToolRegistry {
 		if !holds(path, seen) {
 			return Err(unseen());
 		}
-		let target = self.resolve_target(path.as_str(), cx, TOOL).await?;
+		self.resolve_target(path.as_str(), cx, TOOL).await?;
 		let call_id = uuid::Uuid::new_v4().to_string();
-		self.pass_for_write(TOOL, &target, cx, &call_id, cancel).await?;
+		// Judged, compared and written is this very path on the PC, never one in a
+		// workspace container.
+		self.host_write_pass(TOOL, path, cx, &call_id, cancel).await?;
 		if !holds(path, seen) {
 			return Err(unseen());
 		}
-		match target {
-			ResolvedTarget::InWorkspace { folder, relative } => {
-				folder.host.write_file(Utf8Path::new(&relative), text).await?;
-			}
-			ResolvedTarget::OutOfWorkspace { abs_path } => {
-				self.oow_write_file(&abs_path, text, cx, false).await?;
-			}
-		}
+		let folders = self.workspaces.folders().await;
+		match match_bound_folder_root(&folders, path) {
+			Some((folder, below)) => folder.host.write_file(Utf8Path::new(&below), text).await?,
+			None => moon_core::write_host_file(path, text).await?,
+		};
 		Ok(())
 	}
 
@@ -4459,6 +4458,10 @@ pub(crate) const BASH_TARGET_SANDBOX: &str = "sandbox";
 /// Line breaks may differ, as programs change them when they read.
 fn holds(path: &Utf8Path, text: Option<&str>) -> bool {
 	let plain = |text: &str| text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+	// Not a pipe or a device, which could keep this waiting.
+	if path.exists() && !path.is_file() {
+		return false;
+	}
 	match (std::fs::read_to_string(path), text) {
 		(Ok(there), Some(text)) => plain(&there) == plain(text),
 		(Err(err), None) => err.kind() == std::io::ErrorKind::NotFound,

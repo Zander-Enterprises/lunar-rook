@@ -288,7 +288,9 @@ const IN_DATA: [&str; 20] = [
 /// which hold the sign-ins, and sees the files directly in the place. The whole
 /// place is still closed by name, but a hard link to anything else in it isn't
 /// recognized.
-const WALKED_IN_PART: [(&str, &[&str]); 1] = [
+const WALKED_IN_PART: [(&str, &[&str]); 2] = [
+	// The rest is mostly what programs in the sandbox keep.
+	("moon-ide", &["coder-sessions"]),
 	// Games, Proton and runtimes fill the rest. `local.vdf` and the `ssfn`
 	// files of Steam Guard lie directly in it.
 	("Steam", &["config", "userdata"]),

@@ -32,7 +32,7 @@ struct Sending {
 
 /// The other projects a chat has read from. Its later requests repeat that, so
 /// a cloud model needs a yes for each of them as well.
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Shown(Arc<Mutex<BTreeSet<String>>>);
 
 impl Shown {
@@ -46,7 +46,7 @@ impl Shown {
 			.collect()
 	}
 
-	fn add(&self, project: &str) {
+	pub(crate) fn add(&self, project: &str) {
 		self
 			.0
 			.lock()
@@ -193,6 +193,11 @@ impl CloudProjects {
 		if !matches!(is_allowed, Ok(true)) {
 			return Err(CoderError::CloudNotAllowed);
 		}
+		// What a turn holds was put together for the model it began with.
+		let began_local = SENDING.try_with(|sending| sending.cloud.is_none() && sending.from != Source::Elsewhere);
+		if matches!(began_local, Ok(true)) {
+			return Err(CoderError::ModelBecameCloud);
+		}
 		let shown = SENDING.try_with(|sending| sending.shown.list()).unwrap_or_default();
 		match shown.into_iter().find(|project| !self.allows(project)) {
 			Some(project) => Err(CoderError::OtherProjectNotAllowed { project }),
@@ -242,7 +247,7 @@ mod tests {
 		}
 
 		async fn check_from(&self, from: Source) -> bool {
-			sending(from, None, async { self.cloud.check().is_ok() }).await
+			sending(from, Some(self.cloud.clone()), async { self.cloud.check().is_ok() }).await
 		}
 	}
 
@@ -316,10 +321,9 @@ mod tests {
 		let from = Source::Project(own.clone());
 		sending_in_chat(from.clone(), None, shown.clone(), async {
 			ask_to_show(&own).unwrap();
-			assert!(scene.cloud.check().is_ok(), "its own project only");
 			ask_to_show(&other).unwrap();
 			// The model changed in the middle of the turn.
-			assert!(scene.cloud.check().is_err());
+			assert!(matches!(scene.cloud.check(), Err(CoderError::ModelBecameCloud)));
 		})
 		.await;
 		assert_eq!(shown.list(), std::slice::from_ref(&other));

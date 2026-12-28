@@ -121,14 +121,14 @@ impl AskHostCommand for OwnerAsker {
 			() = cancel.cancelled() => {
 				// Take the parked sender away, so a late answer finds nothing.
 				self.rt.prompts.resolve(&card_id, PromptOutcome::Skipped).await;
-				self.settle(&card_id, false);
+				self.settle(&card_id, None);
 				return Err(CoderError::Aborted);
 			}
 			outcome = answer => outcome.ok(),
 			// Allowed for the chat on another card, while this one waited.
 			() = granted(&mut grants, kind) => {
 				self.rt.prompts.resolve(&card_id, PromptOutcome::Skipped).await;
-				self.settle(&card_id, true);
+				self.settle(&card_id, Some(YES_FOR_CHAT));
 				return Ok(true);
 			}
 		};
@@ -136,21 +136,43 @@ impl AskHostCommand for OwnerAsker {
 		if answer == Answer::YesForChat {
 			self.rt.host_grants.send_modify(|grants| grants.add(kind));
 		}
-		let yes = answer != Answer::No;
-		self.settle(&card_id, yes);
-		Ok(yes)
+		self.settle(&card_id, shown_answer(outcome.as_ref(), answer));
+		Ok(answer != Answer::No)
 	}
 }
 
 impl OwnerAsker {
-	/// Closes the card in the panel with what was decided.
-	fn settle(&self, card_id: &str, yes: bool) {
+	/// Closes the card in the panel, showing the answer taken; `None` when
+	/// nobody answered it.
+	fn settle(&self, card_id: &str, picked: Option<&str>) {
 		self.sink.send(CoderEvent::ToolResult {
 			id: card_id.to_owned(),
-			result: json!({ "status": if yes { "answered" } else { "skipped" }, "ran": yes }),
+			result: settled(picked),
 			is_error: false,
 			duration_ms: None,
 		});
+	}
+}
+
+/// The answer to show on a settled card. An unclear one counted as a no, so
+/// that is what it shows.
+fn shown_answer(outcome: Option<&PromptOutcome>, answer: Answer) -> Option<&'static str> {
+	match (answer, outcome) {
+		(Answer::Yes, _) => Some(YES),
+		(Answer::YesForChat, _) => Some(YES_FOR_CHAT),
+		(Answer::No, Some(PromptOutcome::Answered(_))) => Some(NO),
+		(Answer::No, _) => None,
+	}
+}
+
+/// A settled card's result, in the shape `ask_user`'s own cards have.
+fn settled(picked: Option<&str>) -> Value {
+	match picked {
+		Some(id) => json!({
+			"status": "answered",
+			"answers": [{ "question_id": QUESTION, "selected": [id], "free_text": "" }],
+		}),
+		None => json!({ "status": "skipped" }),
 	}
 }
 
@@ -271,6 +293,16 @@ mod tests {
 		grants.add(Kind::Write);
 		grants.add(Kind::AgentFile);
 		assert!(grants.covers(Kind::Write) && !grants.covers(Kind::AgentFile));
+	}
+
+	#[test]
+	fn a_settled_card_shows_the_answer_that_counted() {
+		let shown = |outcome: Option<&PromptOutcome>| shown_answer(outcome, owners_answer(outcome, Kind::Command));
+		assert_eq!(shown(Some(&answered(QUESTION, &[YES], ""))), Some(YES));
+		assert_eq!(shown(Some(&answered(QUESTION, &[NO], ""))), Some(NO));
+		assert_eq!(shown(Some(&answered(QUESTION, &[YES], "wait"))), Some(NO));
+		assert_eq!(shown(Some(&PromptOutcome::Skipped)), None);
+		assert_eq!(settled(Some(NO)).pointer("/answers/0/selected/0"), Some(&json!(NO)));
 	}
 
 	#[tokio::test]

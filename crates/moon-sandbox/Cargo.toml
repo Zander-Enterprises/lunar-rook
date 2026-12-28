@@ -10,4 +10,7 @@ publish = false
 libc = { workspace = true }
 
 [dev-dependencies]
+camino = { workspace = true }
+moon-core = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

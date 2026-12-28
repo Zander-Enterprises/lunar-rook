@@ -106,7 +106,7 @@ impl Skills {
 		let download = self.download();
 		remove(&download).map_err(|err| failed(format!("the last download is in the way: {err}")))?;
 		fs::create_dir_all(&self.root).map_err(|err| failed(format!("no folder for the skills: {err}")))?;
-		let mut git = Command::new("git");
+		let mut git = Command::from(moon_core::git::command());
 		git.args(["clone", "--quiet", "--depth", "1", "--no-tags"]);
 		// A link in a repository could lead to a file of the user's; as a plain
 		// file it leads nowhere.

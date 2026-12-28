@@ -1,3 +1,4 @@
+use super::locks::worktree_folder;
 use super::*;
 
 /// A home folder with a key in it, a project, and the sandbox for them.
@@ -18,6 +19,7 @@ impl Scene {
 		fs::write(home.join(".ssh/id"), "the key").unwrap();
 		fs::create_dir_all(project.join(".git/hooks")).unwrap();
 		fs::write(project.join(".git/config"), "[core]\n").unwrap();
+		fs::write(project.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
 		fs::write(project.join("AGENTS.md"), "rules").unwrap();
 		let owner = Some(("A \"B\"", "a@b"));
 		let sandbox = Sandbox::set_up(&home, &real.join("state"), "/usr/bin", owner).unwrap();
@@ -224,17 +226,17 @@ fn a_worktree_file_that_names_another_folder_brings_nothing() {
 		fs::write(tree.join(".git"), line).unwrap();
 	};
 	names(&scene.home.join(".ssh"));
-	assert_eq!(shared_git_folder(&tree), None);
+	assert_eq!(worktree_folder(&tree), None);
 	// One that has a file of the right name, which names another folder.
 	let own = scene.home.join("fake/worktrees/tree");
 	fs::create_dir_all(&own).unwrap();
 	let other = scene.project.join(".git");
 	fs::write(own.join("gitdir"), other.to_str().unwrap()).unwrap();
 	names(&own);
-	assert_eq!(shared_git_folder(&tree), None);
+	assert_eq!(worktree_folder(&tree), None);
 	// One that names this worktree, but isn't in a Git folder.
 	fs::write(own.join("gitdir"), tree.join(".git").to_str().unwrap()).unwrap();
-	assert_eq!(shared_git_folder(&tree), None);
+	assert_eq!(worktree_folder(&tree), None);
 }
 
 #[test]

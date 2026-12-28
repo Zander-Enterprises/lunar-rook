@@ -10,7 +10,7 @@ use tokio::sync::watch;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{current_time_ms, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
+use super::{current_time_ms, new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
 use crate::error::CoderError;
 use crate::event::CoderEvent;
 use crate::prompts::{PromptOutcome, PromptResponse};
@@ -106,7 +106,10 @@ impl AskHostCommand for OwnerAsker {
 		if grants.borrow().covers(kind) {
 			return Ok(true);
 		}
-		let card_id = format!("{CARD_PREFIX}{tool_call_id}");
+		// Some models number their calls from zero each turn, so a call id
+		// alone could be that of a card already answered, and this question
+		// would never show.
+		let card_id = format!("{CARD_PREFIX}{tool_call_id}:{}", new_message_id());
 		let args = card(tool, question);
 		self.sink.send(CoderEvent::ToolCall {
 			id: card_id.clone(),
@@ -348,17 +351,36 @@ mod tests {
 		let answer = |call: &'static str, picked: &'static str| {
 			let rt = rt.clone();
 			async move {
-				let card = format!("{CARD_PREFIX}{call}");
-				while !rt.prompts.holds(&card).await {
+				let start = format!("{CARD_PREFIX}{call}:");
+				let card = loop {
+					if let Some(card) = rt.prompts.pending_starting_with(&start).await {
+						break card;
+					}
 					tokio::task::yield_now().await;
-				}
+				};
 				rt.prompts.resolve(&card, answered(QUESTION, &[picked], "")).await;
 			}
 		};
 
 		let command = HostQuestion::Command("make");
+		let mut events = coder.subscribe();
 		let (no, ()) = tokio::join!(asker.ask("bash", "c1", command, &cancel), answer("c1", NO));
 		assert!(!no.unwrap());
+		let Ok(CoderEvent::ToolCall { id: first_card, .. }) = events.try_recv().map(|envelope| envelope.event) else {
+			panic!("the card is the first event");
+		};
+		// The same call id again is a new card, not the one answered above.
+		let mut events = coder.subscribe();
+		let (no, ()) = tokio::join!(asker.ask("bash", "c1", command, &cancel), answer("c1", NO));
+		assert!(!no.unwrap());
+		let mut cards = std::collections::HashSet::new();
+		cards.insert(first_card);
+		while let Ok(envelope) = events.try_recv() {
+			if let CoderEvent::ToolCall { id, .. } = envelope.event {
+				assert!(cards.insert(id), "each question has its own card");
+			}
+		}
+		assert_eq!(cards.len(), 2);
 		// Two cards at once: a yes for the chat on one settles the other.
 		let (waiting, for_chat, ()) = tokio::join!(
 			asker.ask("bash", "c2", command, &cancel),

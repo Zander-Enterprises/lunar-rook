@@ -2109,6 +2109,12 @@ nothing to wake it.
   every running sub-agent and `notify` process (plain detached
   processes keep running). A coordinator's `abort_worker` does both;
   deleting the parent session stops everything.
+- **Activity line.** Under the transcript, one line shows what the chat
+  is doing and for how long: thinking, writing, the running tool, or
+  waiting for the user. It stays while only a sub-agent or a detached
+  command works on after the answer, with the sub-agent's current step.
+  It is built from the rows the panel already has (`src/lib/activity.ts`),
+  so the model spends nothing on it.
 - **Active strip.** Above the composer, the session lists its running
   sub-agents and `notify` processes, each with a stop button, plus
   "stop all".

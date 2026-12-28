@@ -965,11 +965,25 @@ confuses the model (the
 
 ### Permissions
 
-No popups. The user's safety boundary is the workspace container
-(Phase 2), not a per-call confirm dialog; the panel header shows a
-"running on host" / "running in container" indicator so the boundary
-is visible. If we ever add an explicitly destructive built-in (none
-today), it gets a one-time confirm — but `bash` itself is not gated.
+The user's safety boundary is the workspace container (Phase 2): a
+command that runs inside it is not asked about. A command that would
+run on the host is asked about first, every time
+([ADR 0142](decisions/0142-commands-ask-on-the-host.md)). This covers
+`bash`, a new or restarted `open_terminal` tab, and `terminal_tab`'s
+restart. The rule lives in the `moon-gate` crate; the tool cannot
+start the command without the pass the gate gives.
+
+The question is an `ask_user`-shaped card with the whole command and
+two answers, "Run it" and "Don't run it". Only "Run it" alone is a
+yes. Sending a message instead, Esc, typed text and a lost card are a
+no, and the model is told the command was not run. A sub-agent's
+question appears in its parent session's panel. Where nobody can be
+asked the command is refused. A coordinator cannot answer this card
+for its worker with `respond_to_worker_prompt`: only the user can.
+
+Not gated yet: file writes, MCP servers (which start on the same side
+`bash` runs), the turn-end formatter commands, and the browser and web
+tools.
 
 ### What the LLM sees as system prompt
 
@@ -2647,7 +2661,8 @@ Push events: `coder:event` (every loop event, envelope-wrapped),
 
 - **Pluggable agent binaries** (ACP) — superseded by ADR 0010.
 - **Plan mode** — the team can write plans into `AGENTS.md`.
-- **Permission popups** — see "Permissions" above.
+- **Permission popups for commands in the container** — the container
+  is the boundary. Host commands do ask; see "Permissions" above.
 - **MCP beyond the meta-tool surface** — stdio transport and a
   curated preset list only ([ADR 0033](decisions/0033-coder-mcp.md));
   HTTP/SSE transports, direct per-tool exposure, and MCP resources /

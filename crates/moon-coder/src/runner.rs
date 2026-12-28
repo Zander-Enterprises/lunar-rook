@@ -22,6 +22,8 @@
 //! 6. Cap iterations at [`MAX_TURN_ITERATIONS`] so a misbehaving
 //!    model can't run forever.
 
+mod host_command;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -52,6 +54,7 @@ use crate::sessions::{
 };
 use crate::subagent::{build_subagent_spec, run_subagent, task_tool_definition};
 use crate::tools::{CoderMode, ToolContext, ToolRegistry};
+use host_command::{is_host_command_card, owner_asker};
 use moon_core::WorkspaceFolderEntry;
 use moon_protocol::coder_models::{CoderProviderLock, SubagentModelPick};
 use serde_json::json;
@@ -5732,10 +5735,21 @@ impl CoderHandle {
 			detach: false,
 			folder: target_entry,
 			force_host_bash,
+			host_asker: crate::tools::HostAsker::default(),
 		};
 		// Events land in the parent session's UI bucket, same as
 		// the original run.
-		let sink = FolderEventSink::new(self.state.events.clone(), folder_root.to_string(), parent_session_id);
+		let sink = FolderEventSink::new(
+			self.state.events.clone(),
+			folder_root.to_string(),
+			parent_session_id.clone(),
+		);
+		// A resumed sub-agent asks in its parent's panel again. With the
+		// parent gone there is nobody to ask, so its host commands are refused.
+		let mut spec = spec;
+		if let Some((parent_rt, _)) = self.state.runtime_for_session(&parent_session_id).await {
+			spec.host_asker = owner_asker(&self.state, &parent_rt, &sink);
+		}
 		let Some(cancel) = crate::subagent::claim_subagent_for_resume(subagent_id, &text, &sink) else {
 			// Raced with a live run — the text went in as an
 			// ordinary steer instead.
@@ -7883,7 +7897,8 @@ async fn run_turn(
 	let mut cx = ToolContext::with_format_queue(folder_entry, CoderMode::Agent, format_queue)
 		.with_force_host_bash(rt.force_host_bash.clone())
 		.with_background(background)
-		.with_workers(manages_workers);
+		.with_workers(manages_workers)
+		.with_host_asker(owner_asker(state, rt, sink));
 	// On top of the registry's tools, a top-level session gets `task`
 	// and `ask_user`, and the worker tools unless it is a worker.
 	// Sub-agents pick from the registry alone, which is how their
@@ -8805,6 +8820,7 @@ async fn handle_task(
 		// sub-agents run their bash where the parent's runs.
 		rt.force_host_bash.clone(),
 	)?;
+	spec.host_asker = cx.host_asker();
 	let mut worktree = crate::worktree_tool::parse_optional_worktree_target("task", args.get("worktree"))?;
 	let mut worktree_note = None;
 	// Asking for the branch the project's main checkout already has
@@ -10082,6 +10098,14 @@ async fn handle_respond_to_worker_prompt(state: &Arc<CoderState>, args: &Value) 
 		.pending_call_id()
 		.await
 		.ok_or_else(|| CoderError::invalid_args("respond_to_worker_prompt", "no pending prompt call id"))?;
+	// A host-command card (ADR 0142) is the owner's to answer. An agent
+	// that could answer it would be approving its own worker's command.
+	if is_host_command_card(&call_id) {
+		return Err(CoderError::invalid_args(
+			"respond_to_worker_prompt",
+			"the worker is waiting for the user's own yes to run a command on their machine; only the user can answer that",
+		));
+	}
 	// Recover the parked `ask_user`'s args (same transcript scan as
 	// `observe_session`) so map-form answers can tell option ids
 	// apart from free text.

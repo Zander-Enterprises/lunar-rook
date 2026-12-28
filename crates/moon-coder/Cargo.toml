@@ -21,6 +21,7 @@ moon-terminal = { workspace = true }
 # coder's `bash` tool reuses it so terminals/LSP/coder all agree on
 # the routing target.
 moon-container = { workspace = true }
+moon-gate = { workspace = true }
 
 async-trait = { workspace = true }
 base64 = { workspace = true }

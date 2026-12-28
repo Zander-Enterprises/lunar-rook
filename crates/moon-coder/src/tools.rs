@@ -27,11 +27,12 @@ use std::time::Duration;
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_container::{Workspace as ContainerWorkspace, WorkspaceConfig};
 use moon_core::{WorkspaceFolderEntry, WorkspaceRegistry};
+use moon_gate::{judge_command, CommandVerdict, Pass, Place};
 use moon_protocol::container::ContainerState;
 use moon_protocol::fs::{DirEntry, EntryKind, ReadFileResult, WriteFileResult};
 use moon_protocol::search::{ContentSearchHit, ContentSearchOptions};
 use moon_terminal::{
-	container_name_for_workspace, TerminalRegistry, TerminalTarget, DEFAULT_READ_LINES, MAX_READ_LINES,
+	container_name_for_workspace, TerminalKind, TerminalRegistry, TerminalTarget, DEFAULT_READ_LINES, MAX_READ_LINES,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -150,6 +151,89 @@ impl CoderMode {
 /// `run_turn` / `run_subagent`). One queue per turn, shared across
 /// every tool dispatch in that turn — parent and sub-agent each
 /// own their own.
+/// Asks the owner whether one command may run on the host (ADR 0142).
+#[async_trait::async_trait]
+pub trait AskHostCommand: Send + Sync {
+	/// `true` only for the owner's own yes to exactly `command`. No
+	/// answer, a skipped card and anything unclear are `false`.
+	async fn ask(
+		&self,
+		tool: &str,
+		tool_call_id: &str,
+		command: &str,
+		cancel: &CancellationToken,
+	) -> Result<bool, CoderError>;
+}
+
+/// Who a tool context asks before a host command. Empty by default:
+/// with nobody to ask, the answer is no.
+#[derive(Clone, Default)]
+pub struct HostAsker(Option<Arc<dyn AskHostCommand>>);
+
+impl HostAsker {
+	pub fn new(asker: Arc<dyn AskHostCommand>) -> Self {
+		Self(Some(asker))
+	}
+}
+
+impl std::fmt::Debug for HostAsker {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		f.write_str(if self.0.is_some() {
+			"HostAsker(set)"
+		} else {
+			"HostAsker(none)"
+		})
+	}
+}
+
+/// The gate's place for one of `resolve_bash_target`'s answers. Only the
+/// container's own name counts as the container.
+pub(crate) fn place_of_target(target: &str) -> Place {
+	if target == BASH_TARGET_CONTAINER {
+		return Place::Container;
+	}
+	Place::Host
+}
+
+/// The gate's place for a terminal tab that already exists.
+fn place_of_terminal(kind: TerminalKind) -> Place {
+	match kind {
+		TerminalKind::Container => Place::Container,
+		TerminalKind::Host => Place::Host,
+	}
+}
+
+/// Gets the gate's pass for one command, asking the owner when the gate
+/// says to. Every tool that starts a command calls this first.
+pub(crate) async fn command_pass(
+	tool: &'static str,
+	cx: &ToolContext,
+	place: Place,
+	command: &str,
+	tool_call_id: &str,
+	cancel: &CancellationToken,
+) -> Result<Pass, CoderError> {
+	let asked = match judge_command(place, command) {
+		CommandVerdict::Run(pass) => return Ok(pass),
+		CommandVerdict::Ask(asked) => asked,
+	};
+	let Some(asker) = cx.host_asker.0.as_ref() else {
+		return Err(CoderError::tool_failed(tool, HOST_COMMAND_NOBODY_TO_ASK));
+	};
+	if !asker.ask(tool, tool_call_id, asked.command(), cancel).await? {
+		return Err(CoderError::tool_failed(tool, HOST_COMMAND_REFUSED));
+	}
+	Ok(asked.yes())
+}
+
+/// What the model reads when the owner did not say yes.
+pub(crate) const HOST_COMMAND_REFUSED: &str =
+	"not run: this command would run on the user's own machine, outside the workspace container, and the user did not say yes to it. Do not try it another way; ask the user what they want.";
+
+/// What the model reads where no owner can be asked.
+pub(crate) const HOST_COMMAND_NOBODY_TO_ASK: &str =
+	"not run: this command would run on the user's own machine, outside the workspace container, and nobody can be asked for a yes here.";
+
 #[derive(Clone)]
 pub struct ToolContext {
 	pub folder: Arc<WorkspaceFolderEntry>,
@@ -174,6 +258,9 @@ pub struct ToolContext {
 	/// session that is not itself someone's attached worker. Set by
 	/// the runner at turn start; `false` everywhere else.
 	pub manages_workers: bool,
+	/// Who to ask before a command runs on the host (ADR 0142). Empty
+	/// where nobody can be asked, and a host command is refused then.
+	host_asker: HostAsker,
 }
 
 impl ToolContext {
@@ -185,6 +272,7 @@ impl ToolContext {
 			background: Arc::new(BackgroundProcessRegistry::default()),
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(false)),
 			manages_workers: false,
+			host_asker: HostAsker::default(),
 		}
 	}
 
@@ -200,6 +288,7 @@ impl ToolContext {
 			background: Arc::new(BackgroundProcessRegistry::default()),
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(false)),
 			manages_workers: false,
+			host_asker: HostAsker::default(),
 		}
 	}
 
@@ -211,6 +300,18 @@ impl ToolContext {
 	pub fn with_force_host_bash(mut self, force_host: Arc<std::sync::atomic::AtomicBool>) -> Self {
 		self.force_host_bash = force_host;
 		self
+	}
+
+	/// Builder-style setter for who answers before a host command.
+	pub fn with_host_asker(mut self, host_asker: HostAsker) -> Self {
+		self.host_asker = host_asker;
+		self
+	}
+
+	/// The asker itself, for handing down to a sub-agent's context so
+	/// its host commands reach the same owner.
+	pub fn host_asker(&self) -> HostAsker {
+		self.host_asker.clone()
 	}
 
 	/// Current value of the per-session force-host-bash flag.
@@ -2124,6 +2225,7 @@ impl ToolRegistry {
 		args: &Value,
 		cx: &ToolContext,
 		cancel: &CancellationToken,
+		tool_call_id: &str,
 	) -> Result<Value, CoderError> {
 		#[derive(Deserialize)]
 		struct OpenTerminalArgs {
@@ -2158,6 +2260,9 @@ impl ToolRegistry {
 		let (id, reused) = match existing {
 			Some(info) if info.running => (info.id, true),
 			Some(info) => {
+				// A restart runs the command again where the tab lives.
+				let place = place_of_terminal(info.kind);
+				let _pass = command_pass("open_terminal", cx, place, &command, tool_call_id, cancel).await?;
 				spawner
 					.restart(&info.id)
 					.await
@@ -2168,6 +2273,8 @@ impl ToolRegistry {
 				let in_container =
 					resolve_bash_target(&self.workspaces, &self.workspaces_dir, cx.force_host_bash(), &cx.folder).await
 						== BASH_TARGET_CONTAINER;
+				let place = if in_container { Place::Container } else { Place::Host };
+				let _pass = command_pass("open_terminal", cx, place, &command, tool_call_id, cancel).await?;
 				let target = if in_container {
 					moon_protocol::terminal::TerminalTarget::Container {
 						cwd: container_cwd_for(&cx.folder).into_string(),
@@ -2253,6 +2360,7 @@ impl ToolRegistry {
 		args: &Value,
 		cx: &ToolContext,
 		cancel: &CancellationToken,
+		tool_call_id: &str,
 	) -> Result<Value, CoderError> {
 		#[derive(Deserialize)]
 		#[serde(rename_all = "snake_case")]
@@ -2289,6 +2397,11 @@ impl ToolRegistry {
 		};
 		match parsed.action {
 			Action::Restart => {
+				// `info.agent` was checked above; a restart runs its
+				// command again where the tab lives.
+				let command = info.agent.as_ref().map_or("", |agent| agent.command.as_str());
+				let place = place_of_terminal(info.kind);
+				let _pass = command_pass("terminal_tab", cx, place, command, tool_call_id, cancel).await?;
 				spawner
 					.restart(&parsed.id)
 					.await
@@ -2504,13 +2617,13 @@ impl ToolRegistry {
 				if !cx.mode.allows_writes() {
 					return Err(CoderError::read_only_mode("open_terminal"));
 				}
-				self.open_terminal(args, cx, cancel).await
+				self.open_terminal(args, cx, cancel, tool_call_id).await
 			}
 			"terminal_tab" => {
 				if !cx.mode.allows_writes() {
 					return Err(CoderError::read_only_mode("terminal_tab"));
 				}
-				self.terminal_tab(args, cx, cancel).await
+				self.terminal_tab(args, cx, cancel, tool_call_id).await
 			}
 			"write_file" => {
 				if !cx.mode.allows_writes() {
@@ -3194,6 +3307,10 @@ impl ToolRegistry {
 		let (command, target_kind) = self
 			.build_bash_command(folder, &parsed.cmd, cx.force_host_bash())
 			.await?;
+		// Judged after the target is chosen, so the place asked about
+		// is the place the command was built for.
+		let place = place_of_target(target_kind);
+		let _pass = command_pass("bash", cx, place, &parsed.cmd, tool_call_id, cancel).await?;
 
 		// Detached path (ADR 0034): spawn into the session registry,
 		// redirect output to a log file, return immediately. The
@@ -5629,6 +5746,179 @@ mod tests {
 			(paths, dirs, terminals, tools)
 		}
 
+		/// An owner who always gives the same answer, and remembers what
+		/// they were asked.
+		struct Owner {
+			yes: bool,
+			asked: std::sync::Mutex<Vec<String>>,
+		}
+
+		impl Owner {
+			fn who_says(yes: bool) -> Arc<Owner> {
+				Arc::new(Owner {
+					yes,
+					asked: std::sync::Mutex::new(Vec::new()),
+				})
+			}
+
+			fn asked(&self) -> Vec<String> {
+				self.asked.lock().unwrap().clone()
+			}
+		}
+
+		#[async_trait::async_trait]
+		impl super::super::AskHostCommand for Owner {
+			async fn ask(
+				&self,
+				_tool: &str,
+				_tool_call_id: &str,
+				command: &str,
+				_cancel: &CancellationToken,
+			) -> Result<bool, crate::error::CoderError> {
+				self.asked.lock().unwrap().push(command.to_owned());
+				Ok(self.yes)
+			}
+		}
+
+		/// A context whose owner answers every host command with `owner`.
+		async fn cx_with(tools: &ToolRegistry, owner: &Arc<Owner>) -> ToolContext {
+			cx_for(tools, 0)
+				.await
+				.with_host_asker(super::super::HostAsker::new(owner.clone()))
+		}
+
+		#[tokio::test]
+		async fn a_container_command_gets_its_pass_without_a_question() {
+			let (_paths, _dirs, _terminals, tools) = harness(1).await;
+			let owner = Owner::who_says(false);
+			let cx = cx_with(&tools, &owner).await;
+			let cancel = CancellationToken::new();
+			let place = super::super::place_of_target(super::super::BASH_TARGET_CONTAINER);
+			super::super::command_pass("bash", &cx, place, "make", "call", &cancel)
+				.await
+				.expect("the container is the sandbox");
+			assert!(owner.asked().is_empty());
+		}
+
+		#[tokio::test]
+		async fn a_host_command_runs_only_after_the_owners_yes() {
+			let (_paths, _dirs, _terminals, tools) = harness(1).await;
+			let cancel = CancellationToken::new();
+			let place = super::super::place_of_target(super::super::BASH_TARGET_HOST);
+
+			// Nobody to ask: refused.
+			let nobody = cx_for(&tools, 0).await;
+			let err = super::super::command_pass("bash", &nobody, place, "make", "call", &cancel)
+				.await
+				.expect_err("nobody said yes");
+			assert!(
+				err.to_string().contains(super::super::HOST_COMMAND_NOBODY_TO_ASK),
+				"{err}"
+			);
+
+			// Asked, and the answer is no: refused.
+			let no = Owner::who_says(false);
+			let err = super::super::command_pass("bash", &cx_with(&tools, &no).await, place, "make", "call", &cancel)
+				.await
+				.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::HOST_COMMAND_REFUSED), "{err}");
+			assert_eq!(no.asked(), vec!["make"]);
+
+			// Asked, and the answer is yes: it gets its pass.
+			let yes = Owner::who_says(true);
+			super::super::command_pass("bash", &cx_with(&tools, &yes).await, place, "make", "call", &cancel)
+				.await
+				.expect("the owner said yes");
+			assert_eq!(yes.asked(), vec!["make"]);
+		}
+
+		/// Anything that is not the container's own name is the host, so
+		/// a new or misspelt target can't run unasked.
+		#[test]
+		fn only_the_containers_name_is_the_container() {
+			use moon_gate::Place;
+			assert_eq!(
+				super::super::place_of_target(super::super::BASH_TARGET_CONTAINER),
+				Place::Container
+			);
+			assert_eq!(
+				super::super::place_of_target(super::super::BASH_TARGET_HOST),
+				Place::Host
+			);
+			assert_eq!(super::super::place_of_target("somewhere-new"), Place::Host);
+		}
+
+		#[tokio::test]
+		async fn bash_on_the_host_does_not_run_without_a_yes() {
+			let (paths, _dirs, _terminals, tools) = harness(1).await;
+			let cancel = CancellationToken::new();
+			let marker = paths[0].join("ran");
+			let args = serde_json::json!({ "cmd": format!("touch {marker}") });
+
+			let no = Owner::who_says(false);
+			let err = tools
+				.bash(&args, &cx_with(&tools, &no).await, &cancel, "call")
+				.await
+				.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::HOST_COMMAND_REFUSED), "{err}");
+			assert_eq!(no.asked().len(), 1);
+			assert!(!marker.exists(), "a refused command must not have run");
+
+			let err = tools
+				.bash(&args, &cx_for(&tools, 0).await, &cancel, "call")
+				.await
+				.expect_err("nobody to ask");
+			assert!(
+				err.to_string().contains(super::super::HOST_COMMAND_NOBODY_TO_ASK),
+				"{err}"
+			);
+			assert!(!marker.exists(), "a refused command must not have run");
+
+			let yes = Owner::who_says(true);
+			tools
+				.bash(&args, &cx_with(&tools, &yes).await, &cancel, "call")
+				.await
+				.expect("runs after a yes");
+			assert!(marker.exists());
+		}
+
+		#[tokio::test]
+		async fn a_host_terminal_opens_and_restarts_only_after_a_yes() {
+			let (_paths, _dirs, _terminals, tools, spawner) = with_spawner().await;
+			let cancel = CancellationToken::new();
+			let args = serde_json::json!({ "command": "pnpm dev" });
+
+			let no = Owner::who_says(false);
+			let err = tools
+				.open_terminal(&args, &cx_with(&tools, &no).await, &cancel, "call")
+				.await
+				.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::HOST_COMMAND_REFUSED), "{err}");
+			assert_eq!(spawner.opened.load(Ordering::SeqCst), 0);
+
+			let yes = Owner::who_says(true);
+			let cx = cx_with(&tools, &yes).await;
+			tools.open_terminal(&args, &cx, &cancel, "call").await.expect("opens");
+			// Reusing the running tab starts nothing, so nothing is asked.
+			tools.open_terminal(&args, &cx, &cancel, "call").await.expect("reuses");
+			assert_eq!(yes.asked(), vec!["pnpm dev"]);
+
+			// A restart runs the command again: it asks again.
+			let restart = serde_json::json!({ "id": "agent-0", "action": "restart" });
+			let err = tools
+				.terminal_tab(&restart, &cx_with(&tools, &no).await, &cancel, "call")
+				.await
+				.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::HOST_COMMAND_REFUSED), "{err}");
+			assert_eq!(spawner.restarted.load(Ordering::SeqCst), 0);
+			tools
+				.terminal_tab(&restart, &cx, &cancel, "call")
+				.await
+				.expect("restarts");
+			assert_eq!(spawner.restarted.load(Ordering::SeqCst), 1);
+			assert_eq!(yes.asked(), vec!["pnpm dev", "pnpm dev"]);
+		}
+
 		async fn cx_for(tools: &ToolRegistry, idx: usize) -> ToolContext {
 			let folders = tools.workspaces.folders().await;
 			ToolContext::new(folders[idx].clone(), CoderMode::Agent)
@@ -5915,10 +6205,10 @@ mod tests {
 		#[tokio::test]
 		async fn open_terminal_waits_and_reuses_the_same_command() {
 			let (_paths, _dirs, _terminals, tools, spawner) = with_spawner().await;
-			let cx = cx_for(&tools, 0).await;
+			let cx = cx_with(&tools, &Owner::who_says(true)).await;
 			let cancel = CancellationToken::new();
 			let args = serde_json::json!({ "command": "pnpm dev", "title": "web", "wait_for": "Local:" });
-			let out = tools.open_terminal(&args, &cx, &cancel).await.expect("opens");
+			let out = tools.open_terminal(&args, &cx, &cancel, "call").await.expect("opens");
 			assert_eq!(out["id"], "agent-0");
 			assert_eq!(out["matched"], true);
 			assert_eq!(out["reused"], false);
@@ -5926,7 +6216,7 @@ mod tests {
 			assert!(out["output"].as_str().unwrap().contains("localhost:5173"));
 
 			let again = tools
-				.open_terminal(&serde_json::json!({ "command": "pnpm dev" }), &cx, &cancel)
+				.open_terminal(&serde_json::json!({ "command": "pnpm dev" }), &cx, &cancel, "call")
 				.await
 				.expect("reuses");
 			assert_eq!(again["id"], "agent-0");
@@ -5938,16 +6228,21 @@ mod tests {
 		async fn terminal_tab_only_controls_agent_terminals() {
 			let (paths, _dirs, terminals, tools, spawner) = with_spawner().await;
 			terminals.register("user", registration(&paths[0])).await;
-			let cx = cx_for(&tools, 0).await;
+			let cx = cx_with(&tools, &Owner::who_says(true)).await;
 			let cancel = CancellationToken::new();
 			let err = tools
-				.terminal_tab(&serde_json::json!({ "id": "user", "action": "close" }), &cx, &cancel)
+				.terminal_tab(
+					&serde_json::json!({ "id": "user", "action": "close" }),
+					&cx,
+					&cancel,
+					"call",
+				)
 				.await
 				.expect_err("user terminals are off limits");
 			assert!(err.to_string().contains("user's own"), "{err}");
 
 			tools
-				.open_terminal(&serde_json::json!({ "command": "pnpm dev" }), &cx, &cancel)
+				.open_terminal(&serde_json::json!({ "command": "pnpm dev" }), &cx, &cancel, "call")
 				.await
 				.expect("opens");
 			let out = tools
@@ -5955,13 +6250,19 @@ mod tests {
 					&serde_json::json!({ "id": "agent-0", "action": "restart" }),
 					&cx,
 					&cancel,
+					"call",
 				)
 				.await
 				.expect("restarts");
 			assert_eq!(out["action"], "restart");
 			assert_eq!(spawner.restarted.load(Ordering::SeqCst), 1);
 			tools
-				.terminal_tab(&serde_json::json!({ "id": "agent-0", "action": "close" }), &cx, &cancel)
+				.terminal_tab(
+					&serde_json::json!({ "id": "agent-0", "action": "close" }),
+					&cx,
+					&cancel,
+					"call",
+				)
 				.await
 				.expect("closes");
 			assert!(terminals.info("agent-0").await.is_none());

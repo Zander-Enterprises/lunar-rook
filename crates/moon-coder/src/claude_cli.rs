@@ -64,6 +64,8 @@ pub(crate) fn command(program: &str) -> Command {
 	for name in DROPPED_ENV {
 		command.env_remove(name);
 	}
+	// It looks at the project with Git on the PC, outside the sandbox.
+	command.envs(moon_core::git::settings());
 	command
 		.stdin(Stdio::piped())
 		.stdout(Stdio::piped())

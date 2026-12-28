@@ -965,9 +965,12 @@ confuses the model (the
 
 ### Permissions
 
-The user's safety boundary is the workspace container (Phase 2): a
-command that runs inside it is not asked about. A command that would
-run on the host is asked about first
+The user's safety boundary is the workspace container (Phase 2) and,
+while none is running, the sandbox that comes with the app
+([ADR 0148](decisions/0148-built-in-sandbox.md)): a command that runs
+inside either is not asked about. An agent that needs the host says so
+(`on_host` on `bash`). A command that would run on the host is asked
+about first
 ([ADR 0142](decisions/0142-commands-ask-on-the-host.md)). This covers
 `bash`, a new or restarted `open_terminal` tab, and `terminal_tab`'s
 restart. The rule lives in the `moon-gate` crate; the tool cannot
@@ -1002,8 +1005,8 @@ the file is.
 A turn on a Claude plan runs the installed `claude` program, not
 coder's tools. Its commands and file edits are judged by the same gate
 ([ADR 0146](decisions/0146-claude-code-turns-go-through-the-gate.md)):
-every command asks, since Claude Code runs on the host, and its
-writes follow the rules above. Its other tools keep Claude Code's own
+its commands run in the built-in sandbox without a question, and one
+that asks for the host gets a card. Its writes follow the rules above. Its other tools keep Claude Code's own
 permission cards.
 
 Not gated yet: MCP servers (which start on the same side `bash`

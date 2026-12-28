@@ -12,6 +12,7 @@ members = [
 	"crates/moon-notes",
 	"crates/moon-app",
 	"crates/moon-gate",
+	"crates/moon-sandbox",
 ]
 
 [workspace.package]
@@ -31,6 +32,7 @@ moon-protocol = { path = "crates/moon-protocol" }
 moon-coder = { path = "crates/moon-coder" }
 moon-container = { path = "crates/moon-container" }
 moon-gate = { path = "crates/moon-gate" }
+moon-sandbox = { path = "crates/moon-sandbox" }
 tempfile = "3.16"
 moon-terminal = { path = "crates/moon-terminal" }
 moon-notes = { path = "crates/moon-notes" }

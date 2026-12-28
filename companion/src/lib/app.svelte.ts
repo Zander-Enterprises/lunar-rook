@@ -89,7 +89,7 @@ export type ContainerAction = {
 
 /** `coder_session_bash_target` reply. */
 export type SessionBashTarget = {
-	target: 'host' | 'container';
+	target: 'host' | 'container' | 'sandbox';
 	force_host: boolean;
 };
 

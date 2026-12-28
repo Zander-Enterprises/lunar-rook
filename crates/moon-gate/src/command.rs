@@ -1,5 +1,6 @@
 //! Where a command may run without a question. The owner's rule: inside the
-//! workspace container it runs freely, on the PC itself it asks first.
+//! workspace container or the app's sandbox it runs freely, on the PC itself
+//! it asks first.
 //! See specs/decisions/0142-commands-ask-on-the-host.md.
 
 use super::Pass;
@@ -7,7 +8,7 @@ use super::Pass;
 /// Where a command is about to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
-	/// Inside the workspace container, which is the sandbox.
+	/// Inside the workspace container or the app's own sandbox.
 	Container,
 	/// On the owner's PC, with everything the owner can reach.
 	Host,

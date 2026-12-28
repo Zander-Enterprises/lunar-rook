@@ -1856,6 +1856,15 @@ impl CoderHandle {
 		});
 	}
 
+	/// Sets up the sandbox agents' commands run in (ADR 0148), on a thread
+	/// of its own since it starts programs. A command before it is ready
+	/// asks, as on any host.
+	pub fn start_sandbox(&self) {
+		let sandbox = self.state.tools.sandbox.clone();
+		let workspace = self.state.workspaces_dir.join(self.state.workspaces.id());
+		std::thread::spawn(move || sandbox.set_up(workspace.join("sandbox").as_std_path()));
+	}
+
 	/// Warm the catalog-derived caches ([`CoderModels::context_windows`]
 	/// and [`CoderModels::vision`]) for the active route without
 	/// waiting for the picker to open.
@@ -2209,10 +2218,7 @@ impl CoderHandle {
 		let (bash_target, force_host_override) = match (&coder_root_fs, self.state.workspaces.active_folder().await) {
 			(Some(fs), Some(folder)) => {
 				let force_host = self.visible_session_force_host(fs).await;
-				let target =
-					crate::tools::resolve_bash_target(&self.state.workspaces, &self.state.workspaces_dir, force_host, &folder)
-						.await
-						.to_string();
+				let target = self.state.tools.bash_target(force_host, &folder).await.to_string();
 				(Some(target), force_host)
 			}
 			_ => (None, false),
@@ -2932,8 +2938,7 @@ impl CoderHandle {
 		let Some(folder) = self.state.folder_entry_for(routing_path.as_str()).await else {
 			return Err(CoderError::NoActiveFolder);
 		};
-		let target =
-			crate::tools::resolve_bash_target(&self.state.workspaces, &self.state.workspaces_dir, force_host, &folder).await;
+		let target = self.state.tools.bash_target(force_host, &folder).await;
 		Ok(SessionBashTarget {
 			target: target.to_string(),
 			force_host,

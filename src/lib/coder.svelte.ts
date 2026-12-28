@@ -1944,7 +1944,7 @@ export class CoderPanelState {
 	 *  commands hit the host or the workspace container. `null`
 	 *  before the first status probe lands or when the workspace has
 	 *  no active folder. */
-	get bashTarget(): 'host' | 'container' | null {
+	get bashTarget(): 'host' | 'container' | 'sandbox' | null {
 		return this.status?.bash_target ?? null;
 	}
 

@@ -356,6 +356,9 @@ pub fn run() {
 				terminals.clone(),
 			)
 			.map_err(|err| format!("could not init moon-coder: {err}"))?;
+			if matches!(mode, AppMode::Workspace { .. }) {
+				coder.start_sandbox();
+			}
 			let events: std::sync::Arc<dyn moon_app::EventSink> =
 				std::sync::Arc::new(events::TauriEvents(app.handle().clone()));
 			// The setup hook isn't on the tokio runtime the watcher

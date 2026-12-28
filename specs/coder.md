@@ -481,6 +481,10 @@ subscription billing. Not in the initial sub-phases.
 
 Before the first text of a project goes to a model that does not run on one of the user's own computers, a card asks, once per project. `InferenceClient` refuses every request without that yes, and one that does not say which project it is for ([ADR 0154](decisions/0154-ask-before-cloud-models.md)). New code that calls a model outside a turn wraps the call in `InferenceClient::sending`.
 
+### Memory
+
+A message of the user's that begins with "remember that" or "remember:" saves a note for later chats of its project. Nothing else does ([ADR 0155](decisions/0155-memory-on-remember.md)).
+
 ## Tool surface
 
 Every tool is a moon-core method dispatched through the active

@@ -341,6 +341,10 @@ pub(super) async fn run_claude_code_turn(
 	if state.tools.sandbox.takes(&folder_entry) {
 		notes.push(SANDBOX_NOTE.to_owned());
 	}
+	let remembered = state.notes_for(&routing_path).await;
+	if !remembered.is_empty() {
+		notes.push(remembered);
+	}
 	if !notes.is_empty() {
 		args.extend(["--append-system-prompt".to_owned(), notes.join("\n\n")]);
 	}
@@ -2208,6 +2212,38 @@ done
 		coder.forget_cloud_project(&project).unwrap();
 		coder.send("after taking it back".into(), Vec::new()).await.unwrap();
 		wait_for(&mut events, is_card).await;
+	}
+
+	#[tokio::test]
+	async fn only_the_users_own_words_are_remembered_and_later_chats_are_told() {
+		let (coder, claude_home, _dirs, session) = claude_workspace(FAKE_CLAUDE).await;
+		let mut events = coder.subscribe();
+		let is_done = |e: &CoderEvent| matches!(e, CoderEvent::TurnComplete);
+		let words = "remember that I use pnpm";
+		coder.send_to(&session.id, words.into(), Vec::new()).await.unwrap();
+		wait_for(&mut events, is_done).await;
+		assert!(coder.notes().is_empty(), "a message the app sent");
+
+		coder
+			.send_to_as_user(&session.id, words.into(), Vec::new())
+			.await
+			.unwrap();
+		let seen = wait_for(&mut events, is_done).await;
+		let is_told =
+			|e: &CoderEvent| matches!(e, CoderEvent::Remembered { saved: Some(text), .. } if text == "I use pnpm");
+		assert!(seen.iter().any(is_told), "{seen:?}");
+		let project = coder.active_folder().await;
+		assert_eq!(coder.notes()[0].project, project);
+
+		coder
+			.send("remember: tabs, not spaces".into(), Vec::new())
+			.await
+			.unwrap();
+		wait_for(&mut events, is_done).await;
+		let args = std::fs::read_to_string(claude_home.join("args.log")).unwrap();
+		let last = args.lines().last().unwrap();
+		assert!(last.contains(r#"["tabs, not spaces","I use pnpm"]"#), "{last}");
+		assert!(!args.lines().next().unwrap().contains("asked to have remembered"));
 	}
 
 	#[tokio::test]

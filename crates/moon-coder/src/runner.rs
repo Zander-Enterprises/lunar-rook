@@ -45,6 +45,7 @@ use crate::folder_summary::FolderSummaryService;
 use crate::inference::{
 	AssistantResponse, ChatMessage, FunctionCall, ImageAttachment, InferenceClient, StreamEvent, TokenUsage,
 };
+use crate::memory::{Heard, Memory};
 use crate::models::{self, CoderModels, ResolvedProvider, SharedCoderModels};
 use crate::prompts::{ask_user_tool_definition, PromptOutcome, PromptResponse, QuestionAnswer};
 use crate::providers::{self, ProviderKeyring};
@@ -239,6 +240,7 @@ struct CoderState {
 	/// Owned via `Arc` so the background generation tasks (one per
 	/// in-flight folder) can share it cheaply.
 	folder_summaries: Arc<FolderSummaryService>,
+	memory: Memory,
 	/// User's current model picks + `bill_to` org + user-added
 	/// providers. Shared with [`InferenceClient`] so a settings
 	/// flip reaches both the model selection (runner reads at
@@ -1221,6 +1223,14 @@ impl CoderState {
 		no_folder_root().await
 	}
 
+	/// What an agent in the folder at `path` is told of the user's notes.
+	async fn notes_for(&self, path: &Utf8Path) -> String {
+		match self.source_of(path.as_str()).await {
+			Source::Project(project) => self.memory.prompt_section(&project),
+			Source::Elsewhere => String::new(),
+		}
+	}
+
 	/// Where the text of a chat in the folder at `path` comes from.
 	async fn source_of(&self, path: &str) -> Source {
 		match self.folder_entry_for(path).await {
@@ -1392,6 +1402,7 @@ impl CoderHandle {
 		terminals: Arc<moon_terminal::TerminalRegistry>,
 	) -> Result<Self, CoderError> {
 		let cloud = CloudProjects::new(coder_sessions_dir.with_file_name("cloud-projects.json").into());
+		let memory = Memory::new(coder_sessions_dir.with_file_name("memory.json").into());
 		let auth = Authenticator::new()?;
 		// Warm the per-provider keyring from the persisted
 		// providers list before the inference client starts
@@ -1446,6 +1457,7 @@ impl CoderHandle {
 				workspaces_dir,
 				coder_sessions_dir,
 				folder_summaries,
+				memory,
 				models,
 				provider_keys,
 				hub_sync,
@@ -1473,6 +1485,16 @@ impl CoderHandle {
 	pub fn forget_cloud_project(&self, project: &str) -> Result<Vec<String>, CoderError> {
 		self.state.inference.cloud().forget(project)?;
 		Ok(self.cloud_projects())
+	}
+
+	/// What the user asked to have remembered (ADR 0155).
+	pub fn notes(&self) -> Vec<moon_protocol::coder_memory::MemoryNote> {
+		self.state.memory.list()
+	}
+
+	pub fn forget_note(&self, id: &str) -> Result<Vec<moon_protocol::coder_memory::MemoryNote>, CoderError> {
+		self.state.memory.forget(id)?;
+		Ok(self.notes())
 	}
 
 	/// Workspace id this handle was wired against. Used by the
@@ -5306,6 +5328,7 @@ impl CoderHandle {
 			worktree_root: rt.session.lock().await.header.worktree_root.clone(),
 			session_id: session_id.clone(),
 		};
+		self.remember(&folder_path, &session_id, &text).await;
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
 
 		// A direct user message into a coordinator-spawned worker
@@ -6012,7 +6035,30 @@ impl CoderHandle {
 			None => false,
 		};
 		self.notify_coordinator_of_user_message(session_id, &text, queued).await;
-		self.send_to_inner(session_id, text, images, false).await
+		let asked = text.clone();
+		let target = self.send_to_inner(session_id, text, images, false).await?;
+		self
+			.remember(Utf8Path::new(&target.coder_root), session_id, &asked)
+			.await;
+		Ok(target)
+	}
+
+	/// Saves what the user's own message asks to remember (ADR 0155), and tells
+	/// the window.
+	async fn remember(&self, folder: &Utf8Path, session_id: &str, message: &str) {
+		let Source::Project(project) = self.state.source_of(folder.as_str()).await else {
+			return;
+		};
+		let is_everywhere = scratch_folder_entry(&project).await.is_some();
+		let Some(heard) = self.state.memory.hear(message, &project, is_everywhere) else {
+			return;
+		};
+		let (saved, refused) = match heard {
+			Heard::Saved(text) => (Some(text), None),
+			Heard::Refused(why) => (None, Some(why)),
+		};
+		let sink = FolderEventSink::new(self.state.events.clone(), folder.to_string(), session_id.to_owned());
+		sink.send(CoderEvent::Remembered { saved, refused });
 	}
 
 	/// Tell the coordinator that the user just messaged one of its
@@ -11711,9 +11757,13 @@ async fn refresh_system_prompt(
 		&instructions,
 	)
 	.await;
+	let notes = state.notes_for(routing_path).await;
 	let mut session = rt.session.lock().await;
 	// Last, so sessions of one project share the prompt up to here.
-	let prompt = format!("{prompt}\n{}", crate::defaults::temp_files_section(&session.header.id));
+	let prompt = format!(
+		"{prompt}{notes}\n{}",
+		crate::defaults::temp_files_section(&session.header.id)
+	);
 	if let Some(ChatMessage::System { content }) = session.messages.first_mut() {
 		*content = prompt;
 	} else {

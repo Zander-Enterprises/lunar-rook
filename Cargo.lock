@@ -3682,6 +3682,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "moon-gate"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "moon-protocol"
 version = "0.0.0"
 dependencies = [

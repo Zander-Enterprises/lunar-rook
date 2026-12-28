@@ -8,6 +8,7 @@
 //! See [specs/architecture.md](../../../specs/architecture.md).
 
 pub mod app_state;
+pub mod bash;
 pub mod editorconfig;
 pub mod forge;
 pub mod format;

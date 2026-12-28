@@ -3753,8 +3753,12 @@ impl ToolRegistry {
 				.arg(cmd);
 			return Ok((command, BASH_TARGET_CONTAINER));
 		}
-		let mut command = tokio::process::Command::new("bash");
+		let bash = moon_core::bash::find().map_err(|why| CoderError::tool_failed("bash", why))?;
+		let mut command = tokio::process::Command::new(bash);
 		command.arg("-lc").arg(cmd).current_dir(folder.folder.path.as_str());
+		// Git for Windows' bash starts in the home folder without this.
+		#[cfg(windows)]
+		command.env("CHERE_INVOKING", "1");
 		Ok((command, BASH_TARGET_HOST))
 	}
 

@@ -42,16 +42,15 @@ const DOT_CY: f32 = 94.0;
 const DOT_R: f32 = 20.0;
 const DOT_RING: f32 = 6.0;
 
-/// Same light tone as the crescent so the ring reads as "cut out"
-/// of the badge rather than as a third colour.
+/// Near the moon's light tone, so the ring reads as "cut out" of the
+/// badge rather than as a third colour.
 const RING_RGB: (u8, u8, u8) = (240, 245, 252);
 const RUNNING_RGB: (u8, u8, u8) = (255, 159, 10);
 const DONE_RGB: (u8, u8, u8) = (48, 209, 88);
 
 /// Build a 128×128 RGBA icon for `workspace_id`. The badge is a
-/// rounded square in a workspace-specific colour with a small
-/// off-centre white crescent on top — the crescent keeps a hint
-/// of moon-ide branding while the hue does the differentiation.
+/// rounded square in a workspace-specific colour with the
+/// lunar-rook mark on top; the hue does the differentiation.
 ///
 /// `override_color` is an optional user-chosen `#rrggbb` (case-
 /// insensitive, 3-char shorthand allowed) that wins over the
@@ -74,19 +73,6 @@ pub fn generate_workspace_icon(workspace_id: &str, override_color: Option<&str>,
 	let rect_x1 = size - MARGIN;
 	let rect_y1 = size - MARGIN;
 
-	// Crescent: a full white disk with a workspace-coloured
-	// disk subtracted from its upper-right. Sized to feel
-	// comfortable inside the rounded square. The cut disk is
-	// drawn in the same colour as the badge so the crescent
-	// "carves out" of the badge without exposing transparency
-	// inside the rounded square.
-	let disk_cx = 60.0;
-	let disk_cy = 70.0;
-	let disk_r = 36.0;
-	let cut_cx = 72.0;
-	let cut_cy = 58.0;
-	let cut_r = 33.0;
-
 	for y in 0..SIZE {
 		for x in 0..SIZE {
 			let fx = x as f32 + 0.5;
@@ -95,25 +81,131 @@ pub fn generate_workspace_icon(workspace_id: &str, override_color: Option<&str>,
 			if coverage <= 0.0 {
 				continue;
 			}
-			let inside_disk = (fx - disk_cx).hypot(fy - disk_cy) <= disk_r;
-			let inside_cut = (fx - cut_cx).hypot(fy - cut_cy) <= cut_r;
-			let crescent = inside_disk && !inside_cut;
-			let (pr, pg, pb) = if crescent { (240u8, 245, 252) } else { (r, g, b) };
+			let (pr, pg, pb) = badge_pixel(fx, fy, (r, g, b));
 			let idx = ((y * SIZE + x) * 4) as usize;
 			buf[idx] = pr;
 			buf[idx + 1] = pg;
 			buf[idx + 2] = pb;
-			// `coverage` is 0..1 from the 3×3 supersample below;
-			// scaling by 255 gives a soft AA edge on the rounded
-			// corners. The inner crescent edge is hard-cut on
-			// purpose — supersampling the disk subtraction
-			// independently would double the cost for a detail
-			// nobody can see at 32×32 alt-tab thumbnail size.
+			// `coverage` is 0..1 from a 3×3 supersample; scaling by
+			// 255 gives a soft edge on the rounded corners.
 			buf[idx + 3] = (coverage * 255.0).round().clamp(0.0, 255.0) as u8;
 		}
 	}
 	draw_status_dot(&mut buf, status);
 	buf
+}
+
+// The mark below is a hand-made copy of `companion/artwork/icon.svg`,
+// in that file's 512-unit space, with the workspace colour behind it.
+const MOON_R: f32 = 216.0;
+/// The circle that cuts the crescent out of the moon.
+const BITE_CX: f32 = 375.3;
+const BITE_R: f32 = 208.0;
+/// Rook's outline in its own 33-unit space, curves flattened.
+const ROOK: [(f32, f32); 21] = [
+	(2.0, 30.0),
+	(8.0, 13.0),
+	(5.0, 16.0),
+	(10.0, 6.0),
+	(6.0, 3.0),
+	(20.0, 3.0),
+	(22.3, 3.3),
+	(24.25, 4.25),
+	(25.8, 5.8),
+	(27.0, 8.0),
+	(29.1, 9.25),
+	(30.5, 11.0),
+	(31.1, 13.25),
+	(31.0, 16.0),
+	(28.9, 14.8),
+	(26.75, 14.25),
+	(24.4, 14.3),
+	(22.0, 15.0),
+	(20.0, 19.0),
+	(24.0, 30.0),
+	// Closes back to the start.
+	(2.0, 30.0),
+];
+/// The castle cut out of the bottom of the outline.
+const CASTLE: [(f32, f32); 18] = [
+	(17.0, 30.0),
+	(16.0, 25.0),
+	(18.0, 23.0),
+	(18.0, 19.0),
+	(15.0, 19.0),
+	(15.0, 21.0),
+	(13.0, 21.0),
+	(13.0, 19.0),
+	(10.0, 19.0),
+	(10.0, 21.0),
+	(8.0, 21.0),
+	(8.0, 19.0),
+	(6.0, 19.0),
+	(6.0, 23.0),
+	(8.0, 25.0),
+	(7.0, 30.0),
+	// Past the bottom edge, so the cut reaches it.
+	(12.0, 30.5),
+	(17.0, 30.0),
+];
+const EYE: [(f32, f32); 4] = [(18.0, 7.0), (23.0, 8.0), (20.0, 10.0), (18.0, 7.0)];
+
+const MOON_RGB: (u8, u8, u8) = (232, 232, 230);
+const ROOK_RGB: (u8, u8, u8) = (250, 250, 250);
+const ROOK_EDGE_RGB: (u8, u8, u8) = (16, 17, 20);
+
+/// Colour of one opaque badge pixel: the average of a 3×3 supersample
+/// of the mark, so its edges stay smooth at tray size.
+fn badge_pixel(fx: f32, fy: f32, badge: (u8, u8, u8)) -> (u8, u8, u8) {
+	let scale = 512.0 / (SIZE as f32 - 2.0 * MARGIN);
+	let mut sum = (0u32, 0u32, 0u32);
+	for dy in 0..3 {
+		for dx in 0..3 {
+			let sx = (fx + (dx as f32 - 1.0) / 3.0 - MARGIN) * scale;
+			let sy = (fy + (dy as f32 - 1.0) / 3.0 - MARGIN) * scale;
+			let (r, g, b) = mark_colour(sx, sy, badge);
+			sum = (sum.0 + u32::from(r), sum.1 + u32::from(g), sum.2 + u32::from(b));
+		}
+	}
+	((sum.0 / 9) as u8, (sum.1 / 9) as u8, (sum.2 / 9) as u8)
+}
+
+fn mark_colour(x: f32, y: f32, badge: (u8, u8, u8)) -> (u8, u8, u8) {
+	let u = (x - 300.0) / 10.4 + 16.5;
+	let v = (y - 262.0) / 10.4 + 16.5;
+	let body = in_polygon(u, v, &ROOK) && !in_polygon(u, v, &CASTLE);
+	if body && !in_polygon(u, v, &EYE) {
+		return ROOK_RGB;
+	}
+	if body || near_outline(u, v, &ROOK, 1.1) {
+		return ROOK_EDGE_RGB;
+	}
+	let in_moon = (x - 256.0).hypot(y - 256.0) <= MOON_R;
+	if in_moon && (x - BITE_CX).hypot(y - 256.0) > BITE_R {
+		return MOON_RGB;
+	}
+	badge
+}
+
+/// Even-odd rule: count the edges a ray to the right crosses.
+fn in_polygon(x: f32, y: f32, points: &[(f32, f32)]) -> bool {
+	let crossings = points
+		.windows(2)
+		.filter(|edge| {
+			let ((x0, y0), (x1, y1)) = (edge[0], edge[1]);
+			(y0 > y) != (y1 > y) && x < x0 + (y - y0) / (y1 - y0) * (x1 - x0)
+		})
+		.count();
+	crossings % 2 == 1
+}
+
+fn near_outline(x: f32, y: f32, points: &[(f32, f32)], reach: f32) -> bool {
+	points.windows(2).any(|edge| {
+		let ((x0, y0), (x1, y1)) = (edge[0], edge[1]);
+		let (ex, ey) = (x1 - x0, y1 - y0);
+		let along = (((x - x0) * ex + (y - y0) * ey) / (ex * ex + ey * ey)).clamp(0.0, 1.0);
+		(x - x0 - along * ex).hypot(y - y0 - along * ey) <= reach
+	})
 }
 
 /// Composite the activity dot over the finished badge. The dot's

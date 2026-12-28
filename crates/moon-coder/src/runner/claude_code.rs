@@ -1331,6 +1331,38 @@ cat > /dev/null
 		// Rewinding is refused rather than silently diverging.
 		let err = coder.revert_to_message_in(&session.id, 0).await.unwrap_err();
 		assert!(err.to_string().contains("Claude Code"), "{err}");
+
+		// The chat says it is on Claude, also once the workspace isn't.
+		coder.state.models.write().await.active_provider = None;
+		let on_claude = Some(CoderProviderLock::User {
+			id: "prov-claude".into(),
+		});
+		assert_eq!(coder.status().await.unwrap().session_provider, on_claude);
+
+		// It can leave with its whole conversation, and come back to a new
+		// Claude session that is handed it.
+		coder.set_session_provider(Some(CoderProviderLock::Hf)).await.unwrap();
+		let (rt, _, _) = coder.state.active_visible_runtime().await.unwrap();
+		{
+			let session = rt.session.lock().await;
+			assert!(session.header.claude_code.is_none());
+			let answers = session.messages.iter().filter(|m| is_reply(m)).count();
+			assert!(answers >= 4, "both turns stay: {answers}");
+		}
+		coder.set_session_provider(on_claude).await.unwrap();
+		coder.send("back again".into(), Vec::new()).await.unwrap();
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		let args = read("args.log");
+		assert!(
+			args.lines().nth(2).unwrap_or_default().contains("--session-id"),
+			"{args}"
+		);
+		let stdin = read("stdin.log");
+		let third = stdin.lines().nth(2).unwrap_or_default();
+		assert!(
+			third.contains("back again") && third.contains("what is here?"),
+			"{third}"
+		);
 	}
 
 	/// Sets up a workspace whose active provider is a Claude plan, with

@@ -114,11 +114,24 @@ pub struct SessionConfig {
 	pub session_reasoning_effort: Option<String>,
 }
 
+/// The provider a session is on, when it isn't simply the workspace's: its
+/// own pick, or the Claude Code it runs in, which it keeps when the
+/// workspace moves on to another.
+fn provider_of_header(header: &sessions::SessionHeader) -> Option<CoderProviderLock> {
+	match (&header.model_override, &header.claude_code) {
+		(Some(pick), _) => Some(match &pick.provider {
+			Some(id) => CoderProviderLock::User { id: id.clone() },
+			None => CoderProviderLock::Hf,
+		}),
+		(None, Some(claude)) => Some(CoderProviderLock::User {
+			id: claude.provider_id.clone(),
+		}),
+		(None, None) => None,
+	}
+}
+
 fn session_config_from_header(header: &sessions::SessionHeader) -> SessionConfig {
-	let session_provider = header.model_override.as_ref().map(|pick| match &pick.provider {
-		Some(id) => CoderProviderLock::User { id: id.clone() },
-		None => CoderProviderLock::Hf,
-	});
+	let session_provider = provider_of_header(header);
 	let session_model = header
 		.model_override
 		.as_ref()
@@ -2987,7 +3000,11 @@ impl CoderHandle {
 	}
 
 	async fn set_session_model_on(&self, rt: &Arc<SessionRuntime>, folder: &str, model: Option<String>) {
-		let active = self.state.models.read().await.active_provider.clone();
+		let pinned = rt.session.lock().await.header.claude_code.clone();
+		let active = match pinned {
+			Some(claude) => Some(claude.provider_id),
+			None => self.state.models.read().await.active_provider.clone(),
+		};
 		let model = model.filter(|m| !m.trim().is_empty());
 		self
 			.update_session_pick(rt, folder, |pick| match (pick, model) {
@@ -3051,15 +3068,23 @@ impl CoderHandle {
 		folder: &str,
 		provider: Option<CoderProviderLock>,
 	) -> Result<(), CoderError> {
-		if rt.session.lock().await.header.claude_code.is_some() {
-			return Err(CoderError::Internal(
-				"this session runs in Claude Code and stays there; start a new session for another provider".into(),
-			));
-		}
-		if let Some(CoderProviderLock::User { id }) = &provider {
-			if self.state.models.read().await.provider(id).is_none() {
-				return Err(CoderError::Internal(format!("unknown provider `{id}`")));
-			}
+		let to_claude = {
+			let models = self.state.models.read().await;
+			let target = match &provider {
+				Some(CoderProviderLock::User { id }) => Some(
+					models
+						.provider(id)
+						.ok_or_else(|| CoderError::Internal(format!("unknown provider `{id}`")))?,
+				),
+				Some(CoderProviderLock::Hf) => None,
+				None => models.active_provider.as_deref().and_then(|id| models.provider(id)),
+			};
+			target.is_some_and(|p| p.kind == moon_protocol::coder_models::ProviderKind::ClaudeCode)
+		};
+		if !to_claude {
+			// Its own transcript won't know what comes next. Going back
+			// starts a new one there, handed this conversation as text.
+			rt.session.lock().await.header.claude_code = None;
 		}
 		self
 			.update_session_pick(rt, folder, |_| {
@@ -3369,7 +3394,17 @@ impl CoderHandle {
 			let session = rt.session.lock().await;
 			(
 				session.header.reasoning_effort.clone(),
-				session.header.model_override.clone(),
+				session.header.model_override.clone().or_else(|| {
+					// In Claude Code without a pick of its own: see `provider_of_header`.
+					session
+						.header
+						.claude_code
+						.as_ref()
+						.map(|claude| crate::models::SessionModel {
+							provider: Some(claude.provider_id.clone()),
+							model: String::new(),
+						})
+				}),
 				session.header.notes.clone(),
 			)
 		};

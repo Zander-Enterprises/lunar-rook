@@ -28,9 +28,13 @@ keyring, and bypassed every permission.
 - One-shot calls (commit messages, branch names, titles) go to
   `claude -p --restricted` without tools, on `haiku` unless the provider
   names a cheap model.
-- A session that ran in Claude Code stays there and can't be rewound:
-  Claude Code's own transcript wouldn't follow. A conversation started
-  elsewhere is handed over as text.
+- A session can't be rewound while it runs in Claude Code: Claude Code's
+  own transcript wouldn't follow. It can move to another provider, which
+  gets the whole conversation from our records. Moving to Claude Code,
+  also for the second time, starts a new session there, handed the
+  conversation as text. (At first a session stayed in Claude Code for
+  good. When another plan's limit ran out, continuing with Claude then
+  meant never getting back.)
 - moon-ide's own sub-agents can't use it; Claude Code brings its own.
 
 ## Rejected alternatives

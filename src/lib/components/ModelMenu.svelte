@@ -100,13 +100,11 @@
 				class="item"
 				role="menuitemradio"
 				aria-checked={current}
-				title={coder.needsNewChat(model)
-					? 'This chat runs in Claude Code and stays there, so this starts a new chat'
-					: model.model}
+				title={model.model}
 				onclick={() => choose(model)}
 			>
 				<span class="name">{model.name}</span>
-				<span class="account">{model.accountName}{coder.needsNewChat(model) ? ' · new chat' : ''}</span>
+				<span class="account">{model.accountName}</span>
 				<span class="check"
 					>{#if current}<CheckIcon size={13} />{/if}</span
 				>

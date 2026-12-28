@@ -420,7 +420,7 @@ The sub-agent has no access to your conversation history — describe the task s
 }
 
 /// The kind of work handed off, which picks the user's model for it.
-fn job_schema() -> Value {
+pub(crate) fn job_schema() -> Value {
 	json!({
 		"type": "string",
 		"enum": ["coding", "research", "3d", "images", "visuals"],

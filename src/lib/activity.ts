@@ -15,11 +15,15 @@ export type Activity = {
 
 export type BackgroundAgent = { toolCallId: string; folder: string; rows: readonly CoderRow[] };
 
+/** A session of its own that this chat started. */
+export type NestedSession = { toolCallId: string; name: string; waiting: boolean };
+
 export type ChatState = {
 	rows: readonly CoderRow[];
 	busy: boolean;
 	awaitingInput: boolean;
 	agents: readonly BackgroundAgent[];
+	sessions: readonly NestedSession[];
 	/** Commands left running in the background. */
 	commands: readonly string[];
 };
@@ -34,6 +38,10 @@ export function describeActivity(chat: ChatState): Activity | null {
 		const since = asked?.kind === 'user' ? asked.createdAt : 0;
 		return { ...currentStep(chat.rows), since: known(since), waiting: false };
 	}
+	const [session] = chat.sessions;
+	if (session !== undefined) {
+		return describeSessions(chat, session);
+	}
 	const [agent] = chat.agents;
 	if (agent !== undefined) {
 		return { ...describeAgents(chat.agents, agent), since: startOf(chat.rows, agent.toolCallId), waiting: false };
@@ -45,6 +53,20 @@ export function describeActivity(chat: ChatState): Activity | null {
 		return { text, detail: more > 0 ? '' : command, since: null, waiting: false };
 	}
 	return null;
+}
+
+/** The chat waits when one of its sessions does: they ask in their own chat,
+ *  where the user isn't looking. */
+function describeSessions(chat: ChatState, first: NestedSession): Activity {
+	const waiting = chat.sessions.filter((session) => session.waiting);
+	const [asking] = waiting;
+	if (asking !== undefined) {
+		const text = waiting.length > 1 ? `${waiting.length} sessions need your answer` : 'Session needs your answer';
+		return { text, detail: waiting.map((session) => session.name).join(', '), since: null, waiting: true };
+	}
+	const text = chat.sessions.length > 1 ? `${chat.sessions.length} sessions working` : 'Session working';
+	const detail = chat.sessions.map((session) => session.name).join(', ');
+	return { text, detail, since: startOf(chat.rows, first.toolCallId), waiting: false };
 }
 
 function describeAgents(agents: readonly BackgroundAgent[], first: BackgroundAgent): { text: string; detail: string } {

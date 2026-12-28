@@ -31,7 +31,8 @@ const STEER_POLL: Duration = Duration::from_millis(400);
 
 /// Settings handed to every `claude` process: its commands and its file
 /// edits always ask, so each one comes here to be judged by the gate.
-const GATE_SETTINGS: &str = r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit"]}}"#;
+/// This app's own tools don't: they are the same ones other chats have.
+const GATE_SETTINGS: &str = r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit"],"allow":["mcp__rook"]}}"#;
 
 /// A tool of Claude Code's that the gate judges instead of Claude Code's
 /// own permission rules (ADR 0146). Claude Code runs on the host, so its
@@ -322,11 +323,25 @@ pub(super) async fn run_claude_code_turn(
 		let folder = state.tools.skills.root().to_string_lossy().into_owned();
 		args.extend(["--plugin-dir".to_owned(), folder]);
 	}
-	if state.tools.sandbox.takes(&folder_entry) {
-		args.extend(["--append-system-prompt".to_owned(), SANDBOX_NOTE.to_owned()]);
-	}
 	if let Some(effort) = effort.as_deref().and_then(claude_effort) {
 		args.extend(["--effort".to_owned(), effort.to_owned()]);
+	}
+	// All of them in one argument: given twice, only the last counts.
+	let mut notes: Vec<String> = Vec::new();
+	// One level, as for every chat: a worker starts none of its own.
+	let manages_workers = CoderHandle { state: state.clone() }
+		.attached_coordinator_of(&sink.session_id)
+		.await
+		.is_none();
+	if manages_workers {
+		args.extend(claude_tools::args());
+		notes.push(claude_tools::prompt());
+	}
+	if state.tools.sandbox.takes(&folder_entry) {
+		notes.push(SANDBOX_NOTE.to_owned());
+	}
+	if !notes.is_empty() {
+		args.extend(["--append-system-prompt".to_owned(), notes.join("\n\n")]);
 	}
 
 	if let Ok(grants) = state.claude_grants.lock() {
@@ -589,6 +604,14 @@ async fn answer_control_request(
 ) -> Value {
 	let request_id = message.get("request_id").cloned().unwrap_or(Value::Null);
 	let request = message.get("request").cloned().unwrap_or(Value::Null);
+	if request.get("subtype").and_then(Value::as_str) == Some("mcp_message") {
+		if let Some(reply) = claude_tools::answer(state, sink, &request).await {
+			return json!({
+				"type": "control_response",
+				"response": { "subtype": "success", "request_id": request_id, "response": { "mcp_response": reply } },
+			});
+		}
+	}
 	if request.get("subtype").and_then(Value::as_str) != Some("can_use_tool") {
 		return json!({
 			"type": "control_response",
@@ -610,13 +633,9 @@ async fn answer_control_request(
 		None => format!("{}{}", host_command::CARD_PREFIX, new_message_id()),
 	};
 	let started = Instant::now();
-	sink.send(CoderEvent::ToolCall {
-		id: id.clone(),
-		name: "ask_user".into(),
-		args: card.clone(),
-		started_at_ms: Some(current_time_ms()),
-	});
+	rt.show_card(sink, &id, &card);
 	let answer = handle_ask_user(state, rt, cancel, &id, &card).await;
+	rt.close_card(&id);
 	sink.send(CoderEvent::ToolResult {
 		id,
 		result: match &answer {
@@ -1361,7 +1380,7 @@ fn moon_tool(name: &str, input: &Value) -> (String, Value) {
 		"Grep" => ("grep".into(), json!({ "pattern": s("pattern"), "path": s("path") })),
 		"WebSearch" => ("web_search".into(), json!({ "query": s("query") })),
 		"WebFetch" => ("web_fetch".into(), json!({ "url": s("url") })),
-		_ => (name.to_owned(), input.clone()),
+		_ => (claude_tools::own_name(name).unwrap_or(name).to_owned(), input.clone()),
 	}
 }
 
@@ -1386,7 +1405,8 @@ mod tests {
 	/// one recorded turn: streamed text, a tool call and its result,
 	/// a final answer, a rate-limit report and the result.
 	const FAKE_CLAUDE: &str = r#"#!/bin/sh
-echo "$*" >> "$(dirname "$0")/args.log"
+echo "$*" | tr '\n' ' ' >> "$(dirname "$0")/args.log"
+echo >> "$(dirname "$0")/args.log"
 echo "key:$ANTHROPIC_API_KEY" >> "$(dirname "$0")/env.log"
 read -r line
 printf '%s\n' "$line" >> "$(dirname "$0")/stdin.log"
@@ -1701,6 +1721,117 @@ cat > /dev/null
 		assert!(stdin.contains("also this") && !stdin.contains("not this"), "{stdin}");
 	}
 
+	#[tokio::test]
+	async fn claude_starts_a_session_in_the_app_with_the_model_asked_for() {
+		// Greets the app's tools, starts a session with one, then ends.
+		let script = r#"#!/bin/sh
+echo "$*" | tr '\n' ' ' >> "$(dirname "$0")/args.log"
+echo >> "$(dirname "$0")/args.log"
+case "$*" in *mcp-config*) ;; *) cat > /dev/null; exit 0;; esac
+read -r line
+ask() {
+	echo '{"type":"control_request","request_id":"r","request":{"subtype":"mcp_message","server_name":"rook","message":'"$1"'}}'
+	read -r reply
+	printf '%s\n' "$reply" >> "$(dirname "$0")/reply.log"
+}
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+ask '{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}'
+ask '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+ask '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+ask '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spawn_worker","arguments":{"task":"make models","name":"models","worktree":false,"model":"astra"},"_meta":{"claudecode/toolUseId":"toolu_7"}}}'
+ask '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"spawn_worker","arguments":{"task":"x","name":"y","worktree":false,"model":"nope"}}}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+cat > /dev/null
+"#;
+		let (coder, claude_home, _dirs, session) = claude_workspace(script).await;
+		coder
+			.state
+			.models
+			.write()
+			.await
+			.providers
+			.push(moon_protocol::coder_models::CoderProviderConfig {
+				id: "prov-gpt".into(),
+				label: "ChatGPT".into(),
+				kind: moon_protocol::coder_models::ProviderKind::Custom,
+				// Refuses at once: the worker's own turn isn't what this tests.
+				base_url: "http://127.0.0.1:9/v1".into(),
+				standard_model: "gpt-6-astra".into(),
+				cheap_model: String::new(),
+				payload_cap_mb: None,
+				subagent_model: None,
+				has_api_key: false,
+			});
+		// What the user allowed in the chat goes along.
+		let (rt, _) = coder.state.runtime_for_session(&session.id).await.unwrap();
+		rt.host_grants
+			.send_modify(|grants| *grants = host_command::ChatGrants::for_commands());
+
+		let mut events = coder.subscribe();
+		coder.send("use astra".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::SubagentSpawned { .. })).await;
+		let Some(CoderEvent::SubagentSpawned {
+			tool_call_id,
+			subagent_id,
+			worker,
+			..
+		}) = seen.last()
+		else {
+			panic!("no session: {seen:?}");
+		};
+		assert!(
+			*worker && tool_call_id == "toolu_7",
+			"its card belongs to Claude's call"
+		);
+		let (worker_rt, _) = coder.state.runtime_for_session(subagent_id).await.unwrap();
+		let header = worker_rt.session.lock().await.header.clone();
+		assert_eq!(
+			header.orchestrator_session_id.as_deref(),
+			Some(session.id.as_str()),
+			"nested under the chat"
+		);
+		let picked = header.model_override.unwrap();
+		assert_eq!(
+			(picked.provider.as_deref(), picked.model.as_str()),
+			(Some("prov-gpt"), "gpt-6-astra")
+		);
+		assert_eq!(
+			*worker_rt.host_grants.borrow(),
+			host_command::ChatGrants::for_commands()
+		);
+
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		let read = |name: &str| std::fs::read_to_string(claude_home.join(name)).unwrap_or_default();
+		let replies = read("reply.log");
+		let replies: Vec<&str> = replies.lines().collect();
+		assert!(
+			replies[0].contains("mcp_response") && replies[0].contains("2025-11-25"),
+			"{}",
+			replies[0]
+		);
+		assert!(replies[2].contains("spawn_worker") && replies[2].contains("gpt-6-astra (ChatGPT)"));
+		assert!(
+			replies[3].contains(subagent_id.as_str()) && replies[3].contains("\"isError\":false"),
+			"{}",
+			replies[3]
+		);
+		assert!(
+			replies[4].contains("\"isError\":true") && replies[4].contains("not an available model"),
+			"{}",
+			replies[4]
+		);
+		let args = read("args.log");
+		assert_eq!(
+			args
+				.lines()
+				.next()
+				.unwrap_or_default()
+				.matches("--append-system-prompt")
+				.count(),
+			1
+		);
+	}
+
 	#[test]
 	fn common_tools_render_as_moon_tools() {
 		let (name, args) = moon_tool(
@@ -1955,6 +2086,7 @@ cat > /dev/null
 			settings.pointer("/permissions/ask"),
 			Some(&json!(["Bash", "Edit", "Write", "NotebookEdit"]))
 		);
+		assert_eq!(settings.pointer("/permissions/allow"), Some(&json!(["mcp__rook"])));
 	}
 
 	#[test]

@@ -27,6 +27,7 @@
 //! like those — it needs `&CoderState` to mint peer sessions.
 
 use crate::inference::ToolDefinition;
+use crate::offered_models::{describe, OfferedModel};
 use serde_json::json;
 
 /// What a session that has the worker tools is told about them, right
@@ -46,6 +47,7 @@ While workers run, this session holds the plan: which worker has which goal, and
 
 - **Naming.** `name` is the worker's branch, worktree directory and session title: name the deliverable (`fix-login-redirect`, never `worker-2`).
 - **Task.** A worker has none of this conversation; its task must stand alone.
+- **Another model.** When the user names a model, or asks for another one to do the work, start a worker with `model`. Never run another agent's program (`codex`, `claude`, `qwen`, `gemini` and the like) to reach one: that work happens outside the app, where the user can't read, steer or stop it.
 - **The user and a worker.** The user can message a worker directly: you get a notice quoting it, and don't repeat it to the worker. The user can also disconnect a worker from you: you get one last notice with its branch state, and from then on your control tools refuse it; plan without it.
 - **Questions.** A worker's `ask_user` question shows in its own session; answer it with `respond_to_worker_prompt` when you know the answer.
 - **Bases go stale.** A branch is cut when the worker spawns and falls behind as other work merges; landing it can silently revert that work. Run `check_worker_base` before any merge or PR, and again for every worker still running after one lands. Never land a branch it flags as reverting.
@@ -55,9 +57,9 @@ While workers run, this session holds the plan: which worker has which goal, and
 "#;
 
 /// The tools a session gets for running workers, in advertised order.
-pub fn worker_tool_definitions() -> Vec<ToolDefinition> {
+pub(crate) fn worker_tool_definitions(offered: &[OfferedModel]) -> Vec<ToolDefinition> {
 	vec![
-		spawn_worker_tool_definition(),
+		spawn_worker_tool_definition(offered),
 		observe_worker_tool_definition(),
 		list_workers_tool_definition(),
 		steer_worker_tool_definition(),
@@ -76,14 +78,14 @@ pub fn worker_tool_definitions() -> Vec<ToolDefinition> {
 
 /// Whether `name` is one of [`worker_tool_definitions`].
 pub fn is_worker_tool(name: &str) -> bool {
-	worker_tool_definitions().iter().any(|def| def.function.name == name)
+	worker_tool_definitions(&[]).iter().any(|def| def.function.name == name)
 }
 
 /// `spawn_worker` — create a peer top-level session in a worktree and
 /// seed it with a task. Returns a handle immediately; the worker runs
 /// detached. Lives outside `ToolRegistry::definitions()` (like
 /// `task_tool_definition`): a worker never sees it.
-pub fn spawn_worker_tool_definition() -> ToolDefinition {
+pub(crate) fn spawn_worker_tool_definition(offered: &[OfferedModel]) -> ToolDefinition {
 	ToolDefinition::function(
 		"spawn_worker",
 		"Spawn a worker — a peer top-level coder session — and seed it with a task prompt. Returns a `worker_id` handle immediately; the worker runs in the background and does not block. The worker is an ordinary agent session (full toolkit, can edit files). It shows up in the sessions list and the user can take over. Use this to delegate a self-contained piece of work to an autonomous agent.\n\nBy default the worker gets its own git worktree on a fresh `moon/<name>` branch off the coordinator's own project — isolated deliverable, mergeable later. Pass `worktree: false` to run the worker **in place** instead: directly in the target folder's existing checkout, on whatever branch is checked out, uncommitted changes included. Use in-place for quick fixes on the current branch, work that must build on uncommitted state, or a follow-up inside an existing worker's worktree (pass that worktree as `folder`). In-place workers share the tree with anything else working there — edits and commits are not isolated, and `land_worker` has nothing to merge (commits already land on the checked-out branch). Only spawn multiple in-place workers on one folder when their files can't collide.\n\nGive the worker a short `name`: it becomes its session title (and, for worktree workers, the branch `moon/<name>` and worktree directory), so the user can tell your workers apart at a glance.",
@@ -98,6 +100,11 @@ pub fn spawn_worker_tool_definition() -> ToolDefinition {
 					"type": "string",
 					"description": "Short name for the work, 2-4 words, kebab-case (e.g. `fix-login-redirect`, `port-s3-client`). Becomes the worker's branch `moon/<name>`, its worktree directory, and its session title in the sessions list — name the deliverable, not the worker (`add-retry-backoff`, not `worker-3`). Slugged to `[a-z0-9-]` and suffixed `-2`, `-3`, … if that branch already exists. Ignored when `base_branch` is given (the worker continues a branch that already has a name)."
 				},
+				"model": {
+					"type": "string",
+					"description": format!("Optional. The model the worker runs on, by name. One of: {}. Omit it unless the user asked for a particular model: then `job` decides, or else it is the one new chats start with.", describe(offered))
+				},
+				"job": crate::subagent::job_schema(),
 				"base_branch": {
 					"type": "string",
 					"description": "Optional existing branch to base the worker on instead of the default branch. A local branch, or a remote one DWIM-created locally the way `git switch` does. Useful for 'continue this PR' or 'work on top of colleague's branch' tasks. Omit for a fresh branch off the default."
@@ -433,7 +440,7 @@ mod tests {
 
 	#[test]
 	fn tool_definitions_have_names() {
-		assert_eq!(spawn_worker_tool_definition().function.name, "spawn_worker");
+		assert_eq!(spawn_worker_tool_definition(&[]).function.name, "spawn_worker");
 		assert_eq!(observe_worker_tool_definition().function.name, "observe_worker");
 		assert_eq!(list_workers_tool_definition().function.name, "list_workers");
 		assert_eq!(steer_worker_tool_definition().function.name, "steer_worker");
@@ -460,7 +467,7 @@ mod tests {
 
 	#[test]
 	fn spawn_worker_requires_task_and_name() {
-		let params = spawn_worker_tool_definition().function.parameters;
+		let params = spawn_worker_tool_definition(&[]).function.parameters;
 		assert_eq!(params["type"], "object");
 		assert!(params["properties"]["task"].is_object());
 		// `name` is required too (ADR 0042) — the branch / worktree /
@@ -524,7 +531,7 @@ mod tests {
 
 	#[test]
 	fn worker_tools_are_recognised_by_name() {
-		let defs = worker_tool_definitions();
+		let defs = worker_tool_definitions(&[]);
 		assert_eq!(defs.len(), 14);
 		for def in &defs {
 			assert!(is_worker_tool(&def.function.name));

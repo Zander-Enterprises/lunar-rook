@@ -571,7 +571,8 @@ async fn run_subagent_in_dir(
 	let system_prompt = spec
 		.system_prompt_override
 		.clone()
-		.unwrap_or_else(|| build_subagent_system_prompt(spec.mode, &spec.folder, &spec.task, &spec.id));
+		.unwrap_or_else(|| build_subagent_system_prompt(spec.mode, &spec.folder, &spec.task, &spec.id))
+		+ &tools.skills.prompt_section();
 	let messages: Vec<ChatMessage> = vec![
 		ChatMessage::System { content: system_prompt },
 		ChatMessage::user(spec.task.clone()),

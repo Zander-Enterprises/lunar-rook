@@ -40,6 +40,7 @@ mod request_compression;
 pub mod runner;
 mod sandbox;
 pub mod sessions;
+mod skills;
 pub mod slack;
 pub mod subagent;
 mod terminal_context;

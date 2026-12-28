@@ -18,9 +18,19 @@ pub(crate) struct WorkspaceSandbox {
 	made: Arc<OnceLock<Sandbox>>,
 	/// Whether each folder may be shown in it, once asked.
 	fit: Arc<Mutex<HashMap<String, bool>>>,
+	/// Folders of the app's own that commands may read.
+	shown: Arc<Vec<PathBuf>>,
 }
 
 impl WorkspaceSandbox {
+	/// One that shows `folder`, which holds what agents are told to use.
+	pub fn showing(folder: PathBuf) -> WorkspaceSandbox {
+		WorkspaceSandbox {
+			shown: Arc::new(vec![folder]),
+			..WorkspaceSandbox::default()
+		}
+	}
+
 	/// Makes the sandbox, with its own files below `state`. It starts programs,
 	/// so call it off the async runtime.
 	pub fn set_up(&self, state: &Path) {
@@ -82,8 +92,10 @@ impl WorkspaceSandbox {
 			}
 		}
 		let locked: Vec<&str> = moon_gate::agent_files().collect();
+		let readable: Vec<&Path> = self.shown.iter().map(PathBuf::as_path).collect();
 		let job = Job {
 			folders: &folders,
+			readable: &readable,
 			locked: &locked,
 			cwd,
 			program,

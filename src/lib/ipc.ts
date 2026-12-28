@@ -17,7 +17,9 @@ import type {
 	SlackStatus,
 	ChatGptAccount,
 	ChatGptDeviceCode,
+	OfferedSkill,
 	OpenRouterCredits,
+	Skill,
 	ChatGptUsage,
 	ProviderKind,
 	ProviderModelSummary,
@@ -557,6 +559,13 @@ export const ipc = {
 		webSearchConfigured: () => call<boolean>('coder_web_search_configured'),
 		setWebSearchKey: (key: string) => call<void>('coder_set_web_search_key', { key }),
 		clearWebSearchKey: () => call<void>('coder_clear_web_search_key'),
+		/** The skills every agent has, and adding them from a GitHub
+		 *  repository (ADR 0151). */
+		listSkills: () => call<Skill[]>('coder_list_skills'),
+		lookForSkills: (link: string) => call<OfferedSkill[]>('coder_look_for_skills', { link }),
+		addSkills: (paths: string[]) => call<Skill[]>('coder_add_skills', { paths }),
+		removeSkill: (name: string) => call<Skill[]>('coder_remove_skill', { name }),
+
 		/** The user's own instructions for the agent in this workspace,
 		 * part of every session's system prompt. */
 		getWorkspaceInstructions: () => call<string>('coder_get_workspace_instructions'),

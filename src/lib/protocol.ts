@@ -2302,6 +2302,20 @@ export type CoderProviderLock = { kind: 'hf' } | { kind: 'user'; id: string };
  *  `moon_protocol::coder_models::SubagentModelPick`. */
 export type SubagentModelPick = { provider: CoderProviderLock; model: string };
 
+/** A skill every agent has (ADR 0151). Mirrors
+ *  `moon_protocol::coder_skills::Skill`. */
+export type Skill = { name: string; description: string; source: string | null };
+
+/** A skill found in a repository, to add or not. `path` names it when
+ *  adding. Mirrors `moon_protocol::coder_skills::OfferedSkill`. */
+export type OfferedSkill = {
+	path: string;
+	name: string;
+	description: string;
+	other_files: number;
+	is_added: boolean;
+};
+
 /** A kind of work an agent hands off (ADR 0150). Mirrors
  *  `moon_protocol::coder_models::ModelJob`. */
 export type ModelJob = 'coding' | 'research' | '3d' | 'images' | 'visuals';

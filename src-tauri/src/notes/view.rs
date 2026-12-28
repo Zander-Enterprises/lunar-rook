@@ -91,6 +91,8 @@ fn build(origin: &str, storage: &Path) -> WebView {
 		.web_context(&context(storage))
 		.user_content_manager(&content)
 		.build();
+	// What shows until the notes have painted; the default is white.
+	view.set_background_color(&gtk::gdk::RGBA::BLACK);
 	pages::connect(&view, &content, &storage.join("pages"));
 	if let Some(settings) = WebViewExt::settings(&view) {
 		// Its copy buttons.

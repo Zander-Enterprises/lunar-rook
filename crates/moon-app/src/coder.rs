@@ -14,6 +14,7 @@ use moon_protocol::coder_models::{
 	ChatGptAccount, ChatGptDeviceCode, CoderModelSettings, CoderProviderConfig, CoderProviderLock, OpenRouterCredits,
 	ProviderModelSummary, ProviderProbeResult, RouterModel,
 };
+use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use moon_protocol::coder_slack::{SlackConnection, SlackStatus};
 use moon_protocol::MoonError;
 use serde::Deserialize;
@@ -1623,6 +1624,26 @@ pub async fn coder_clear_web_search_key(app: &AppCore) -> Result<(), MoonError> 
 	app.coder.clear_web_search_key().map_err(MoonError::from)
 }
 
+/// The skills every agent has (ADR 0151).
+pub async fn coder_list_skills(app: &AppCore) -> Result<Vec<Skill>, MoonError> {
+	Ok(app.coder.list_skills())
+}
+
+/// Downloads a GitHub repository and says which skills it has. Only when the
+/// user asks for it.
+pub async fn coder_look_for_skills(app: &AppCore, link: String) -> Result<Vec<OfferedSkill>, MoonError> {
+	app.coder.look_for_skills(&link).await.map_err(MoonError::from)
+}
+
+/// Adds some of what the last look found.
+pub async fn coder_add_skills(app: &AppCore, paths: Vec<String>) -> Result<Vec<Skill>, MoonError> {
+	app.coder.add_skills(&paths).map_err(MoonError::from)
+}
+
+pub async fn coder_remove_skill(app: &AppCore, name: String) -> Result<Vec<Skill>, MoonError> {
+	app.coder.remove_skill(&name).map_err(MoonError::from)
+}
+
 /// The user's own instructions for the agent in this workspace, as
 /// the settings dialog edits them.
 pub async fn coder_get_workspace_instructions(app: &AppCore) -> Result<String, MoonError> {
@@ -1841,6 +1862,10 @@ crate::commands! {
 	coder_hub_session_url([app] session_id: String),
 	coder_set_web_search_key([app] key: String),
 	coder_clear_web_search_key([app]),
+	coder_list_skills([app]),
+	coder_look_for_skills([app] link: String),
+	coder_add_skills([app] paths: Vec<String>),
+	coder_remove_skill([app] name: String),
 	coder_get_workspace_instructions([app]),
 	coder_set_workspace_instructions([app] text: String),
 	coder_slack_status([app]),

@@ -1037,18 +1037,20 @@ Concatenated, in this order:
    whole workspace, edited where the models are picked. A change
    reaches a session on its next turn. Sub-agents don't get it, as
    they don't get the rules files.
-5. **Skills** discovered from `skills/`, `.claude/skills/`,
-   `.cursor/skills*/`, `.agents/skills/` (`SKILL.md` with `name` +
-   `description` frontmatter per the
+5. **Skills** the user added for every project
+   ([ADR 0151](decisions/0151-skills-for-every-agent.md)): folders with a
+   `SKILL.md` (`name` + `description` frontmatter per the
    [agent-skills standard](https://agentskills.io)). Only the
    descriptions are listed; bodies load via `read_file` on demand.
+   Sub-agents get them too, and Claude Code turns as a plugin. Skills
+   inside a project are not discovered yet.
 
 6. **Temp files** — a `/tmp/moon-<id>-` name prefix of the session's
    own (an `agent` sub-agent gets one too). Agents share `/tmp` and
    all reach for the same `/tmp/body.md`: two writing a PR
    description at once published each other's.
 
-No skill installer — skills are file conventions.
+Skills are added from a GitHub link in the settings.
 
 **No date in the system prompt**: it would change daily and bust the
 prompt cache. The time rides in the user's prompt instead, as a
@@ -2711,7 +2713,7 @@ Push events: `coder:event` (every loop event, envelope-wrapped),
   nested `research` sub-agents ([ADR 0081](decisions/0081-nested-research-subagents.md));
   anything deeper — or nested `agent` mode, detached nesting,
   parallel nested batches — waits for a real need.
-- **Skill packages / installable skills** — file conventions only.
+- **A marketplace of skills** — they are added from a GitHub link (ADR 0151).
 - **Bucket browser** ("import session from bucket") — bucket is
   backup-only at first.
 - **Multi-account** — one HF account per install.

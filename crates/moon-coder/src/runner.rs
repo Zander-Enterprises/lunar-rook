@@ -57,6 +57,7 @@ use crate::tools::{CoderMode, ToolContext, ToolRegistry};
 use host_command::{is_host_command_card, owner_asker};
 use moon_core::WorkspaceFolderEntry;
 use moon_protocol::coder_models::{CoderProviderLock, JobModels, ModelJob, SubagentModelPick};
+use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use serde_json::json;
 
 mod claude_code;
@@ -1859,6 +1860,26 @@ impl CoderHandle {
 		tokio::spawn(async move {
 			handle.prime_context_windows().await;
 		});
+	}
+
+	/// The skills every agent has (ADR 0151).
+	pub fn list_skills(&self) -> Vec<Skill> {
+		self.state.tools.skills.list()
+	}
+
+	/// Downloads the repository behind a link, and says which skills it has.
+	pub async fn look_for_skills(&self, link: &str) -> Result<Vec<OfferedSkill>, CoderError> {
+		self.state.tools.skills.look(link).await
+	}
+
+	/// Adds skills found by the last look. Chats have them from their next
+	/// turn on.
+	pub fn add_skills(&self, paths: &[String]) -> Result<Vec<Skill>, CoderError> {
+		self.state.tools.skills.add(paths)
+	}
+
+	pub fn remove_skill(&self, name: &str) -> Result<Vec<Skill>, CoderError> {
+		self.state.tools.skills.remove(name)
 	}
 
 	/// Sets up the sandbox agents' commands run in (ADR 0148), on a thread
@@ -5766,7 +5787,8 @@ impl CoderHandle {
 		// The rebuild seeds the parent's system prompt; swap in the
 		// sub-agent's own (mode + target folder + original task).
 		messages[0] = ChatMessage::System {
-			content: crate::subagent::build_subagent_system_prompt(mode, &target_entry, &task, subagent_id),
+			content: crate::subagent::build_subagent_system_prompt(mode, &target_entry, &task, subagent_id)
+				+ &self.state.tools.skills.prompt_section(),
 		};
 		// Re-inherit the parent session's live host-mode flag and
 		// per-session overrides; a parent that's no longer mounted

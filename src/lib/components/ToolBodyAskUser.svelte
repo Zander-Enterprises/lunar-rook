@@ -230,8 +230,11 @@
 	     glyph per row. -->
 	<div class="ask-form" class:submitting={submitting || submitted}>
 		{#each questions as q (q.id)}
-			<div class="ask-question">
-				<div class="ask-question-text">{q.question}</div>
+			{@const permission = callId.startsWith('host-command:')}
+			{@const splitAt = permission ? q.question.indexOf('\n\n') : -1}
+			<div class="ask-question" class:permission>
+				<div class="ask-question-text">{splitAt === -1 ? q.question : q.question.slice(0, splitAt)}</div>
+				{#if splitAt >= 0}<pre class="requested-action">{q.question.slice(splitAt + 2)}</pre>{/if}
 				<div class="ask-options" role={q.allow_multiple ? 'group' : 'radiogroup'}>
 					{#each q.options as opt (opt.id)}
 						<button
@@ -309,7 +312,23 @@
 		flex-direction: column;
 		gap: 6px;
 	}
+	.permission {
+		border: 1px solid var(--m-border-strong);
+		border-radius: var(--m-radius-lg);
+		padding: var(--m-space-3);
+	}
+	.requested-action {
+		margin: 4px 0;
+		background: var(--m-bg);
+		font: var(--m-text-sm)/1.6 var(--m-font-mono);
+		padding: var(--m-space-2);
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		border-radius: var(--m-radius-sm);
+	}
 	.ask-question-text {
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
 		font-size: var(--m-text-md);
 		font-weight: 500;
 		color: var(--m-fg);

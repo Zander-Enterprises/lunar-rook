@@ -1,3 +1,4 @@
+import { GitSelection } from './gitSelection.svelte';
 import { fileUrl, subscribe } from './transport';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { confirm, save as saveDialog } from '@tauri-apps/plugin-dialog';
@@ -320,6 +321,15 @@ function pinInbox(state: FolderState): void {
 	}
 }
 
+/** An agent or another program may have staged a version of a file that is
+ *  neither committed nor on disk any more. */
+function confirmStagedLoss(paths: string[]): Promise<boolean> {
+	return confirm(
+		`Staged and then changed again:\n\n${paths.join('\n')}\n\nCommitting drops the staged version and uses the file as it is now.`,
+		{ title: 'Drop the staged version?', kind: 'warning' },
+	);
+}
+
 class FolderState {
 	// Raw: always replaced whole, and a deep proxy over tens of thousands
 	// of entries makes every pass over them many times slower.
@@ -365,6 +375,7 @@ class FolderState {
 	// as `previewModes`. Transient by design: cleared on close /
 	// folder swap / session restore (we don't persist it; diff mode
 	// is a glance gesture, not a property of the file).
+	readonly gitSelection = new GitSelection();
 	diffModes = $state<Set<string>>(new Set());
 
 	// Per-folder counter for `Untitled-N` IDs. Per-folder so each
@@ -1220,6 +1231,27 @@ class WorkspaceState {
 			this.activeFolderState.previewModes = value;
 			this.editorViewTick++;
 		}
+	}
+
+	// A sticky default comparison falls back to HEAD when there is no merge base.
+	get canSelectChanges() {
+		return this.defaultBranchMergeBase === null && !this.gitMergeState.inProgress;
+	}
+
+	reviewingSelection(file: OpenFile | null) {
+		return (
+			!!file &&
+			this.scmFilterOn &&
+			this.sidePanelVisible &&
+			this.canSelectChanges &&
+			!file.isDirty &&
+			this.scmFilterPaths.includes(file.path)
+		);
+	}
+
+	private readonly emptySelection = new GitSelection();
+	get gitSelection() {
+		return this.activeFolderState?.gitSelection ?? this.emptySelection;
 	}
 
 	private get diffModes(): Set<string> {
@@ -3244,7 +3276,7 @@ class WorkspaceState {
 	}
 
 	/**
-	 * Stage every working-tree change and commit with `message`.
+	 * Commit the selected working-tree files with `message`.
 	 * `amend` rewrites HEAD instead of creating a new commit; an
 	 * empty message in amend mode falls through to git's
 	 * `--no-edit` (preserve the previous subject). The SCM panel
@@ -3261,7 +3293,22 @@ class WorkspaceState {
 			return false;
 		}
 		try {
-			const result = await ipc.fs.gitCommit(trimmed, amend);
+			const selection = this.gitSelection;
+			const folder = this.activeFolderPath;
+			if (!folder || !this.canSelectChanges) {
+				this.flash('Switch to HEAD to commit selected changes.');
+				return false;
+			}
+			const branch = this.gitBranch.name;
+			const canUndo = !amend && !!this.gitBranch.headShortSha;
+			const picks = selection.picks(this.scmFilterPaths);
+			const apart = await ipc.fs.gitStagedApart(folder, picks);
+			if (apart.length > 0 && !(await confirmStagedLoss(apart))) {
+				return false;
+			}
+			const result = await ipc.fs.gitCommitSelected(folder, trimmed, amend, picks, apart.length > 0);
+			selection.lastCommit = canUndo && branch ? { branch, sha: result.shortSha, message: trimmed } : null;
+			selection.clear();
 			const verb = amend ? 'Amended' : 'Committed';
 			this.flash(`${verb} ${result.shortSha}: ${result.summary}`);
 			await this.refreshGitBranch();
@@ -3838,23 +3885,10 @@ class WorkspaceState {
 						fs.defaultBranchName = diff.defaultBranchRef;
 					}
 					usedDefaultBaseline = true;
-				} else if (fs !== null) {
-					fs.defaultBranchMergeBase = null;
-					fs.defaultBranchName = null;
 				}
 			} catch {
-				// Same fallback discipline as `gitStatusEntries`
-				// below — silently degrade rather than toasting
-				// a tree-cosmetics error. The branch-vs-main
-				// view appears empty until the next refresh.
-				if (fs !== null) {
-					fs.defaultBranchMergeBase = null;
-					fs.defaultBranchName = null;
-				}
+				// Fall back to HEAD if the comparison is unavailable.
 			}
-		} else if (fs !== null) {
-			fs.defaultBranchMergeBase = null;
-			fs.defaultBranchName = null;
 		}
 		if (!usedDefaultBaseline) {
 			try {
@@ -3867,6 +3901,10 @@ class WorkspaceState {
 				// legitimate filesystem error worth ignoring for
 				// tree cosmetics.
 				this.gitStatusEntries = [];
+			}
+			if (fs) {
+				fs.defaultBranchMergeBase = null;
+				fs.defaultBranchName = null;
 			}
 		}
 		// Clear any reviewed-file marks whose file changed since it

@@ -4,6 +4,7 @@
 //! so call sites in higher layers don't have to be rewritten when
 //! `RemoteHost` lands in Phase 2.
 
+mod selection;
 use async_trait::async_trait;
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_protocol::editorconfig::EditorConfig;
@@ -13,6 +14,7 @@ use moon_protocol::git::{
 	GitBaseCheckFile, GitBranchInfo, GitCommitResult, GitFileBlame, GitFileStatus, GitLineBlame, GitMergeState,
 	GitPermalink, GitStatusEntry, GitWorktree, PrListScope, PrListStatus,
 };
+use moon_protocol::git::{GitPick, GitReviewText};
 use moon_protocol::review::{PrDiffFile, PublishReviewRequest, PublishReviewResult, ReviewEvent, ReviewSide};
 use moon_protocol::{MoonError, MoonResult};
 use std::sync::Arc;
@@ -429,6 +431,25 @@ pub trait WorkspaceHost: Send + Sync {
 	/// `git commit -a` plus untracked-file inclusion. Per-file
 	/// staging UI is a later phase.
 	async fn git_commit(&self, message: &str, amend: bool) -> MoonResult<GitCommitResult>;
+	/// Take back the last commit of `branch`, if it still is `sha` and on no
+	/// remote. Its changes stay in the files.
+	async fn git_undo_commit(&self, branch: String, sha: String) -> MoonResult<()>;
+	/// The two texts of a changed file that a review by lines compares.
+	async fn git_review_text(&self, path: String) -> MoonResult<GitReviewText>;
+	/// The picked changes as a diff, up to 64 kB.
+	async fn git_selected_patch(&self, picks: Vec<GitPick>) -> MoonResult<String>;
+	/// The picked files that have a staged version of their own, which a
+	/// commit of them would drop.
+	async fn git_staged_apart(&self, picks: Vec<GitPick>) -> MoonResult<Vec<String>>;
+	/// Commit the picked changes only. `replace_staged` is the user's yes to
+	/// dropping what [`Self::git_staged_apart`] lists.
+	async fn git_commit_selected(
+		&self,
+		message: String,
+		amend: bool,
+		picks: Vec<GitPick>,
+		replace_staged: bool,
+	) -> MoonResult<GitCommitResult>;
 
 	/// Create a fresh branch from the current `HEAD`, switch to it,
 	/// then stage everything and commit with `message`. The caller
@@ -2255,6 +2276,73 @@ impl WorkspaceHost for LocalHost {
 		})
 		.await
 		.map_err(|e| MoonError::Internal(format!("git_diff_summary join error: {e}")))?
+	}
+
+	async fn git_undo_commit(&self, branch: String, sha: String) -> MoonResult<()> {
+		let guard = self.git_lock("git_undo_commit").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			selection::undo(&root, &target, &branch, &sha)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_selected_patch(&self, picks: Vec<GitPick>) -> MoonResult<String> {
+		let guard = self.git_lock("git_selected_patch").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			selection::patch(&root, &target, &picks)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_review_text(&self, path: String) -> MoonResult<GitReviewText> {
+		let guard = self.git_lock("git_review_text").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			selection::review(&root, &target, &path)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_staged_apart(&self, picks: Vec<GitPick>) -> MoonResult<Vec<String>> {
+		let guard = self.git_lock("git_staged_apart").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			let paths: Vec<_> = picks.iter().map(|pick| pick.path.as_str()).collect();
+			selection::staged_apart(&root, &target, &paths)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_commit_selected(
+		&self,
+		message: String,
+		amend: bool,
+		picks: Vec<GitPick>,
+		replace_staged: bool,
+	) -> MoonResult<GitCommitResult> {
+		let guard = self.git_lock("git_commit_selected").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			selection::commit(&root, &target, message.trim(), amend, &picks, replace_staged)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
 	}
 
 	async fn git_commit(&self, message: &str, amend: bool) -> MoonResult<GitCommitResult> {
@@ -7572,6 +7660,166 @@ mod tests {
 			non_ignored.is_empty(),
 			"walker should only report ignored, got {non_ignored:?}"
 		);
+	}
+
+	#[tokio::test]
+	async fn git_commit_selected_keeps_excluded_index_and_unchecked_lines() {
+		let Some(git) = which_git() else { return };
+		let dir = TempDir::new().unwrap();
+		let root = dir.path();
+		let run = |args: &[&str]| run_git(&git, root, args);
+		run(&["init", "-q"]);
+		run(&["config", "user.name", "BuyItLandon"]);
+		run(&[
+			"config",
+			"user.email",
+			"171383254+ZanderOfficial@users.noreply.github.com",
+		]);
+		let file = root.join("a file");
+		std::fs::write(&file, "old\n").unwrap();
+		run(&["add", "."]);
+		run(&["commit", "-qm", "initial"]);
+		std::fs::write(&file, "new\nkeep\n").unwrap();
+		std::fs::write(root.join("other"), "excluded").unwrap();
+		run(&["add", "other"]);
+		let selected = GitPick {
+			path: "a file".into(),
+			partial: Some(moon_protocol::git::GitPartial {
+				base: Some("old\n".into()),
+				working: Some("new\nkeep\n".into()),
+				selected: "new\n".into(),
+			}),
+		};
+		let host = host(&dir);
+		let show = |spec: &str| {
+			std::process::Command::new(&git)
+				.current_dir(root)
+				.args(["show", spec])
+				.output()
+				.unwrap()
+		};
+		let patch = host.git_selected_patch(vec![selected.clone()]).await.unwrap();
+		assert!(patch.contains("+new"));
+		assert!(!patch.contains("keep") && !patch.contains("other"));
+		let mut stale = selected.clone();
+		stale.partial.as_mut().unwrap().working = None;
+		assert!(host
+			.git_commit_selected("stale".into(), false, vec![stale], false)
+			.await
+			.is_err());
+		assert_eq!(show("HEAD:a file").stdout, b"old\n");
+		let result = host
+			.git_commit_selected("partial".into(), false, vec![selected.clone()], false)
+			.await
+			.unwrap();
+		assert_eq!(show("HEAD:a file").stdout, b"new\n");
+		assert_eq!(show(":a file").stdout, b"new\n");
+		assert_eq!(std::fs::read(&file).unwrap(), b"new\nkeep\n");
+		assert!(!show("HEAD:other").status.success());
+		assert_eq!(show(":other").stdout, b"excluded");
+		let branch = host.git_branch().await.unwrap().name.unwrap();
+		assert!(host.git_undo_commit(branch.clone(), "wrong".into()).await.is_err());
+		host.git_undo_commit(branch, result.short_sha).await.unwrap();
+		assert_eq!(show("HEAD:a file").stdout, b"old\n");
+		assert_eq!(show(":other").stdout, b"excluded");
+		assert_eq!(std::fs::read(&file).unwrap(), b"new\nkeep\n");
+		// The undone version isn't left staged, so the same can be committed again.
+		assert_eq!(show(":a file").stdout, b"old\n");
+		host
+			.git_commit_selected("again".into(), false, vec![selected], false)
+			.await
+			.unwrap();
+		assert_eq!(show("HEAD:a file").stdout, b"new\n");
+	}
+
+	#[tokio::test]
+	async fn a_staged_version_of_its_own_is_dropped_only_after_a_yes_and_kept_by_an_undo() {
+		let Some(git) = which_git() else { return };
+		let dir = TempDir::new().unwrap();
+		let root = dir.path();
+		let run = |args: &[&str]| run_git(&git, root, args);
+		run(&["init", "-q"]);
+		run(&["config", "user.name", "T"]);
+		run(&["config", "user.email", "t@example.com"]);
+		let write = |text: &str| std::fs::write(root.join("a"), text).unwrap();
+		write("one\n");
+		run(&["add", "."]);
+		run(&["commit", "-qm", "initial"]);
+		write("two\n");
+		run(&["commit", "-qam", "second"]);
+		write("staged\n");
+		run(&["add", "a"]);
+		write("on disk\n");
+		let show = |spec: &str| {
+			let shown = std::process::Command::new(&git)
+				.current_dir(root)
+				.args(["show", spec])
+				.output();
+			String::from_utf8(shown.unwrap().stdout).unwrap()
+		};
+		let host = host(&dir);
+		let branch = host.git_branch().await.unwrap();
+		host
+			.git_undo_commit(branch.name.unwrap(), branch.head_short_sha.unwrap())
+			.await
+			.unwrap();
+		assert_eq!((show("HEAD:a"), show(":a")), ("one\n".into(), "staged\n".into()));
+
+		let whole = || {
+			vec![GitPick {
+				path: "a".into(),
+				partial: None,
+			}]
+		};
+		assert_eq!(host.git_staged_apart(whole()).await.unwrap(), ["a"]);
+		assert!(host
+			.git_commit_selected("no".into(), false, whole(), false)
+			.await
+			.is_err());
+		assert_eq!((show("HEAD:a"), show(":a")), ("one\n".into(), "staged\n".into()));
+		host
+			.git_commit_selected("yes".into(), false, whole(), true)
+			.await
+			.unwrap();
+		assert_eq!((show("HEAD:a"), show(":a")), ("on disk\n".into(), "on disk\n".into()));
+	}
+
+	#[tokio::test]
+	async fn lines_can_be_picked_where_git_changes_the_line_endings() {
+		let Some(git) = which_git() else { return };
+		let dir = TempDir::new().unwrap();
+		let root = dir.path();
+		let run = |args: &[&str]| run_git(&git, root, args);
+		run(&["init", "-q"]);
+		run(&["config", "user.name", "T"]);
+		run(&["config", "user.email", "t@example.com"]);
+		run(&["config", "core.autocrlf", "true"]);
+		std::fs::write(root.join("a"), "one\r\ntwo\r\n").unwrap();
+		run(&["add", "."]);
+		run(&["commit", "-qm", "initial"]);
+		std::fs::write(root.join("a"), "1\r\n2\r\n").unwrap();
+		let host = host(&dir);
+		let texts = host.git_review_text("a".into()).await.unwrap();
+		assert_eq!(texts.base.as_deref(), Some("one\ntwo\n"));
+		assert_eq!(texts.working.as_deref(), Some("1\n2\n"));
+		let pick = GitPick {
+			path: "a".into(),
+			partial: Some(moon_protocol::git::GitPartial {
+				base: texts.base,
+				working: texts.working,
+				selected: "1\ntwo\n".into(),
+			}),
+		};
+		host
+			.git_commit_selected("one line".into(), false, vec![pick], false)
+			.await
+			.unwrap();
+		let shown = std::process::Command::new(&git)
+			.current_dir(root)
+			.args(["show", "HEAD:a"])
+			.output();
+		assert_eq!(shown.unwrap().stdout, b"1\ntwo\n");
+		assert_eq!(std::fs::read(root.join("a")).unwrap(), b"1\r\n2\r\n");
 	}
 
 	#[tokio::test]

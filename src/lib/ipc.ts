@@ -1,3 +1,5 @@
+import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
+import type { GitReviewText } from '../../crates/moon-protocol/bindings/GitReviewText';
 import { call, local } from './transport';
 
 import type {
@@ -228,6 +230,14 @@ export const ipc = {
 		gitDefaultBranchDiff: () => call<BranchDiffStatus | null>('fs_git_default_branch_diff'),
 		gitRemoteWebUrl: () => call<string | null>('fs_git_remote_web_url'),
 		gitBranch: () => call<GitBranchInfo>('fs_git_branch'),
+		gitUndoCommit: (folder: string, branch: string, sha: string) =>
+			call<void>('fs_git_undo_commit', { folder, branch, sha }),
+		gitSelectedPatch: (folder: string, picks: GitPick[]) => call<string>('fs_git_selected_patch', { folder, picks }),
+		gitReviewText: (folder: string, path: string) => call<GitReviewText>('fs_git_review_text', { folder, path }),
+		/** The picked files whose staged version a commit would drop. */
+		gitStagedApart: (folder: string, picks: GitPick[]) => call<string[]>('fs_git_staged_apart', { folder, picks }),
+		gitCommitSelected: (folder: string, message: string, amend: boolean, picks: GitPick[], replaceStaged: boolean) =>
+			call<GitCommitResult>('fs_git_commit_selected', { folder, message, amend, picks, replaceStaged }),
 		gitCommit: (message: string, amend: boolean) => call<GitCommitResult>('fs_git_commit', { message, amend }),
 		gitCommitOnNewBranch: (branch: string, message: string) =>
 			call<GitCommitResult>('fs_git_commit_on_new_branch', { branch, message }),
@@ -476,7 +486,8 @@ export const ipc = {
 		send: (text: string, images: ImageAttachmentPayload[] = [], sessionId: string | null = null) =>
 			call<void>('coder_send', { text, images, sessionId }),
 		suggestBranchName: (message: string) => call<string>('coder_suggest_branch_name', { message }),
-		suggestCommitMessage: (message: string) => call<string>('coder_suggest_commit_message', { message }),
+		suggestCommitMessage: (message: string, picks: GitPick[] | null) =>
+			call<string>('coder_suggest_commit_message', { message, picks }),
 		suggestTerminalCommand: (request: string, targetKind: string, cwd: string) =>
 			call<string>('coder_suggest_terminal_command', { request, targetKind, cwd }),
 		abort: () => call<void>('coder_abort'),

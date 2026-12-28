@@ -525,6 +525,35 @@ pub struct BranchDiffStatus {
 	pub entries: Vec<GitStatusEntry>,
 }
 
+/// What a review compares: a file as the last commit has it and as Git would
+/// store it now. `None` where there is no file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct GitReviewText {
+	pub base: Option<String>,
+	pub working: Option<String>,
+}
+
+/// A checked path, optionally restricted to a reviewed text snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct GitPick {
+	pub path: String,
+	pub partial: Option<GitPartial>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+/// Some lines of a file: the texts they were picked from, and what to commit.
+pub struct GitPartial {
+	pub base: Option<String>,
+	pub working: Option<String>,
+	pub selected: String,
+}
+
 /// Outcome of a successful `git_commit`. The SCM panel renders
 /// `short_sha` + `summary` in the post-commit toast so the user
 /// can verify the commit landed without opening a terminal.

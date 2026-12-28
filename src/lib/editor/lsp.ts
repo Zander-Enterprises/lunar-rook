@@ -150,7 +150,7 @@ function toCmDiagnostics(
 /** Build the action list shown in the lint tooltip for one
  * diagnostic. LSP-provided quickfixes (cached or just-fetched)
  * come first — autofix, "disable rule on this line", "disable
- * rule for this file" — and our always-on "Fix in coder" entry
+ * rule for this file" — and our always-on "Ask Rook" entry
  * caps the list so the user has an out even when the linter has
  * no programmatic fix to offer. */
 function buildActions(
@@ -170,7 +170,7 @@ function buildActions(
 	}
 	if (path !== null) {
 		actions.push({
-			name: 'Fix in coder',
+			name: 'Ask Rook',
 			apply: (view, from, to) => {
 				const text = view.state.doc.sliceString(from, to);
 				coder.fixDiagnosticInCoder({
@@ -265,7 +265,7 @@ export function lspDiagnosticsExtension(): Extension[] {
  * `lsp_code_action` IPC per diagnostic and re-dispatches with the
  * fetched actions populated. A generation counter guards against
  * stale prefetches landing after a newer apply (e.g. user
- * switched files mid-fetch). The `Fix in coder` action is always
+ * switched files mid-fetch). The `Ask Rook` action is always
  * present client-side regardless — that's the user's escape
  * hatch when the linter has no programmatic fix to offer.
  */
@@ -316,7 +316,7 @@ async function prefetchCodeActions(
 			// re-render. A fresh server publish (next edit) will
 			// produce new keys naturally; transient failures
 			// during a server restart land here and the user just
-			// sees the always-on `Fix in coder` action until then.
+			// sees the always-on `Ask Rook` action until then.
 			frontendLog('editor.diagnostics', 'warn', `code-action prefetch failed: ${formatError(err)}`);
 			cache.set(key, []);
 		}

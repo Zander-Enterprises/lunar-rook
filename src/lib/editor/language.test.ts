@@ -1,5 +1,5 @@
 import { EditorState } from '@codemirror/state';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import { describe, expect, it } from 'vitest';
 
 import { __test, languageFor } from './language';
@@ -50,9 +50,11 @@ const ZIG_SAMPLE = [
 async function parseWorkflow(source: string) {
 	const support = await githubActionsYaml();
 	const state = EditorState.create({ doc: source, extensions: [support] });
-	// `syntaxTree` is the (possibly partial) tree; for a small document
-	// it's complete synchronously after `create` dispatches.
-	return { tree: syntaxTree(state), source };
+	const tree = ensureSyntaxTree(state, source.length, 1000);
+	if (!tree) {
+		throw new Error('Workflow parser did not finish');
+	}
+	return { tree, source };
 }
 
 // Resolve the innermost node at `pos` *including* overlay-mounted

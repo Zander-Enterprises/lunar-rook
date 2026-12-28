@@ -19,6 +19,51 @@
 	let inputEl: HTMLInputElement | undefined = $state();
 	let replaceInputEl: HTMLInputElement | undefined = $state();
 	let selected = $state(0);
+	const previewHit = $derived(
+		palette.mode === 'files'
+			? palette.fileResults[selected]
+			: palette.mode === 'search'
+				? palette.contentResults[selected]
+				: undefined,
+	);
+	const previewPath = $derived(previewHit?.path);
+	const previewLine = $derived(palette.mode === 'search' ? (palette.contentResults[selected]?.line ?? 1) : 1);
+	let preview = $state.raw<string[]>([]);
+	let previewMessage = $state('');
+	$effect(() => {
+		const path = previewPath;
+		const folder = workspace.activeFolderPath;
+		preview = [];
+		previewMessage = '';
+		if (!palette.open || !folder || !path) {
+			return;
+		}
+		let cancelled = false;
+		const timer = setTimeout(() => {
+			void ipc.fs
+				.readFile(path)
+				.then((file) => {
+					if (cancelled) {
+						return;
+					}
+					if (file.is_binary) {
+						previewMessage = 'Binary file';
+						return;
+					}
+					preview = file.text.split('\n');
+				})
+				.catch((error: unknown) => {
+					if (!cancelled) {
+						previewMessage = formatError(error);
+					}
+				});
+		}, 100);
+		return () => {
+			cancelled = true;
+			clearTimeout(timer);
+		};
+	});
+	const startLine = $derived(Math.max(0, previewLine - 6));
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// Reactive results based on the current mode + query.
@@ -345,7 +390,7 @@
 		 activate the same command twice, ArrowDown/ArrowUp would jump
 		 by 2). -->
 	<div class="backdrop" role="presentation" onclick={onBackdrop} tabindex="-1">
-		<div class="palette" role="dialog" aria-label="Command palette">
+		<div class="palette" class:wide={!!previewHit} role="dialog" aria-label="Command palette">
 			<div class="row">
 				<span class="prefix">
 					{#if palette.mode === 'commands'}>
@@ -464,114 +509,132 @@
 					</button>
 				</div>
 			{/if}
-			<ul class="results" role="listbox">
-				{#if palette.mode === 'commands'}
-					{#each commandList as cmd, i (cmd.id)}
-						<!-- svelte-ignore a11y_click_events_have_key_events -->
-						<li
-							class="result"
-							class:selected={i === selected}
-							role="option"
-							aria-selected={i === selected}
-							onmousemove={() => (selected = i)}
-							onclick={() => activate(i)}
-						>
-							<span class="title">{commandTitle(cmd)}</span>
-							{#if cmd.shortcut}<span class="shortcut">{cmd.shortcut}</span>{/if}
-						</li>
-					{/each}
-					{#if sessionList.length > 0}
-						<li class="results-summary" role="presentation">Chat sessions</li>
-					{/if}
-					{#each sessionList as session, j (session.id)}
-						{@const i = commandList.length + j}
-						<!-- svelte-ignore a11y_click_events_have_key_events -->
-						<li
-							class="result"
-							class:selected={i === selected}
-							role="option"
-							aria-selected={i === selected}
-							onmousemove={() => (selected = i)}
-							onclick={() => activate(i)}
-						>
-							<span class="title">{session.title || 'Untitled session'}</span>
-						</li>
-					{/each}
-					{#if commandList.length === 0 && sessionList.length === 0}
-						<li class="empty">No commands or sessions match.</li>
-					{/if}
-				{:else if palette.mode === 'browser'}
-					{#if browserUrl !== null}
-						<!-- svelte-ignore a11y_click_events_have_key_events -->
-						<li class="result selected" role="option" aria-selected="true" onclick={() => activate(0)}>
-							<span class="title">Open {browserUrl}</span>
-						</li>
-					{:else}
-						<li class="empty">Type an http(s) address. A local one opens from the dev container when it runs.</li>
-					{/if}
-				{:else if palette.mode === 'files'}
-					{#each palette.fileResults as hit, i (hit.path + i)}
-						<!-- svelte-ignore a11y_click_events_have_key_events -->
-						<li
-							class="result"
-							class:selected={i === selected}
-							role="option"
-							aria-selected={i === selected}
-							onmousemove={() => (selected = i)}
-							onclick={() => activate(i)}
-						>
-							<span class="title">{hit.path}</span>
-						</li>
-					{/each}
-					{#if !palette.loading && palette.query.trim() !== '' && palette.fileResults.length === 0}
-						<li class="empty">No files match.</li>
-					{/if}
-				{:else}
-					{#if palette.contentResults.length > 0}
-						<li class="results-summary" role="presentation">
-							{palette.contentResults.length}
-							{palette.contentResults.length === 1 ? 'result' : 'results'} in {contentGroups.length}
-							{contentGroups.length === 1 ? 'file' : 'files'}
-						</li>
-					{/if}
-					{#each contentGroups as group (group.path)}
-						{@const file = splitFilePath(group.path)}
-						<li class="file-group" role="presentation">
-							<span class="file-icon"><FileIcon size={13} /></span>
-							<span class="file-path" title={group.path}>
-								{#if file.dir}<span class="file-dir">{file.dir}</span>{/if}<span class="file-base">{file.base}</span>
-							</span>
-							<span class="file-count">{group.hits.length}</span>
-						</li>
-						{#each group.hits as entry (group.path + ':' + entry.hit.line + ':' + entry.index)}
+			<div class="browse">
+				<ul class="results" role="listbox">
+					{#if palette.mode === 'commands'}
+						{#each commandList as cmd, i (cmd.id)}
 							<!-- svelte-ignore a11y_click_events_have_key_events -->
 							<li
-								class="result content-row"
-								class:selected={entry.index === selected}
+								class="result"
+								class:selected={i === selected}
 								role="option"
-								aria-selected={entry.index === selected}
-								onmousemove={() => (selected = entry.index)}
-								onclick={() => activate(entry.index)}
+								aria-selected={i === selected}
+								onmousemove={() => (selected = i)}
+								onclick={() => activate(i)}
 							>
-								<span class="loc">{entry.hit.line}</span>
-								<code class="line">{entry.hit.line_text}</code>
+								<span class="title">{commandTitle(cmd)}</span>
+								{#if cmd.shortcut}<span class="shortcut">{cmd.shortcut}</span>{/if}
 							</li>
 						{/each}
-					{/each}
-					{#if palette.contentTruncated}
-						<li class="empty">More results available — narrow your search.</li>
+						{#if sessionList.length > 0}
+							<li class="results-summary" role="presentation">Chat sessions</li>
+						{/if}
+						{#each sessionList as session, j (session.id)}
+							{@const i = commandList.length + j}
+							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<li
+								class="result"
+								class:selected={i === selected}
+								role="option"
+								aria-selected={i === selected}
+								onmousemove={() => (selected = i)}
+								onclick={() => activate(i)}
+							>
+								<span class="title">{session.title || 'Untitled session'}</span>
+							</li>
+						{/each}
+						{#if commandList.length === 0 && sessionList.length === 0}
+							<li class="empty">No commands or sessions match.</li>
+						{/if}
+					{:else if palette.mode === 'browser'}
+						{#if browserUrl !== null}
+							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<li class="result selected" role="option" aria-selected="true" onclick={() => activate(0)}>
+								<span class="title">Open {browserUrl}</span>
+							</li>
+						{:else}
+							<li class="empty">Type an http(s) address. A local one opens from the dev container when it runs.</li>
+						{/if}
+					{:else if palette.mode === 'files'}
+						{#each palette.fileResults as hit, i (hit.path + i)}
+							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<li
+								class="result"
+								class:selected={i === selected}
+								role="option"
+								aria-selected={i === selected}
+								onmousemove={() => (selected = i)}
+								onclick={() => activate(i)}
+							>
+								<span class="title">{hit.path}</span>
+							</li>
+						{/each}
+						{#if !palette.loading && palette.query.trim() !== '' && palette.fileResults.length === 0}
+							<li class="empty">No files match.</li>
+						{/if}
+					{:else}
+						{#if palette.contentResults.length > 0}
+							<li class="results-summary" role="presentation">
+								{palette.contentResults.length}
+								{palette.contentResults.length === 1 ? 'result' : 'results'} in {contentGroups.length}
+								{contentGroups.length === 1 ? 'file' : 'files'}
+							</li>
+						{/if}
+						{#each contentGroups as group (group.path)}
+							{@const file = splitFilePath(group.path)}
+							<li class="file-group" role="presentation">
+								<span class="file-icon"><FileIcon size={13} /></span>
+								<span class="file-path" title={group.path}>
+									{#if file.dir}<span class="file-dir">{file.dir}</span>{/if}<span class="file-base">{file.base}</span>
+								</span>
+								<span class="file-count">{group.hits.length}</span>
+							</li>
+							{#each group.hits as entry (group.path + ':' + entry.hit.line + ':' + entry.index)}
+								<!-- svelte-ignore a11y_click_events_have_key_events -->
+								<li
+									class="result content-row"
+									class:selected={entry.index === selected}
+									role="option"
+									aria-selected={entry.index === selected}
+									onmousemove={() => (selected = entry.index)}
+									onclick={() => activate(entry.index)}
+								>
+									<span class="loc">{entry.hit.line}</span>
+									<code class="line">{entry.hit.line_text}</code>
+								</li>
+							{/each}
+						{/each}
+						{#if palette.contentTruncated}
+							<li class="empty">More results available — narrow your search.</li>
+						{/if}
+						{#if !palette.loading && palette.query.trim() !== '' && palette.contentResults.length === 0}
+							<li class="empty">No matches.</li>
+						{/if}
 					{/if}
-					{#if !palette.loading && palette.query.trim() !== '' && palette.contentResults.length === 0}
-						<li class="empty">No matches.</li>
-					{/if}
+				</ul>
+				{#if previewHit}
+					<aside aria-label="File preview">
+						<b>{previewHit.path}</b>
+						{#if previewMessage}<p>{previewMessage}</p>{/if}
+						{#each preview.slice(startLine, startLine + 16) as line, i}
+							<pre class:hit={startLine + i + 1 === previewLine}><span>{startLine + i + 1}</span>{line.slice(
+									0,
+									400,
+								)}</pre>
+						{/each}
+					</aside>
 				{/if}
-			</ul>
+			</div>
 			<div class="hint">
 				<span>↵ open · ↑↓ navigate · Esc close</span>
 				<span class="modes">
-					<button class:active={palette.mode === 'commands'} onclick={() => palette.show('commands', '')}>Cmds</button>
+					<button class:active={palette.mode === 'commands'} onclick={() => palette.show('commands', '')}
+						>Commands</button
+					>
 					<button class:active={palette.mode === 'files'} onclick={() => palette.show('files', '')}>Files</button>
-					<button class:active={palette.mode === 'search'} onclick={() => palette.show('search', '')}>Search</button>
+					<button class:active={palette.mode === 'search'} onclick={() => palette.show('search', '')}
+						>Global search</button
+					>
 				</span>
 			</div>
 		</div>
@@ -579,6 +642,52 @@
 {/if}
 
 <style>
+	.palette.wide {
+		width: min(980px, 94vw);
+	}
+	.browse {
+		display: flex;
+		min-height: 0;
+		overflow: hidden;
+	}
+	aside {
+		width: 50%;
+		min-width: 0;
+		overflow: auto;
+		background: var(--m-bg);
+		border-left: 1px solid var(--m-border);
+		padding: 12px;
+		font-size: 12px;
+	}
+	aside b {
+		display: block;
+		margin-bottom: 10px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	aside pre {
+		margin: 0;
+		line-height: 1.7;
+		font-family: var(--m-font-mono);
+		tab-size: 4;
+	}
+	aside pre span {
+		color: var(--m-fg-subtle);
+		display: inline-block;
+		width: 5ch;
+		text-align: right;
+		margin-right: 2ch;
+	}
+	aside .hit {
+		background: var(--m-bg-3);
+	}
+	@media (max-width: 720px) {
+		aside {
+			display: none;
+		}
+	}
+
 	.backdrop {
 		position: fixed;
 		inset: 0;

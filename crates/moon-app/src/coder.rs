@@ -16,6 +16,7 @@ use moon_protocol::coder_models::{
 };
 use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use moon_protocol::coder_slack::{SlackConnection, SlackStatus};
+use moon_protocol::git::GitPick;
 use moon_protocol::MoonError;
 use serde::Deserialize;
 
@@ -170,9 +171,16 @@ pub async fn coder_suggest_branch_name(app: &AppCore, message: String) -> Result
 /// panel's sparkle button inset on the commit textarea. Errors
 /// surface verbatim through the panel as a flash toast — the user
 /// can still type the message manually.
-pub async fn coder_suggest_commit_message(app: &AppCore, message: String) -> Result<String, MoonError> {
+pub async fn coder_suggest_commit_message(
+	app: &AppCore,
+	message: String,
+	picks: Option<Vec<GitPick>>,
+) -> Result<String, MoonError> {
 	let entry = app.workspaces.require_active_folder().await?;
-	let diff = entry.host.git_diff_patch().await.unwrap_or_default();
+	let diff = match picks {
+		Some(picks) => entry.host.git_selected_patch(picks).await?,
+		None => entry.host.git_diff_patch().await?,
+	};
 	app
 		.coder
 		.suggest_commit_message(&message, &diff)
@@ -1790,7 +1798,7 @@ crate::commands! {
 	coder_sign_out([app]),
 	coder_send([app] text: String, images: Vec<ImageAttachment>, session_id: Option<String>),
 	coder_suggest_branch_name([app] message: String),
-	coder_suggest_commit_message([app] message: String),
+	coder_suggest_commit_message([app] message: String, picks: Option<Vec<GitPick>>),
 	coder_suggest_terminal_command([app] request: String, target_kind: String, cwd: String),
 	coder_abort([app]),
 	coder_stop_background([app] session_id: Option<String>),

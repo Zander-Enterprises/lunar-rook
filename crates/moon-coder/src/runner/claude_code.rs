@@ -2,9 +2,10 @@
 //! plan ([ADR 0135](../../../../specs/decisions/0135-claude-plan-through-installed-claude-code.md)).
 //!
 //! One `claude -p` process per turn, in streaming JSON mode, resumed
-//! by Claude Code's own session id. It runs on the host, as the user,
-//! under Claude Code's own permission rules; what those rules want
-//! asked shows as a question card. Its output becomes moon-ide events
+//! by Claude Code's own session id. It runs on the host, as the user.
+//! Its commands and file edits are judged by the gate (ADR 0146); what
+//! its own permission rules want asked about its other tools shows as a
+//! question card. Its output becomes moon-ide events
 //! and session records, so the transcript renders like any other; the
 //! turn loop around it (diffs, settle events, steers queued after the
 //! turn) is the shared one in `spawn_turn_loop`.
@@ -27,6 +28,107 @@ const SETTLE_AFTER_RESULT: Duration = Duration::from_secs(3);
 /// killed.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
 const STEER_POLL: Duration = Duration::from_millis(400);
+
+/// Settings handed to every `claude` process: its commands and its file
+/// edits always ask, so each one comes here to be judged by the gate.
+const GATE_SETTINGS: &str = r#"{"permissions":{"ask":["Bash","Edit","Write","NotebookEdit"]}}"#;
+
+/// A tool of Claude Code's that the gate judges instead of Claude Code's
+/// own permission rules (ADR 0146). Claude Code runs on the host, so its
+/// commands and writes are host commands and host writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GatedTool {
+	Bash,
+	Write,
+	Edit,
+	NotebookEdit,
+}
+
+impl GatedTool {
+	/// The gated tool a permission request is for, if it is one.
+	fn of(request: &Value) -> Option<GatedTool> {
+		match request.get("tool_name").and_then(Value::as_str)? {
+			"Bash" => Some(GatedTool::Bash),
+			"Write" => Some(GatedTool::Write),
+			// The older name of an edit in several places.
+			"Edit" | "MultiEdit" => Some(GatedTool::Edit),
+			"NotebookEdit" => Some(GatedTool::NotebookEdit),
+			_ => None,
+		}
+	}
+
+	fn name(self) -> &'static str {
+		match self {
+			GatedTool::Bash => "Bash",
+			GatedTool::Write => "Write",
+			GatedTool::Edit => "Edit",
+			GatedTool::NotebookEdit => "NotebookEdit",
+		}
+	}
+
+	/// The file a request of this tool would write, as an absolute path.
+	/// `None` for a command, and for a request that names no file.
+	fn written_path(self, request: &Value, folder: &Utf8Path) -> Option<Utf8PathBuf> {
+		let field = match self {
+			GatedTool::Bash => return None,
+			GatedTool::Write | GatedTool::Edit => "file_path",
+			GatedTool::NotebookEdit => "notebook_path",
+		};
+		let path = request.pointer(&format!("/input/{field}"))?.as_str()?;
+		if path.trim().is_empty() {
+			return None;
+		}
+		// Claude Code reads a relative path from the folder it runs in.
+		Some(folder.join(path))
+	}
+
+	/// Asks the gate, and through it the owner where the gate says so.
+	/// Returns Claude Code's permission answer.
+	async fn decide(
+		self,
+		state: &Arc<CoderState>,
+		rt: &Arc<SessionRuntime>,
+		sink: &FolderEventSink,
+		cancel: &CancellationToken,
+		folder: &Arc<WorkspaceFolderEntry>,
+		request: &Value,
+	) -> Value {
+		let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
+		let cx = ToolContext::new(folder.clone(), CoderMode::Agent).with_host_asker(owner_asker(state, rt, sink));
+		let call_id = new_message_id();
+		let pass = match self {
+			GatedTool::Bash => {
+				let Some(command) = input.get("command").and_then(Value::as_str) else {
+					return deny("not run: the request names no command.");
+				};
+				let place = moon_gate::Place::Host;
+				crate::tools::command_pass(self.name(), &cx, place, command, &call_id, cancel).await
+			}
+			GatedTool::Write | GatedTool::Edit | GatedTool::NotebookEdit => {
+				let folder_path = Utf8Path::new(folder.folder.path.as_str());
+				let Some(path) = self.written_path(request, folder_path) else {
+					return deny("not written: the request names no file.");
+				};
+				state
+					.tools
+					.host_write_pass(self.name(), &path, &cx, &call_id, cancel)
+					.await
+			}
+		};
+		match pass {
+			Ok(_pass) => json!({ "behavior": "allow", "updatedInput": input }),
+			Err(CoderError::Aborted) => {
+				json!({ "behavior": "deny", "message": "The user stopped the turn.", "interrupt": true })
+			}
+			Err(refused) => deny(&refused.to_string()),
+		}
+	}
+}
+
+/// Claude Code's answer for a tool use that may not go ahead.
+fn deny(message: &str) -> Value {
+	json!({ "behavior": "deny", "message": message })
+}
 
 /// The most text of an earlier conversation handed to a new Claude Code
 /// session, in characters.
@@ -167,6 +269,12 @@ pub(super) async fn run_claude_code_turn(
 		// being refused (ADR 0135).
 		"--permission-prompt-tool",
 		"stdio",
+		// Every command and every file edit is asked about, whatever the
+		// user's or the project's own rules allow, so that the gate
+		// judges it (ADR 0146). An ask rule comes before every allow rule
+		// and before the permission mode.
+		"--settings",
+		GATE_SETTINGS,
 	]
 	.map(str::to_owned)
 	.to_vec();
@@ -234,7 +342,7 @@ pub(super) async fn run_claude_code_turn(
 				// Any output means Claude Code is still at work.
 				settle_deadline = None;
 				if message.get("type").and_then(Value::as_str) == Some("control_request") {
-					let reply = answer_control_request(state, rt, sink, &cancel, &pinned.session_id, &message).await;
+					let reply = answer_control_request(state, rt, sink, &cancel, &pinned.session_id, &folder_entry, &message).await;
 					write_line(&mut stdin, &reply).await?;
 					continue;
 				}
@@ -437,6 +545,7 @@ async fn answer_control_request(
 	sink: &FolderEventSink,
 	cancel: &CancellationToken,
 	claude_session: &str,
+	folder: &Arc<WorkspaceFolderEntry>,
 	message: &Value,
 ) -> Value {
 	let request_id = message.get("request_id").cloned().unwrap_or(Value::Null);
@@ -447,8 +556,20 @@ async fn answer_control_request(
 			"response": { "subtype": "error", "request_id": request_id, "error": "not supported by moon-ide" },
 		});
 	}
+	if let Some(gated) = GatedTool::of(&request) {
+		let response = gated.decide(state, rt, sink, cancel, folder, &request).await;
+		return json!({
+			"type": "control_response",
+			"response": { "subtype": "success", "request_id": request_id, "response": response },
+		});
+	}
 	let card = permission_card(&request);
-	let id = new_message_id();
+	// A permission is the owner's to give: the id keeps a coordinator from
+	// answering it for its worker. Claude's own questions stay answerable.
+	let id = match own_questions(&request) {
+		Some(_) => new_message_id(),
+		None => format!("{}{}", host_command::CARD_PREFIX, new_message_id()),
+	};
 	let started = Instant::now();
 	sink.send(CoderEvent::ToolCall {
 		id: id.clone(),
@@ -1700,8 +1821,8 @@ cat > /dev/null
 		let id = id.clone();
 		let answer = PromptResponse {
 			answers: vec![QuestionAnswer {
-				question_id: "permission".into(),
-				selected: vec!["deny".into()],
+				question_id: "run".into(),
+				selected: vec!["no".into()],
 				free_text: String::new(),
 			}],
 		};
@@ -1719,6 +1840,183 @@ cat > /dev/null
 		let reply = std::fs::read_to_string(claude_home.join("reply.log")).unwrap();
 		assert!(
 			reply.contains("\"behavior\":\"deny\"") && reply.contains("\"request_id\":\"r1\""),
+			"{reply}"
+		);
+	}
+
+	/// Answers the one card that is waiting, with one option of its question.
+	async fn answer_card(coder: &CoderHandle, id: &str, question: &str, option: &str) {
+		let answer = PromptResponse {
+			answers: vec![QuestionAnswer {
+				question_id: question.into(),
+				selected: vec![option.into()],
+				free_text: String::new(),
+			}],
+		};
+		// The card is sent just before the question is parked.
+		for _ in 0..100 {
+			if coder.respond_to_prompt(id, answer.clone()).await {
+				return;
+			}
+			tokio::time::sleep(Duration::from_millis(20)).await;
+		}
+		panic!("the question was never parked");
+	}
+
+	fn is_card(event: &CoderEvent) -> bool {
+		matches!(event, CoderEvent::ToolCall { name, .. } if name == "ask_user")
+	}
+
+	#[test]
+	fn commands_and_file_edits_are_the_gated_tools() {
+		let tool = |name: &str| GatedTool::of(&json!({ "tool_name": name }));
+		assert_eq!(tool("Bash"), Some(GatedTool::Bash));
+		assert_eq!(tool("Write"), Some(GatedTool::Write));
+		assert_eq!(tool("Edit"), Some(GatedTool::Edit));
+		assert_eq!(tool("MultiEdit"), Some(GatedTool::Edit));
+		assert_eq!(tool("NotebookEdit"), Some(GatedTool::NotebookEdit));
+		assert_eq!(tool("WebFetch"), None);
+		assert_eq!(tool("AskUserQuestion"), None);
+		assert_eq!(GatedTool::of(&json!({})), None);
+		// The settings ask about each of them, by Claude Code's own names.
+		let settings: Value = serde_json::from_str(GATE_SETTINGS).unwrap();
+		assert_eq!(
+			settings.pointer("/permissions/ask"),
+			Some(&json!(["Bash", "Edit", "Write", "NotebookEdit"]))
+		);
+	}
+
+	#[test]
+	fn a_written_path_is_read_from_the_folder_claude_runs_in() {
+		let folder = Utf8Path::new("/p");
+		let request = |tool: &str, field: &str, path: &str| json!({ "tool_name": tool, "input": { field: path } });
+		let written = |tool: GatedTool, request: Value| tool.written_path(&request, folder);
+		assert_eq!(
+			written(GatedTool::Write, request("Write", "file_path", "src/a.txt")),
+			Some("/p/src/a.txt".into())
+		);
+		assert_eq!(
+			written(GatedTool::Edit, request("Edit", "file_path", "/etc/hosts")),
+			Some("/etc/hosts".into())
+		);
+		assert_eq!(
+			written(
+				GatedTool::NotebookEdit,
+				request("NotebookEdit", "notebook_path", "n.ipynb")
+			),
+			Some("/p/n.ipynb".into())
+		);
+		// The wrong field, an empty path and a command name no file.
+		assert_eq!(written(GatedTool::Write, request("Write", "notebook_path", "a")), None);
+		assert_eq!(written(GatedTool::Write, request("Write", "file_path", " ")), None);
+		assert_eq!(written(GatedTool::Bash, request("Bash", "file_path", "a")), None);
+	}
+
+	#[tokio::test]
+	async fn a_command_runs_after_the_owners_yes_on_a_card_only_they_can_answer() {
+		let script = r#"#!/bin/sh
+read -r line
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls -la"}}}'
+read -r reply
+printf '%s\n' "$reply" >> "$(dirname "$0")/reply.log"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+cat > /dev/null
+"#;
+		let (coder, claude_home, _dirs, _) = claude_workspace(script).await;
+		let mut events = coder.subscribe();
+		coder.send("list it".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, is_card).await;
+		let Some(CoderEvent::ToolCall { id, args, .. }) = seen.last() else {
+			panic!("no card: {seen:?}");
+		};
+		assert!(host_command::is_host_command_card(id), "{id}");
+		let question = args.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
+		assert!(
+			question.contains("ls -la") && question.starts_with("Run this on your PC"),
+			"{question}"
+		);
+		assert!(
+			!claude_home.join("reply.log").exists(),
+			"nothing is answered before the owner"
+		);
+		answer_card(&coder, id, "run", "yes").await;
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		let reply = std::fs::read_to_string(claude_home.join("reply.log")).unwrap();
+		assert!(
+			reply.contains("\"behavior\":\"allow\"") && reply.contains("ls -la"),
+			"{reply}"
+		);
+	}
+
+	#[tokio::test]
+	async fn writes_are_judged_by_the_gate_without_a_card_where_it_needs_none() {
+		// In the project: allowed. A login file's folder, and no file at all: refused.
+		let script = r#"#!/bin/sh
+read -r line
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"file_path":"src/a.txt","content":"a"}}}'
+read -r reply
+printf '%s\n' "$reply" >> "$(dirname "$0")/reply.log"
+echo '{"type":"control_request","request_id":"r2","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"/etc/hosts","old_string":"a","new_string":"b"}}}'
+read -r reply
+printf '%s\n' "$reply" >> "$(dirname "$0")/reply.log"
+echo '{"type":"control_request","request_id":"r3","request":{"subtype":"can_use_tool","tool_name":"Write","input":{"content":"a"}}}'
+read -r reply
+printf '%s\n' "$reply" >> "$(dirname "$0")/reply.log"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+cat > /dev/null
+"#;
+		let (coder, claude_home, _dirs, _) = claude_workspace(script).await;
+		let mut events = coder.subscribe();
+		coder.send("write".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		assert!(!seen.iter().any(is_card), "no card was needed: {seen:?}");
+		let reply = std::fs::read_to_string(claude_home.join("reply.log")).unwrap();
+		let replies: Vec<&str> = reply.lines().collect();
+		assert_eq!(replies.len(), 3, "{reply}");
+		assert!(
+			replies[0].contains("\"behavior\":\"allow\"") && replies[0].contains("\"r1\""),
+			"{reply}"
+		);
+		assert!(
+			replies[1].contains("\"behavior\":\"deny\"") && replies[1].contains("not written"),
+			"{reply}"
+		);
+		assert!(
+			replies[2].contains("\"behavior\":\"deny\"") && replies[2].contains("names no file"),
+			"{reply}"
+		);
+	}
+
+	#[tokio::test]
+	async fn an_edit_of_an_agent_file_asks_and_a_no_denies_it() {
+		let script = r#"#!/bin/sh
+read -r line
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Edit","input":{"file_path":"AGENTS.md","old_string":"a","new_string":"b"}}}'
+read -r reply
+printf '%s\n' "$reply" >> "$(dirname "$0")/reply.log"
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+cat > /dev/null
+"#;
+		let (coder, claude_home, _dirs, _) = claude_workspace(script).await;
+		let mut events = coder.subscribe();
+		coder.send("edit it".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, is_card).await;
+		let Some(CoderEvent::ToolCall { id, args, .. }) = seen.last() else {
+			panic!("no card: {seen:?}");
+		};
+		let question = args.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
+		assert!(
+			question.contains("instructions or settings") && question.contains("AGENTS.md"),
+			"{question}"
+		);
+		answer_card(&coder, id, "run", "no").await;
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		let reply = std::fs::read_to_string(claude_home.join("reply.log")).unwrap();
+		assert!(
+			reply.contains("\"behavior\":\"deny\"") && reply.contains("did not say yes"),
 			"{reply}"
 		);
 	}

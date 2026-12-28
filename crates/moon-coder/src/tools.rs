@@ -2921,6 +2921,29 @@ impl ToolRegistry {
 		}))
 	}
 
+	/// Gets the gate's pass for a write another program will make on the
+	/// host, at the absolute `path`: Claude Code, which never writes in
+	/// the container (ADR 0146). Inside a bound folder it is judged as a
+	/// write in the project, anywhere else as one outside it.
+	pub(crate) async fn host_write_pass(
+		&self,
+		tool: &'static str,
+		path: &Utf8Path,
+		cx: &ToolContext,
+		tool_call_id: &str,
+		cancel: &CancellationToken,
+	) -> Result<Pass, CoderError> {
+		let folders = self.workspaces.folders().await;
+		let Some((folder, below)) = match_bound_folder_root(&folders, path) else {
+			return write_pass(tool, cx, WriteTarget::OutsideOnHost(path), tool_call_id, cancel).await;
+		};
+		let target = WriteTarget::InProject {
+			folder: Utf8Path::new(&folder.folder.path),
+			below: &below,
+		};
+		write_pass(tool, cx, target, tool_call_id, cancel).await
+	}
+
 	/// Gets the gate's pass for a write to `target`, and says whether an
 	/// outside write goes to the container. The probe is made once here, so
 	/// the place that was judged is the place that is written.

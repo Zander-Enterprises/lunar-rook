@@ -67,6 +67,7 @@ WebKitGTK provides the webview the Tauri app loads at runtime, so this set is re
 ```bash
 bun install
 bun run build:bin
+bun run install:app   # your own copy, which later builds leave alone
 ./target/release/moon-desktop
 ```
 

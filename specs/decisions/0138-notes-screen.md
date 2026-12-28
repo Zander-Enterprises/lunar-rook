@@ -26,6 +26,12 @@ whole app on a screen of its own here, working without a network.
   `gtk::Overlay`. The page only shows and hides it, and hides it while a
   menu or dialog reaches into its room. Links that leave the notes open in
   the browser.
+- **Web view notes get real web views.** The server build shows them in an
+  iframe, which many sites refuse and where a site's sign-in may not hold.
+  `src-tauri/src/notes/pages.js` empties those iframes and reports where
+  they are; the app lays a web view over each, as the desktop app does.
+  They share a cookie store of their own, apart from the notes, and step
+  aside while a menu or dialog is over them.
 - The fork is **not in this repository**. `bun run stage:notes` copies its
   build (290 MB) next to the program. It is AGPL-3.0, which matters to
   whoever hands out a build containing it. Without it the screen says what

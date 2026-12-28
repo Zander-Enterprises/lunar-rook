@@ -3,11 +3,12 @@
 	// sidebar: the inbox is where a working session starts, so its
 	// count is always in view.
 	import { inbox } from '../inbox.svelte';
+	import { screen } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import { INBOX_PATH } from '../util/inboxPath';
 	import InboxIcon from './icons/InboxIcon.svelte';
 
-	const active = $derived(workspace.activePath === INBOX_PATH);
+	const active = $derived(screen.current === 'editor' && workspace.activePath === INBOX_PATH);
 	const counts = $derived(inbox.counts);
 	const total = $derived(counts.unread + counts.review + counts.watched);
 	const summary = $derived(

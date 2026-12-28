@@ -976,9 +976,19 @@ question appears in its parent session's panel. Where nobody can be
 asked the command is refused. A coordinator cannot answer this card
 for its worker with `respond_to_worker_prompt`: only the user can.
 
-Not gated yet: file writes, MCP servers (which start on the same side
-`bash` runs), the turn-end formatter commands, and the browser and web
-tools.
+File writes follow the same split
+([ADR 0139](decisions/0139-writes-ask-outside-the-project.md)).
+`write_file` and `edit_file` write inside a bound folder without a
+question, and anywhere inside the container when it is running. A
+write outside every bound folder on the host asks first, with the
+whole path on the card. In both places the gate's own rules refuse
+some writes that no yes allows: sign-in files and keys, the files that
+decide what runs at login, the Git side (`.git`, hooks), agents'
+instruction files (`AGENTS.md`, `CLAUDE.md` and the like) and agents'
+settings (`.claude`, `.mcp.json` and the like).
+
+Not gated yet: MCP servers (which start on the same side `bash`
+runs), the turn-end formatter commands, and the browser and web tools.
 
 ### What the LLM sees as system prompt
 

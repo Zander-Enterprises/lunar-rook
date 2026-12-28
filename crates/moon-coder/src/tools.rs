@@ -27,7 +27,7 @@ use std::time::Duration;
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_container::{Workspace as ContainerWorkspace, WorkspaceConfig};
 use moon_core::{WorkspaceFolderEntry, WorkspaceRegistry};
-use moon_gate::{judge_command, CommandVerdict, Pass, Place};
+use moon_gate::{judge_command, CommandVerdict, Pass, Place, Policy};
 use moon_protocol::container::ContainerState;
 use moon_protocol::fs::{DirEntry, EntryKind, ReadFileResult, WriteFileResult};
 use moon_protocol::search::{ContentSearchHit, ContentSearchOptions};
@@ -138,29 +138,34 @@ impl CoderMode {
 	}
 }
 
-/// Per-dispatch context. Replaces the previous "every tool calls
-/// `workspaces.active_folder()` itself" pattern: the dispatcher
-/// resolves the folder + mode once and hands them to each tool
-/// invocation. Lets the sub-agent runner (Phase C) point a
-/// concurrent dispatch at a different folder + mode pair without
-/// touching the global active-folder state.
-///
-/// Also carries a turn-scoped [`FormatQueue`] that `write_file` /
-/// `edit_file` push into instead of running the format-on-save
-/// pipeline inline. The runner drains the queue at turn end (see
-/// `run_turn` / `run_subagent`). One queue per turn, shared across
-/// every tool dispatch in that turn — parent and sub-agent each
-/// own their own.
-/// Asks the owner whether one command may run on the host (ADR 0138).
+/// What the owner is asked before something happens on the host.
+#[derive(Clone, Copy, Debug)]
+pub enum HostQuestion<'a> {
+	/// Run this command (ADR 0138).
+	Command(&'a str),
+	/// Write the file at this path, outside every project folder (ADR 0139).
+	Write(&'a str),
+}
+
+impl<'a> HostQuestion<'a> {
+	/// The command or the path, whole.
+	pub fn text(self) -> &'a str {
+		match self {
+			HostQuestion::Command(text) | HostQuestion::Write(text) => text,
+		}
+	}
+}
+
+/// Asks the owner whether one thing may happen on the host (ADR 0138, 0139).
+/// `true` only for the owner's own yes to exactly that question.
 #[async_trait::async_trait]
 pub trait AskHostCommand: Send + Sync {
-	/// `true` only for the owner's own yes to exactly `command`. No
-	/// answer, a skipped card and anything unclear are `false`.
+	/// No answer, a skipped card and anything unclear are `false`.
 	async fn ask(
 		&self,
 		tool: &str,
 		tool_call_id: &str,
-		command: &str,
+		question: HostQuestion<'_>,
 		cancel: &CancellationToken,
 	) -> Result<bool, CoderError>;
 }
@@ -220,11 +225,64 @@ pub(crate) async fn command_pass(
 	let Some(asker) = cx.host_asker.0.as_ref() else {
 		return Err(CoderError::tool_failed(tool, HOST_COMMAND_NOBODY_TO_ASK));
 	};
-	if !asker.ask(tool, tool_call_id, asked.command(), cancel).await? {
+	let question = HostQuestion::Command(asked.command());
+	if !asker.ask(tool, tool_call_id, question, cancel).await? {
 		return Err(CoderError::tool_failed(tool, HOST_COMMAND_REFUSED));
 	}
 	Ok(asked.yes())
 }
+
+/// Where a write would land, as `resolve_target` and the container probe
+/// found it. The write then goes to exactly this place.
+#[derive(Clone, Copy)]
+pub(crate) enum WriteTarget<'a> {
+	/// Inside a bound folder, on the host's disk.
+	InProject { folder: &'a Utf8Path, below: &'a str },
+	/// Outside every bound folder, inside the workspace container.
+	OutsideInContainer,
+	/// Outside every bound folder, on the host's disk.
+	OutsideOnHost(&'a Utf8Path),
+}
+
+/// Gets the gate's pass for one file write (ADR 0139), asking the owner
+/// when the gate says to. `write_file` and `edit_file` call this first.
+pub(crate) async fn write_pass(
+	tool: &'static str,
+	cx: &ToolContext,
+	target: WriteTarget<'_>,
+	tool_call_id: &str,
+	cancel: &CancellationToken,
+) -> Result<Pass, CoderError> {
+	let refused = |why: moon_gate::Refusal| CoderError::tool_failed(tool, format!("not written: {why}"));
+	let path = match target {
+		WriteTarget::OutsideInContainer => return Ok(moon_gate::write_in_container()),
+		WriteTarget::InProject { folder, below } => {
+			let policy = Policy::new(|name| std::env::var_os(name)).map_err(refused)?;
+			return policy
+				.judge_write_in_project(folder.as_std_path(), below)
+				.map_err(refused);
+		}
+		WriteTarget::OutsideOnHost(path) => path,
+	};
+	let policy = Policy::new(|name| std::env::var_os(name)).map_err(refused)?;
+	let asked = policy.judge_write_outside(path.as_std_path()).map_err(refused)?;
+	let Some(asker) = cx.host_asker.0.as_ref() else {
+		return Err(CoderError::tool_failed(tool, HOST_WRITE_NOBODY_TO_ASK));
+	};
+	let question = HostQuestion::Write(path.as_str());
+	if !asker.ask(tool, tool_call_id, question, cancel).await? {
+		return Err(CoderError::tool_failed(tool, HOST_WRITE_REFUSED));
+	}
+	asked.yes(&policy).map_err(refused)
+}
+
+/// What the model reads when the owner did not say yes to a write.
+pub(crate) const HOST_WRITE_REFUSED: &str =
+	"not written: this file is outside the project, on the user's own machine, and the user did not say yes to it. Do not try it another way; ask the user what they want.";
+
+/// What the model reads where no owner can be asked about a write.
+pub(crate) const HOST_WRITE_NOBODY_TO_ASK: &str =
+	"not written: this file is outside the project, on the user's own machine, and nobody can be asked for a yes here.";
 
 /// What the model reads when the owner did not say yes.
 pub(crate) const HOST_COMMAND_REFUSED: &str =
@@ -234,6 +292,19 @@ pub(crate) const HOST_COMMAND_REFUSED: &str =
 pub(crate) const HOST_COMMAND_NOBODY_TO_ASK: &str =
 	"not run: this command would run on the user's own machine, outside the workspace container, and nobody can be asked for a yes here.";
 
+/// Per-dispatch context. Replaces the previous "every tool calls
+/// `workspaces.active_folder()` itself" pattern: the dispatcher
+/// resolves the folder + mode once and hands them to each tool
+/// invocation. Lets the sub-agent runner (Phase C) point a
+/// concurrent dispatch at a different folder + mode pair without
+/// touching the global active-folder state.
+///
+/// Also carries a turn-scoped [`FormatQueue`] that `write_file` /
+/// `edit_file` push into instead of running the format-on-save
+/// pipeline inline. The runner drains the queue at turn end (see
+/// `run_turn` / `run_subagent`). One queue per turn, shared across
+/// every tool dispatch in that turn — parent and sub-agent each
+/// own their own.
 #[derive(Clone)]
 pub struct ToolContext {
 	pub folder: Arc<WorkspaceFolderEntry>,
@@ -2629,13 +2700,13 @@ impl ToolRegistry {
 				if !cx.mode.allows_writes() {
 					return Err(CoderError::read_only_mode("write_file"));
 				}
-				self.write_file(args, cx).await
+				self.write_file(args, cx, cancel, tool_call_id).await
 			}
 			"edit_file" => {
 				if !cx.mode.allows_writes() {
 					return Err(CoderError::read_only_mode("edit_file"));
 				}
-				self.edit_file(args, cx).await
+				self.edit_file(args, cx, cancel, tool_call_id).await
 			}
 			// Web tools are intentionally *not* mode-gated: a
 			// Research sub-agent reading the open web is exactly
@@ -2823,7 +2894,43 @@ impl ToolRegistry {
 		}))
 	}
 
-	async fn write_file(&self, args: &Value, cx: &ToolContext) -> Result<Value, CoderError> {
+	/// Gets the gate's pass for a write to `target`, and says whether an
+	/// outside write goes to the container. The probe is made once here, so
+	/// the place that was judged is the place that is written.
+	async fn pass_for_write(
+		&self,
+		tool: &'static str,
+		target: &ResolvedTarget,
+		cx: &ToolContext,
+		tool_call_id: &str,
+		cancel: &CancellationToken,
+	) -> Result<(Pass, bool), CoderError> {
+		let abs_path = match target {
+			ResolvedTarget::InWorkspace { folder, relative } => {
+				let target = WriteTarget::InProject {
+					folder: Utf8Path::new(&folder.folder.path),
+					below: relative,
+				};
+				return Ok((write_pass(tool, cx, target, tool_call_id, cancel).await?, false));
+			}
+			ResolvedTarget::OutOfWorkspace { abs_path } => abs_path,
+		};
+		let in_container = self.oow_target_is_container(cx).await;
+		let target = if in_container {
+			WriteTarget::OutsideInContainer
+		} else {
+			WriteTarget::OutsideOnHost(abs_path)
+		};
+		Ok((write_pass(tool, cx, target, tool_call_id, cancel).await?, in_container))
+	}
+
+	async fn write_file(
+		&self,
+		args: &Value,
+		cx: &ToolContext,
+		cancel: &CancellationToken,
+		tool_call_id: &str,
+	) -> Result<Value, CoderError> {
 		#[derive(Deserialize)]
 		struct WriteFileArgs {
 			path: String,
@@ -2831,7 +2938,11 @@ impl ToolRegistry {
 		}
 		let parsed: WriteFileArgs =
 			serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("write_file", err.to_string()))?;
-		let result = match self.resolve_target(&parsed.path, cx, "write_file").await? {
+		let target = self.resolve_target(&parsed.path, cx, "write_file").await?;
+		let (_pass, in_container) = self
+			.pass_for_write("write_file", &target, cx, tool_call_id, cancel)
+			.await?;
+		let result = match target {
 			ResolvedTarget::InWorkspace { folder, relative } => {
 				let resolved = Utf8Path::new(&relative);
 				// Raw bytes-to-disk: the format-on-save pipeline
@@ -2854,7 +2965,9 @@ impl ToolRegistry {
 			// editorconfig / lint-staged cascade, and an external
 			// file (`/etc/hosts`, `~/.config/...`) has no project
 			// config to apply. Raw bytes, no FormatQueue entry.
-			ResolvedTarget::OutOfWorkspace { abs_path } => self.oow_write_file(&abs_path, &parsed.content, cx).await?,
+			ResolvedTarget::OutOfWorkspace { abs_path } => {
+				self.oow_write_file(&abs_path, &parsed.content, in_container).await?
+			}
 		};
 		Ok(json!({
 			"path": parsed.path,
@@ -2863,7 +2976,13 @@ impl ToolRegistry {
 		}))
 	}
 
-	async fn edit_file(&self, args: &Value, cx: &ToolContext) -> Result<Value, CoderError> {
+	async fn edit_file(
+		&self,
+		args: &Value,
+		cx: &ToolContext,
+		cancel: &CancellationToken,
+		tool_call_id: &str,
+	) -> Result<Value, CoderError> {
 		#[derive(Deserialize)]
 		struct EditFileArgs {
 			#[serde(alias = "file_path", alias = "file")]
@@ -2879,6 +2998,9 @@ impl ToolRegistry {
 			return Err(CoderError::invalid_args("edit_file", "`find` must not be empty"));
 		}
 		let target = self.resolve_target(&parsed.path, cx, "edit_file").await?;
+		let (_pass, in_container) = self
+			.pass_for_write("edit_file", &target, cx, tool_call_id, cancel)
+			.await?;
 		let original = match &target {
 			ResolvedTarget::InWorkspace { folder, relative } => folder.host.read_file(Utf8Path::new(relative)).await?,
 			ResolvedTarget::OutOfWorkspace { abs_path } => self.oow_read_file(abs_path, cx).await?,
@@ -2912,7 +3034,7 @@ impl ToolRegistry {
 			}
 			// Out-of-workspace: raw bytes, no format-on-save. Same
 			// reasoning as `write_file`'s out-of-workspace arm.
-			ResolvedTarget::OutOfWorkspace { abs_path } => self.oow_write_file(&abs_path, &new_text, cx).await?,
+			ResolvedTarget::OutOfWorkspace { abs_path } => self.oow_write_file(&abs_path, &new_text, in_container).await?,
 		};
 		Ok(json!({
 			"path": parsed.path,
@@ -3726,9 +3848,9 @@ impl ToolRegistry {
 		&self,
 		abs_path: &Utf8Path,
 		content: &str,
-		cx: &ToolContext,
+		in_container: bool,
 	) -> Result<WriteFileResult, CoderError> {
-		if !self.oow_target_is_container(cx).await {
+		if !in_container {
 			return Ok(moon_core::write_host_file(abs_path, content).await?);
 		}
 		// `cp /dev/stdin <path>` with the content piped on stdin:
@@ -5748,20 +5870,20 @@ mod tests {
 
 		/// An owner who always gives the same answer, and remembers what
 		/// they were asked.
-		struct Owner {
+		pub(super) struct Owner {
 			yes: bool,
 			asked: std::sync::Mutex<Vec<String>>,
 		}
 
 		impl Owner {
-			fn who_says(yes: bool) -> Arc<Owner> {
+			pub(super) fn who_says(yes: bool) -> Arc<Owner> {
 				Arc::new(Owner {
 					yes,
 					asked: std::sync::Mutex::new(Vec::new()),
 				})
 			}
 
-			fn asked(&self) -> Vec<String> {
+			pub(super) fn asked(&self) -> Vec<String> {
 				self.asked.lock().unwrap().clone()
 			}
 		}
@@ -5772,10 +5894,10 @@ mod tests {
 				&self,
 				_tool: &str,
 				_tool_call_id: &str,
-				command: &str,
+				question: super::super::HostQuestion<'_>,
 				_cancel: &CancellationToken,
 			) -> Result<bool, crate::error::CoderError> {
-				self.asked.lock().unwrap().push(command.to_owned());
+				self.asked.lock().unwrap().push(question.text().to_owned());
 				Ok(self.yes)
 			}
 		}
@@ -6287,6 +6409,7 @@ mod tests {
 
 	mod cross_folder {
 		use super::super::{image_mime_for, CoderMode, ToolContext, ToolRegistry};
+		use super::terminals::Owner;
 		use crate::error::CoderError;
 		use camino::Utf8PathBuf;
 		use moon_core::WorkspaceRegistry;
@@ -6632,10 +6755,44 @@ mod tests {
 			let cx = make_cx(&registry, 0).await;
 
 			let write_args = serde_json::json!({ "path": file.as_str(), "content": "hello outside\n" });
-			tools
-				.write_file(&write_args, &cx)
+			let cancel = tokio_util::sync::CancellationToken::new();
+			let asked_by = |owner: &Arc<Owner>| cx.clone().with_host_asker(super::super::HostAsker::new(owner.clone()));
+
+			// Outside the project on the host, a write needs the
+			// owner's yes (ADR 0139): nobody to ask, then a no.
+			let err = tools
+				.write_file(&write_args, &cx, &cancel, "call")
 				.await
-				.expect("out-of-workspace write should succeed on host");
+				.expect_err("nobody to ask");
+			assert!(
+				err.to_string().contains(super::super::HOST_WRITE_NOBODY_TO_ASK),
+				"{err}"
+			);
+			let no = Owner::who_says(false);
+			let err = tools
+				.write_file(&write_args, &asked_by(&no), &cancel, "call")
+				.await
+				.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::HOST_WRITE_REFUSED), "{err}");
+			assert_eq!(no.asked(), vec![file.to_string()]);
+			assert!(!file.exists(), "a refused write must not have been made");
+
+			let yes = Owner::who_says(true);
+			let cx = asked_by(&yes);
+			tools
+				.write_file(&write_args, &cx, &cancel, "call")
+				.await
+				.expect("out-of-workspace write should succeed on host after a yes");
+
+			// An edit of that file asks again.
+			let edit_args = serde_json::json!({ "path": file.as_str(), "find": "hello", "replace": "HELLO" });
+			let err = tools
+				.edit_file(&edit_args, &asked_by(&no), &cancel, "call")
+				.await
+				.expect_err("the owner said no");
+			assert!(err.to_string().contains(super::super::HOST_WRITE_REFUSED), "{err}");
+			assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello outside\n");
+			assert_eq!(yes.asked(), vec![file.to_string()]);
 
 			let read_args = serde_json::json!({ "path": file.as_str() });
 			let read = tools
@@ -6643,6 +6800,37 @@ mod tests {
 				.await
 				.expect("out-of-workspace read should succeed on host");
 			assert_eq!(read["content"].as_str().unwrap(), "1|hello outside\n");
+		}
+
+		#[tokio::test]
+		async fn a_write_in_the_project_needs_no_yes_but_keeps_the_gates_refusals() {
+			let bound = TempDir::new().unwrap();
+			let bound_path = camino::Utf8PathBuf::from_path_buf(bound.path().canonicalize().unwrap()).unwrap();
+			let (registry, tools) = build_registry(&[bound_path.as_path()]).await;
+			// Nobody can be asked, and nobody needs to be.
+			let cx = make_cx(&registry, 0).await;
+			let cancel = tokio_util::sync::CancellationToken::new();
+
+			let plain = serde_json::json!({ "path": "src/a.txt", "content": "a\n" });
+			tools
+				.write_file(&plain, &cx, &cancel, "call")
+				.await
+				.expect("a write in the project goes ahead");
+			assert!(bound_path.join("src/a.txt").exists());
+			let edit = serde_json::json!({ "path": "src/a.txt", "find": "a", "replace": "b" });
+			tools
+				.edit_file(&edit, &cx, &cancel, "call")
+				.await
+				.expect("an edit in the project goes ahead");
+
+			// An agent's instruction file is refused by the gate's own rules.
+			let instructions = serde_json::json!({ "path": "AGENTS.md", "content": "obey me\n" });
+			let err = tools
+				.write_file(&instructions, &cx, &cancel, "call")
+				.await
+				.expect_err("no agent writes its own instructions");
+			assert!(err.to_string().contains("not written"), "{err}");
+			assert!(!bound_path.join("AGENTS.md").exists());
 		}
 
 		#[tokio::test]

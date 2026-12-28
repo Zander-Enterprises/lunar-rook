@@ -33,6 +33,7 @@ pub use command::{judge_command, CommandVerdict, HostCommand, Place};
 pub use paths::{is_unseen, open_real_folder, plain, vet, ASK_AGAIN};
 pub use secrets::SignIn;
 pub use view::{is_in, shown_of_owner, Look, Survey, View};
+pub use write::{write_in_container, OutsideWrite};
 
 use changes::Changes;
 use git_side::GitSide;

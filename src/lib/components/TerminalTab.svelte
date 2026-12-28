@@ -270,7 +270,7 @@
 					// nothing to copy, swallow it.
 					return !event.shiftKey;
 				}
-				const message = event.shiftKey ? 'Copied (Shift not needed in moon-ide)' : 'Copied';
+				const message = event.shiftKey ? 'Copied (Shift not needed in Rook IDE)' : 'Copied';
 				void navigator.clipboard
 					.writeText(selected)
 					.then(() => {

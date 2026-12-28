@@ -29,7 +29,7 @@
 
 <div class="landing">
 	<div class="card">
-		<h1>Welcome to moon-ide</h1>
+		<h1>Welcome to Rook IDE</h1>
 		<p class="hint">Name your first workspace. Each workspace opens in its own window with its own folders.</p>
 		<input
 			type="text"

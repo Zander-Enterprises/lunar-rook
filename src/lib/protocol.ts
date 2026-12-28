@@ -2270,6 +2270,10 @@ export type CoderModelSettings = {
 	 *  carry their own on `CoderProviderConfig.subagent_model`).
 	 *  `null` / missing = inherit the parent session's route. */
 	subagent_model?: SubagentModelPick | null;
+	/** The models the user wants to choose from, across providers
+	 *  (ADR 0139). Empty = not chosen yet. Absent on write = leave
+	 *  the saved list alone. */
+	model_list?: SubagentModelPick[] | null;
 	/** Effective standard-model slug the next round-trip will use,
 	 *  after the runner's fallback chain (active provider's pick →
 	 *  HF pick → hardcoded default). Read-only: filled by the

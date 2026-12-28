@@ -2,6 +2,8 @@
 //! a program where Git on the PC would start it, and then the app looks at the
 //! project with its own status, as it does by itself.
 
+#![cfg(unix)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

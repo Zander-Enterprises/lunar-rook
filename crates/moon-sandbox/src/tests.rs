@@ -1,4 +1,9 @@
 use super::locks::worktree_folder;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+
+use super::bubblewrap::shown_path;
 use super::*;
 
 /// A home folder with a key in it, a project, and the sandbox for them.

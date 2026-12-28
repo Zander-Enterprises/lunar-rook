@@ -37,10 +37,10 @@ use std::sync::{Arc, Mutex};
 use camino::Utf8PathBuf;
 use moon_coder::CoderHandle;
 use moon_core::app_state as core_app_state;
+use moon_core::local_socket::LocalListener;
 use moon_protocol::workspace::validate_workspace_id;
 use state::{AppMode, AppState, Backend, PREBOOT_WORKSPACE_ID};
 use tauri::{Manager, RunEvent};
-use tokio::net::UnixListener;
 
 /// Bundle identifier from `tauri.conf.json`. Mirrored here
 /// because we need to resolve `<XDG_CONFIG_HOME>/<bundle_id>`
@@ -879,13 +879,10 @@ fn force_evict_port_holder() {}
 /// no `build_id` returns `Some(String::new())`, which won't match any
 /// real staged hash, so it gets evicted — correct.
 fn running_bridge_build_id() -> Option<String> {
-	use std::io::{Read, Write};
-
 	let raw = dirs::data_local_dir()?;
 	let sock = raw.join(BUNDLE_IDENTIFIER).join("bridge").join("control.sock");
-	let mut stream = std::os::unix::net::UnixStream::connect(&sock).ok()?;
-	let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-	let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+	let patience = std::time::Duration::from_millis(500);
+	let mut stream = moon_core::local_socket::connect_blocking(&sock, patience).ok()?;
 	stream.write_all(b"{\"op\":\"status\"}\n").ok()?;
 	stream.flush().ok()?;
 
@@ -934,14 +931,12 @@ fn bridge_build_id(bin: &std::path::Path) -> String {
 /// do. A bridge too old to speak the control protocol won't shut down
 /// here — but those predate this code and won't be in a fresh build.
 fn evict_running_bridge() {
-	use std::io::Write;
-
 	let Some(raw) = dirs::data_local_dir() else {
 		return;
 	};
 	let sock = raw.join(BUNDLE_IDENTIFIER).join("bridge").join("control.sock");
-	if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&sock) {
-		let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+	let patience = std::time::Duration::from_millis(500);
+	if let Ok(mut stream) = moon_core::local_socket::connect_blocking(&sock, patience) {
 		let _ = stream.write_all(b"{\"op\":\"shutdown\"}\n");
 		let _ = stream.flush();
 	} else {
@@ -1077,7 +1072,7 @@ struct SetupInputs {
 	/// Bound pre-Tauri so `try_bind` failures can short-circuit
 	/// the launch before any window appears. Wired into the
 	/// async runtime once the app handle exists.
-	listener: Option<UnixListener>,
+	listener: Option<LocalListener>,
 	config_dir: Utf8PathBuf,
 	workspaces_dir: Utf8PathBuf,
 }
@@ -1087,7 +1082,7 @@ struct SetupInputs {
 /// "this process is done — exit without spawning a window".
 struct Bootstrap {
 	mode: AppMode,
-	listener: Option<UnixListener>,
+	listener: Option<LocalListener>,
 }
 
 /// Decide what this process should do, **before** any Tauri
@@ -1209,7 +1204,7 @@ struct RemoteSetup {
 	mode: AppMode,
 	config_dir: Utf8PathBuf,
 	workspaces_dir: Utf8PathBuf,
-	listener: Option<UnixListener>,
+	listener: Option<LocalListener>,
 	editor_registry: Arc<focus_socket::EditorRegistry>,
 }
 

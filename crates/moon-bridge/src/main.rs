@@ -293,9 +293,11 @@ fn run_enroll_code() -> anyhow::Result<()> {
 /// Ask a live local bridge over its control socket. One framed
 /// request line in, one framed reply line out.
 fn control_request(req: crate::status::ControlRequest) -> anyhow::Result<crate::status::ControlResponse> {
-	use std::io::{BufRead, Write};
+	use std::io::BufRead;
 	let path = crate::status::control_sock_path(&crate::tls::resolve_bridge_dir()?);
-	let mut stream = std::os::unix::net::UnixStream::connect(&path)?;
+	// It answers at once, or not at all.
+	let patience = std::time::Duration::from_secs(5);
+	let mut stream = moon_core::local_socket::connect_blocking(&path, patience)?;
 	let body = serde_json::to_vec(&req)?;
 	stream.write_all(&body)?;
 	stream.write_all(b"\n")?;

@@ -16,6 +16,7 @@
 //!
 //! See `specs/coder.md` and `specs/test-plans/0039-coder-skeleton.md`.
 
+import { screen } from './screen.svelte';
 import { subscribe, type Unsubscribe } from './transport';
 import { SvelteMap } from 'svelte/reactivity';
 import { ipc } from './ipc';
@@ -1910,6 +1911,10 @@ export class CoderPanelState {
 	}
 
 	togglePanel(): void {
+		// The Chat screen is the panel; there is nothing to hide.
+		if (screen.current === 'chat') {
+			return;
+		}
 		this.setPanelVisible(!this.panelVisible);
 	}
 

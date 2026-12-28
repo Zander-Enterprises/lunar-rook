@@ -30,6 +30,7 @@
 	import { formatError } from './lib/protocol';
 	import { resolveAppInfo } from './lib/workspace-id';
 	import { PanelWidth } from './lib/panelWidth.svelte';
+	import { screen } from './lib/screen.svelte';
 	import { applyWorkspaceScheme } from './lib/workspaceTheme';
 	import { workspacePicker } from './lib/workspacePicker.svelte';
 	import { workspaceCreate } from './lib/workspaceCreate.svelte';
@@ -52,9 +53,13 @@
 	let coderEl: HTMLElement | undefined = $state();
 	let bottomEl: HTMLElement | undefined = $state();
 
-	/** How wide a side panel may get before the editor is too narrow. */
+	const onChat = $derived(screen.current === 'chat');
+
+	/** How wide a side panel may get before what's in the middle is too
+	 *  narrow. */
 	function widest(panel: HTMLElement | undefined): number {
-		return (panel?.offsetWidth ?? 0) + Math.max(0, (mainEl?.offsetWidth ?? 0) - EDITOR_MIN);
+		const middle = onChat ? coderEl : mainEl;
+		return (panel?.offsetWidth ?? 0) + Math.max(0, (middle?.offsetWidth ?? 0) - EDITOR_MIN);
 	}
 
 	// True when the keyboard event originated in a surface where
@@ -422,8 +427,14 @@
 				// under the hidden panel, would send the shell the
 				// line feed that Ctrl+J is.
 				event.stopPropagation();
-				const wasVisible = bottomPanel.visible;
-				bottomPanel.toggle();
+				// The Chat screen has no bottom panel: go where it is.
+				const wasVisible = !onChat && bottomPanel.visible;
+				if (onChat) {
+					screen.show('editor');
+					bottomPanel.show();
+				} else {
+					bottomPanel.toggle();
+				}
 				// The panel stays in the document while hidden; a
 				// terminal left focused there would keep taking keys.
 				const focused = document.activeElement;
@@ -536,7 +547,9 @@
 	<PrebootLanding />
 {:else}
 	<!-- Files and git on the left, the editor over the terminal in the
-	     middle, the agent on the right. -->
+	     middle, the agent on the right. On the Chat screen the agent has
+	     the middle to itself; the editor and the terminals are hidden,
+	     not unmounted, so they are as they were on the way back. -->
 	<div class="app">
 		{#if workspace.sidePanelVisible}
 			<aside class="sidebar" bind:this={sidebarEl} style:width="{sidebarWidth.px}px">
@@ -553,7 +566,7 @@
 				onReset={() => sidebarWidth.reset()}
 			/>
 		{/if}
-		<main class="main" bind:this={mainEl}>
+		<main class="main" class:hidden={onChat} bind:this={mainEl}>
 			{#if workspace.workspace}
 				<div class="editor-area">
 					<EditorPane side="left" />
@@ -590,18 +603,25 @@
 				<BottomPanel />
 			</div>
 		</main>
-		{#if coder.panelVisible}
-			<ResizeHandle
-				label="Resize coder panel"
-				axis="x"
-				direction={-1}
-				min={CODER_MIN}
-				size={() => coderEl?.offsetWidth ?? coderWidth.px}
-				max={() => widest(coderEl)}
-				onResize={(px) => coderWidth.set(px)}
-				onReset={() => coderWidth.reset()}
-			/>
-			<aside class="coder" bind:this={coderEl} style:width="{coderWidth.px}px">
+		{#if coder.panelVisible || onChat}
+			{#if !onChat}
+				<ResizeHandle
+					label="Resize coder panel"
+					axis="x"
+					direction={-1}
+					min={CODER_MIN}
+					size={() => coderEl?.offsetWidth ?? coderWidth.px}
+					max={() => widest(coderEl)}
+					onResize={(px) => coderWidth.set(px)}
+					onReset={() => coderWidth.reset()}
+				/>
+			{/if}
+			<aside
+				class="coder"
+				class:alone={onChat}
+				bind:this={coderEl}
+				style:width={onChat ? undefined : `${coderWidth.px}px`}
+			>
 				<CoderColumn />
 			</aside>
 		{/if}
@@ -655,6 +675,12 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--m-bg);
+	}
+	.main.hidden {
+		display: none;
+	}
+	.coder.alone {
+		flex: 1 1 0;
 	}
 	/* Half a small screen: everything gets a little less. */
 	@media (max-width: 840px) {

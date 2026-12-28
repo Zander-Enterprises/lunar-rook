@@ -11,6 +11,7 @@
 // and lets the component decide *what* to focus (Pierre Trees row, CodeMirror view, theme button…).
 import { bottomPanel } from './bottomPanel.svelte';
 import { coder } from './coder.svelte';
+import { screen } from './screen.svelte';
 import { workspace } from './state.svelte';
 
 const REGIONS = ['files', 'editor-left', 'editor-right', 'bottom-panel', 'coder', 'status'] as const;
@@ -18,6 +19,10 @@ const REGIONS = ['files', 'editor-left', 'editor-right', 'bottom-panel', 'coder'
 export type Region = (typeof REGIONS)[number];
 
 export function regionOrder(): Region[] {
+	// The sessions beside the chat have no focus of their own to give.
+	if (screen.current === 'chat') {
+		return ['coder', 'status'];
+	}
 	const list: Region[] = [];
 	if (workspace.sidePanelVisible) {
 		list.push('files');

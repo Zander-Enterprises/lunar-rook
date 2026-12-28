@@ -1,4 +1,5 @@
 import { confirm } from '@tauri-apps/plugin-dialog';
+import { screen } from './screen.svelte';
 import { workspace } from './state.svelte';
 import { coder } from './coder.svelte';
 import { companion } from './companion.svelte';
@@ -414,6 +415,16 @@ export const builtInCommands: Command[] = [
 		title: 'Focus File Tree',
 		shortcut: 'Ctrl+0',
 		run: () => workspace.focusFilesPanel(),
+	},
+	{
+		id: 'screen.editor',
+		title: 'Screen: Editor',
+		run: () => screen.show('editor'),
+	},
+	{
+		id: 'screen.chat',
+		title: 'Screen: Chat',
+		run: () => screen.show('chat'),
 	},
 	{
 		id: 'files.togglePanel',

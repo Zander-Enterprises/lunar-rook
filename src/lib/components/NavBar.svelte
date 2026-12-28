@@ -1,12 +1,14 @@
 <script lang="ts">
-	// The thin bar at the top of the sidebar: one button per screen, with
-	// room for more. The inbox sits apart, at the far end: it opens a tab.
+	// The thin bar at the top of the sidebar: the workspace, then one
+	// button per screen, with room for more. The inbox sits apart, at the
+	// far end: it opens a tab.
 	import type { Component } from 'svelte';
 	import { screen, type ScreenId } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import CodeIcon from './icons/CodeIcon.svelte';
 	import CommentIcon from './icons/CommentIcon.svelte';
 	import InboxButton from './InboxButton.svelte';
+	import WorkspaceMenu from './WorkspaceMenu.svelte';
 
 	const ITEMS: readonly { id: ScreenId; label: string; Icon: Component<{ size?: number }> }[] = [
 		{ id: 'editor', label: 'Editor', Icon: CodeIcon },
@@ -14,7 +16,8 @@
 	];
 </script>
 
-<nav aria-label="Screens">
+<nav aria-label="Navigation">
+	<WorkspaceMenu />
 	{#each ITEMS as { id, label, Icon } (id)}
 		<button
 			type="button"
@@ -43,10 +46,11 @@
 		padding: 0 var(--m-space-2);
 		border-bottom: 1px solid var(--m-border);
 	}
-	button {
+	nav > button {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
+		flex: none;
 		width: 32px;
 		height: 26px;
 		padding: 0;
@@ -56,10 +60,10 @@
 		color: var(--m-fg-muted);
 		cursor: pointer;
 	}
-	button:hover {
+	nav > button:hover {
 		color: var(--m-fg);
 	}
-	button.active {
+	nav > button.active {
 		background: var(--m-bg-3);
 		color: var(--m-fg);
 	}

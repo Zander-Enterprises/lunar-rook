@@ -257,6 +257,36 @@ pub(crate) mod tests {
 	}
 
 	#[tokio::test]
+	async fn the_model_list_is_kept_by_writers_that_do_not_know_it() {
+		use moon_protocol::coder_models::{CoderProviderConfig, CoderProviderLock, SubagentModelPick};
+		let (app, _data) = app();
+		let pick = |id: &str| SubagentModelPick {
+			provider: CoderProviderLock::User { id: id.into() },
+			model: "m".into(),
+		};
+		let mut settings = coder::coder_get_model_settings(&app).await.unwrap();
+		assert_eq!(settings.model_list, Some(vec![]));
+		settings.providers = ["a", "b"]
+			.map(|id| {
+				let json =
+					json!({ "id": id, "label": id, "base_url": "http://localhost/v1", "standard_model": "m", "cheap_model": "" });
+				serde_json::from_value::<CoderProviderConfig>(json).unwrap()
+			})
+			.to_vec();
+		settings.model_list = Some(vec![pick("b"), pick("a")]);
+		coder::coder_set_model_settings(&app, settings.clone()).await.unwrap();
+
+		settings.model_list = None;
+		coder::coder_set_model_settings(&app, settings).await.unwrap();
+		let read = coder::coder_get_model_settings(&app).await.unwrap();
+		assert_eq!(read.model_list, Some(vec![pick("b"), pick("a")]));
+
+		coder::coder_delete_provider(&app, "b".into()).await.unwrap();
+		let read = coder::coder_get_model_settings(&app).await.unwrap();
+		assert_eq!(read.model_list, Some(vec![pick("a")]));
+	}
+
+	#[tokio::test]
 	async fn rejects_unknown_methods_and_bad_params() {
 		let (app, _data) = app();
 		let unknown = app.dispatch("nope", Value::Null).await.unwrap_err();

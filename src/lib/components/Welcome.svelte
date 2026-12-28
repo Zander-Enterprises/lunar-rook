@@ -41,7 +41,7 @@
 
 <div class="welcome">
 	<div class="card">
-		<h1>{workspace.workspaceName ?? 'moon-ide'}</h1>
+		<h1>{workspace.workspaceName ?? 'Rook IDE'}</h1>
 		{#if hasFolders}
 			<p class="subtitle">No file open.</p>
 			<form class="browser-open" onsubmit={openBrowserTab}>

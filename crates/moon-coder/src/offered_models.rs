@@ -2,7 +2,7 @@
 //! would use ("astra", "Claude Opus"). They are the ones the user chooses
 //! from (ADR 0139), so an agent can't reach for one they left out.
 
-use moon_protocol::coder_models::{CoderProviderConfig, CoderProviderLock, ModelJob, ProviderKind};
+use moon_protocol::coder_models::{CoderProviderConfig, CoderProviderLock, ModelJob, ProviderKind, SubagentModelPick};
 
 use crate::models::{CoderModels, SessionModel};
 
@@ -14,7 +14,8 @@ pub(crate) struct OfferedModel {
 }
 
 impl CoderModels {
-	/// The user's own list; without one, each account's chosen model.
+	/// The user's own list; without one, the models that ship for their
+	/// accounts, and the chosen model of each.
 	pub(crate) fn offered(&self) -> Vec<OfferedModel> {
 		let mut offered: Vec<OfferedModel> = Vec::new();
 		let mut add = |provider: Option<&CoderProviderConfig>, model: &str| {
@@ -45,8 +46,22 @@ impl CoderModels {
 			}
 			return offered;
 		}
+		let shipped = self.shipped.on(&self.providers).model_list;
+		for listed in &shipped {
+			if let CoderProviderLock::User { id } = &listed.provider {
+				add(self.provider(id), &listed.model);
+			}
+		}
+		// There is one Claude sign-in, so what ships for it is for every entry.
+		let is_claude = |pick: &SubagentModelPick| {
+			let CoderProviderLock::User { id } = &pick.provider else {
+				return false;
+			};
+			self.provider(id).is_some_and(|p| p.kind == ProviderKind::ClaudeCode)
+		};
+		let has_claude = shipped.iter().any(is_claude);
 		for provider in &self.providers {
-			if provider.kind == ProviderKind::ClaudeCode {
+			if provider.kind == ProviderKind::ClaudeCode && !has_claude {
 				for alias in crate::claude_cli::NEWEST {
 					add(Some(provider), alias);
 				}
@@ -153,8 +168,6 @@ fn is_same_account(models: &CoderModels, pick: &SessionModel, provider: Option<&
 mod tests {
 	use std::sync::Arc;
 
-	use moon_protocol::coder_models::SubagentModelPick;
-
 	use super::*;
 
 	fn provider(id: &str, label: &str, kind: ProviderKind, standard: &str, key: bool) -> CoderProviderConfig {
@@ -218,6 +231,22 @@ mod tests {
 			offered,
 			["fable", "opus", "sonnet", "haiku", "gpt-6-astra", "alibaba/qwen4"]
 		);
+	}
+
+	#[test]
+	fn the_list_that_ships_stands_in_for_one_the_user_has_not_made() {
+		let mut models = models();
+		models.shipped = crate::shipped_models::tests::defaults();
+		let offered = |models: &CoderModels| -> Vec<String> {
+			let offered = models.offered().into_iter();
+			offered.map(|model| model.pick.model).collect()
+		};
+		assert_eq!(offered(&models), ["opus", "gpt-6-astra", "alibaba/qwen4"]);
+		models.model_list = Arc::new(vec![SubagentModelPick {
+			provider: CoderProviderLock::User { id: "c1".into() },
+			model: "haiku".into(),
+		}]);
+		assert_eq!(offered(&models), ["haiku"]);
 	}
 
 	#[test]

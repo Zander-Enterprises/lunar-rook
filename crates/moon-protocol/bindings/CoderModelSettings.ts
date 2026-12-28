@@ -86,6 +86,11 @@ subagent_model?: SubagentModelPick | null,
  */
 model_list?: Array<SubagentModelPick> | null, 
 /**
+ * The models for each kind of work handed off (ADR 0150). Read and
+ * written as `model_list` is.
+ */
+job_models?: Array<JobModels> | null, 
+/**
  * Effective standard-model slug the next round-trip will use,
  * after the runner's fallback chain (active provider's pick →
  * HF pick → hardcoded default) has been applied. Read-only:

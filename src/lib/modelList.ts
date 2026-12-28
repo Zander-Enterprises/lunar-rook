@@ -5,6 +5,7 @@ import type {
 	CoderModelSettings,
 	CoderProviderConfig,
 	CoderProviderLock,
+	ModelJob,
 	ProviderModelSummary,
 	RouterModel,
 	SubagentModelPick,
@@ -84,6 +85,30 @@ export function defaultIsUsable(settings: CoderModelSettings, hfSignedIn: boolea
 	return provider !== undefined && isReady(provider) && settings.resolved_standard_model !== '';
 }
 
+/** Claude lists each model by a name that follows its newest version, and
+ *  then single versions, which only the user adds. */
+function currentModels(provider: CoderProviderConfig, rows: readonly ProviderModelSummary[]): string[] {
+	const slugs = rows.map((row) => row.id);
+	return provider.kind === 'claude_code' ? slugs.filter((slug) => /^[a-z]+$/.test(slug)) : slugs;
+}
+
+/** The models chosen for a kind of work, the preferred one first. */
+export function modelsForJob(settings: CoderModelSettings, job: ModelJob): ModelRef[] {
+	const listed = (settings.job_models ?? []).find((other) => other.job === job);
+	return (listed?.models ?? []).map(fromPick);
+}
+
+/** `settings` with these models for a kind of work. */
+export function withModelsForJob(
+	settings: CoderModelSettings,
+	job: ModelJob,
+	refs: readonly ModelRef[],
+): CoderModelSettings {
+	const others = (settings.job_models ?? []).filter((other) => other.job !== job);
+	const own = refs.length === 0 ? [] : [{ job, models: refs.map(toPick) }];
+	return { ...settings, job_models: [...others, ...own] };
+}
+
 /** The list to choose from: the user's own, or while they have none,
  *  every model of the accounts that list only a few, and the chosen
  *  model of the others. The default is always on it. */
@@ -120,7 +145,8 @@ function automaticModels(settings: CoderModelSettings, catalogs: Catalogs, hfSig
 	const refs: ModelRef[] = [];
 	for (const provider of distinctAccounts(settings)) {
 		const rows = catalogs[provider.id] ?? [];
-		const slugs = rows.length > 0 && rows.length <= SHORT_CATALOG ? rows.map((r) => r.id) : [provider.standard_model];
+		const slugs =
+			rows.length > 0 && rows.length <= SHORT_CATALOG ? currentModels(provider, rows) : [provider.standard_model];
 		refs.push(...slugs.filter((slug) => slug !== '').map((model) => ({ account: provider.id, model })));
 	}
 	if (hfSignedIn && settings.standard_model !== '') {

@@ -56,7 +56,7 @@ use crate::subagent::{build_subagent_spec, run_subagent, task_tool_definition};
 use crate::tools::{CoderMode, ToolContext, ToolRegistry};
 use host_command::{is_host_command_card, owner_asker};
 use moon_core::WorkspaceFolderEntry;
-use moon_protocol::coder_models::{CoderProviderLock, SubagentModelPick};
+use moon_protocol::coder_models::{CoderProviderLock, JobModels, ModelJob, SubagentModelPick};
 use serde_json::json;
 
 mod claude_code;
@@ -1585,6 +1585,11 @@ impl CoderHandle {
 		m.reasoning_effort = cleaned;
 	}
 
+	/// Replace the models for each kind of work handed off (ADR 0150).
+	pub async fn set_job_models(&self, jobs: Vec<JobModels>) {
+		self.state.models.write().await.job_models = jobs;
+	}
+
 	/// Replace the provider + optional model used by `task` sub-agents
 	/// for sessions running on the implicit HF route (`None` = inherit
 	/// the parent session's route). Primes the sub-agent provider's
@@ -2006,7 +2011,7 @@ impl CoderHandle {
 		let kind = entry.kind;
 		drop(snapshot);
 		let catalog = if kind == moon_protocol::coder_models::ProviderKind::ClaudeCode {
-			crate::claude_cli::model_aliases()
+			crate::claude_cli::models()
 		} else if kind == moon_protocol::coder_models::ProviderKind::ChatGpt {
 			self.state.inference.list_chatgpt_models(provider_id, &base_url).await?
 		} else {
@@ -8810,6 +8815,7 @@ async fn handle_task(
 	tool_call_id: &str,
 	args: &Value,
 ) -> Result<Value, CoderError> {
+	let job = job_of("task", args)?;
 	let parent_session_id = rt.session.lock().await.header.id.clone();
 	// Parent's bound folder is the sink's folder — that's the
 	// session this dispatch belongs to. Sub-agent JSONL lands
@@ -8866,11 +8872,21 @@ async fn handle_task(
 	// spawn, return a handle. The report reaches the parent through
 	// the completion callback or `check`.
 	spec.detach = true;
-	let mut result = handle_task_detached(state, sink, tool_call_id, spec).await?;
+	let mut result = handle_task_detached(state, sink, tool_call_id, spec, job).await?;
 	if let Some(note) = worktree_note {
 		result["worktree"] = note;
 	}
 	Ok(result)
+}
+
+/// The kind of work a tool call names in `job`, if it names one.
+fn job_of(tool: &str, args: &Value) -> Result<Option<ModelJob>, CoderError> {
+	match args.get("job") {
+		None | Some(Value::Null) => Ok(None),
+		Some(job) => serde_json::from_value(job.clone())
+			.map(Some)
+			.map_err(|err| CoderError::invalid_args(tool, format!("`job`: {err}"))),
+	}
 }
 
 /// First non-empty trimmed line of `result`, capped at 512 chars,
@@ -9015,6 +9031,7 @@ async fn handle_task_detached(
 	sink: &FolderEventSink,
 	tool_call_id: &str,
 	spec: crate::subagent::Subagent,
+	job: Option<ModelJob>,
 ) -> Result<Value, CoderError> {
 	let subagent_id = spec.id.clone();
 	let parent_session_id = spec.parent_session_id.clone();
@@ -9062,15 +9079,17 @@ async fn handle_task_detached(
 		.ok()
 		.flatten();
 	let parent_model = crate::models::SESSION_MODEL.try_with(Clone::clone).ok().flatten();
-	// Dedicated sub-agent pick on the parent's provider overrides the
-	// parent session's model; workers (`spawn_worker`) are separate
-	// top-level sessions and don't go through here.
-	let subagent_model = state
-		.models
-		.read()
-		.await
-		.subagent_session_model_for(parent_model.as_ref())
-		.or(parent_model);
+	// The user's model for this kind of work comes first, then the
+	// dedicated sub-agent pick on the parent's provider, then the parent
+	// session's model; workers (`spawn_worker`) are separate top-level
+	// sessions and don't go through here.
+	let subagent_model = {
+		let models = state.models.read().await;
+		job
+			.and_then(|job| models.model_for_job(job, false))
+			.or_else(|| models.subagent_session_model_for(parent_model.as_ref()))
+			.or(parent_model)
+	};
 	tokio::spawn(async move {
 		let _running_guard = running_guard;
 		let run = run_subagent(
@@ -13463,7 +13482,7 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
 /// `localhost`, `127.0.0.1`, `::1`, or a `.local` mDNS suffix.
 /// Anything else — including `0.0.0.0` (which a misconfigured
 /// server might bind to) — gets treated as remote.
-fn is_local_base_url(base_url: &str) -> bool {
+pub(crate) fn is_local_base_url(base_url: &str) -> bool {
 	let after_scheme = base_url.split_once("://").map(|(_, rest)| rest).unwrap_or(base_url);
 	let host_end = after_scheme.find(['/', ':', '?', '#']).unwrap_or(after_scheme.len());
 	let host = &after_scheme[..host_end];
@@ -14280,6 +14299,24 @@ mod tests {
 		let long = "word ".repeat(50);
 		let out = sanitise_auto_title(&long);
 		assert!(out.ends_with('…'));
+	}
+
+	#[test]
+	fn a_job_is_one_the_tool_names_or_none() {
+		let job = |args: Value| job_of("task", &args).ok();
+		assert_eq!(job(json!({})), Some(None));
+		assert_eq!(job(json!({ "job": null })), Some(None));
+		assert_eq!(job(json!({ "job": "sculpting" })), None);
+		// Every one the model is offered is one the setting has.
+		let offered = crate::subagent::task_tool_definition().function.parameters;
+		let offered = offered
+			.pointer("/properties/job/enum")
+			.and_then(Value::as_array)
+			.unwrap();
+		assert_eq!(offered.len(), 5);
+		for name in offered {
+			assert!(matches!(job(json!({ "job": name })), Some(Some(_))), "{name}");
+		}
 	}
 
 	#[test]

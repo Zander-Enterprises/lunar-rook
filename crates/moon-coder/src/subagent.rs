@@ -402,6 +402,7 @@ The sub-agent has no access to your conversation history — describe the task s
 					"type": "string",
 					"description": "Basename of a currently-bound workspace folder to scope the sub-agent against (matches one of the names listed in the Bound folders section). Omit (or set to the active folder's basename) to target the parent's active folder — useful for context-isolation even within the same folder. Targeting an unbound folder errors."
 				},
+				"job": job_schema(),
 				"mode": {
 					"type": "string",
 					"enum": ["research", "agent"],
@@ -416,6 +417,15 @@ The sub-agent has no access to your conversation history — describe the task s
 			"required": ["task"]
 		}),
 	)
+}
+
+/// The kind of work handed off, which picks the user's model for it.
+fn job_schema() -> Value {
+	json!({
+		"type": "string",
+		"enum": ["coding", "research", "3d", "images", "visuals"],
+		"description": "The kind of work, so it goes to the model the user chose for it. `3d`: modelling objects or scenes. `images`: making pictures. `visuals`: the look of an interface, page or chart. Set it whenever one fits; without a model chosen for it, it changes nothing."
+	})
 }
 
 /// Trimmed `task` variant advertised to **`agent`-mode sub-agents**

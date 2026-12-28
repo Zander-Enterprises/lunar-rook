@@ -178,6 +178,9 @@ pub struct CoderAppState {
 	/// See [`crate::coder_models::CoderModelSettings::model_list`].
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub model_list: Vec<crate::coder_models::SubagentModelPick>,
+	/// See [`crate::coder_models::CoderModelSettings::job_models`].
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub job_models: Vec<crate::coder_models::JobModels>,
 }
 
 /// Bottom-panel slice of [`AppState`].

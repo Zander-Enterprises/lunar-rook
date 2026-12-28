@@ -1362,7 +1362,7 @@ pub async fn coder_delete_provider(app: &AppCore, id: String) -> Result<(), Moon
 	// fails, we don't want the credential to outlive the config.
 	let _ = app.coder.clear_provider_api_key(&id);
 	let id_for_state = id.clone();
-	let (providers, global_active, subagent_model) = app_state_store::mutate(&app.config_dir, move |s| {
+	let (providers, global_active, subagent_model, job_models) = app_state_store::mutate(&app.config_dir, move |s| {
 		s.coder.providers.retain(|p| p.id != id_for_state);
 		if s.coder.active_provider.as_deref() == Some(id_for_state.as_str()) {
 			s.coder.active_provider = None;
@@ -1376,6 +1376,9 @@ pub async fn coder_delete_provider(app: &AppCore, id: String) -> Result<(), Moon
 			s.coder.subagent_model = None;
 		}
 		s.coder.model_list.retain(|pick| !is_deleted(pick));
+		for job in &mut s.coder.job_models {
+			job.models.retain(|pick| !is_deleted(pick));
+		}
 		for provider in &mut s.coder.providers {
 			if points_at_deleted(&provider.subagent_model) {
 				provider.subagent_model = None;
@@ -1385,6 +1388,7 @@ pub async fn coder_delete_provider(app: &AppCore, id: String) -> Result<(), Moon
 			s.coder.providers.clone(),
 			s.coder.active_provider.clone(),
 			s.coder.subagent_model.clone(),
+			s.coder.job_models.clone(),
 		)
 	})
 	.await?;
@@ -1410,6 +1414,7 @@ pub async fn coder_delete_provider(app: &AppCore, id: String) -> Result<(), Moon
 	};
 	app.coder.set_providers(providers, effective_active).await;
 	app.coder.set_subagent_model(subagent_model).await;
+	app.coder.set_job_models(job_models).await;
 	app.coder.announce_model_settings_changed();
 	Ok(())
 }

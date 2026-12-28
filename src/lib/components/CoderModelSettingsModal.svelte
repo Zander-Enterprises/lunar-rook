@@ -9,6 +9,7 @@
 	import AccountsPage from './settings/AccountsPage.svelte';
 	import AdvancedPage from './settings/AdvancedPage.svelte';
 	import InstructionsPage from './settings/InstructionsPage.svelte';
+	import JobsPage from './settings/JobsPage.svelte';
 	import ModelsPage from './settings/ModelsPage.svelte';
 	import ToolsPage from './settings/ToolsPage.svelte';
 
@@ -19,7 +20,7 @@
 	};
 	let { onClose, addKind = null }: Props = $props();
 
-	const PAGES = ['Models', 'Accounts', 'Instructions', 'Tools', 'Advanced'] as const;
+	const PAGES = ['Models', 'Jobs', 'Accounts', 'Instructions', 'Tools', 'Advanced'] as const;
 
 	// svelte-ignore state_referenced_locally
 	let page = $state<(typeof PAGES)[number]>(addKind === null ? 'Models' : 'Accounts');
@@ -105,6 +106,8 @@
 			{/if}
 			{#if page === 'Models'}
 				<ModelsPage bind:adding {save} onAddAccount={() => (page = 'Accounts')} />
+			{:else if page === 'Jobs'}
+				<JobsPage {save} />
 			{:else if page === 'Accounts'}
 				<AccountsPage {addKind} {onAdded} {onClose} />
 			{:else if page === 'Instructions'}

@@ -1,35 +1,43 @@
 <script lang="ts">
 	// The agent's side of the window: the open chat, or the list of them.
+	// On the Chat screen it is the middle, and the sidebar has the list.
 	import { coder } from '../coder.svelte';
+	import { screen } from '../screen.svelte';
 	import CoderPanel from './CoderPanel.svelte';
 	import SessionList from './SessionList.svelte';
 
 	const waiting = $derived((coder.sessions ?? []).filter((s) => coder.current.isSessionAwaitingInput(s.id)).length);
+	const alone = $derived(screen.current === 'chat');
+	const showChat = $derived(alone || coder.sideTab === 'chat');
 </script>
 
 <div class="column">
-	<div class="tabs" role="tablist" aria-label="Coder">
-		{#each [['chat', 'Chat'], ['sessions', 'Sessions']] as const as [id, label] (id)}
-			<button
-				type="button"
-				class="tab"
-				class:active={coder.sideTab === id}
-				role="tab"
-				aria-selected={coder.sideTab === id}
-				onclick={() => (coder.sideTab = id)}
-			>
-				{label}
-				{#if id === 'sessions' && waiting > 0}
-					<span class="count" title="{waiting} waiting for you">{waiting}</span>
-				{/if}
-			</button>
-		{/each}
-	</div>
+	{#if !alone}
+		<div class="tabs" role="tablist" aria-label="Coder">
+			{#each [['chat', 'Chat'], ['sessions', 'Sessions']] as const as [id, label] (id)}
+				<button
+					type="button"
+					class="tab"
+					class:active={coder.sideTab === id}
+					role="tab"
+					aria-selected={coder.sideTab === id}
+					onclick={() => (coder.sideTab = id)}
+				>
+					{label}
+					{#if id === 'sessions' && waiting > 0}
+						<span class="count" title="{waiting} waiting for you">{waiting}</span>
+					{/if}
+				</button>
+			{/each}
+		</div>
+	{/if}
 	<!-- Both stay mounted, laid out but unseen, so the chat keeps its
 	     scroll position while the list is open. -->
 	<div class="stack">
-		<div class="view" class:hidden={coder.sideTab !== 'chat'}><CoderPanel /></div>
-		<div class="view" class:hidden={coder.sideTab !== 'sessions'}><SessionList /></div>
+		<div class="view" class:hidden={!showChat}><CoderPanel /></div>
+		{#if !alone}
+			<div class="view" class:hidden={showChat}><SessionList /></div>
+		{/if}
 	</div>
 </div>
 

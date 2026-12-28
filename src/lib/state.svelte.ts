@@ -67,6 +67,7 @@ import { isMarkdownPath } from './util/markdown';
 import { isReviewPath, REVIEW_PATH } from './util/reviewPath';
 import { INBOX_PATH, isInboxPath } from './util/inboxPath';
 import { inbox } from './inbox.svelte';
+import { screen } from './screen.svelte';
 import { sessionDismissals } from './sessionDismissals.svelte';
 import { commitPath, isCommitPath, shaFromCommitPath } from './util/commitPath';
 import { isIssuePath, issuePath, parseIssuePath } from './util/issuePath';
@@ -6578,6 +6579,11 @@ class WorkspaceState {
 		if (!this.tabsFor(side).includes(path)) {
 			return;
 		}
+		// Opening something means wanting to see it, also from a link in
+		// the Chat screen. Restoring the last session's tabs doesn't.
+		if (!this.suppressPersist && options.focus !== false) {
+			screen.show('editor');
+		}
 		if (side === 'left') {
 			this.leftActive = path;
 		} else {
@@ -7063,6 +7069,7 @@ class WorkspaceState {
 			this.requestSidebarFocus();
 			return;
 		}
+		screen.show('editor');
 		this.setSidePanelVisible(true);
 		this.filesFocusTick += 1;
 	}

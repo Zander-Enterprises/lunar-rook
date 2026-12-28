@@ -1,9 +1,12 @@
 <script lang="ts">
-	// The left panel: the projects, then the active one's files or its git.
+	// The left panel: the screen buttons and the projects, then the active
+	// project's files or git, or on the Chat screen its sessions.
 	import FilesPanel from './FilesPanel.svelte';
 	import FolderBars from './FolderBars.svelte';
-	import InboxButton from './InboxButton.svelte';
+	import NavBar from './NavBar.svelte';
 	import ScmPanel from './ScmPanel.svelte';
+	import SessionList from './SessionList.svelte';
+	import { screen } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 
 	type Props = {
@@ -12,6 +15,7 @@
 	let { onPickFolder }: Props = $props();
 
 	let projectsPane: HTMLDivElement | undefined = $state();
+	const onChat = $derived(screen.current === 'chat');
 	const changeCount = $derived(workspace.scmFilterPaths.length);
 
 	// Keep the active project in view when it changes from elsewhere
@@ -53,7 +57,8 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="sidebar" data-region="files" tabindex="-1" onkeydown={onKeyDown}>
-	<div class="top">
+	<NavBar />
+	{#if !onChat}
 		<div class="tabs" role="tablist" aria-label="Sidebar">
 			<button
 				type="button"
@@ -79,23 +84,30 @@
 				{/if}
 			</button>
 		</div>
-		{#if workspace.workspace}
-			<InboxButton />
-		{/if}
-	</div>
-	<div class="projects-pane" bind:this={projectsPane}>
+	{/if}
+	<div class="projects-pane" class:lead={onChat} bind:this={projectsPane}>
 		<FolderBars {onPickFolder} />
 	</div>
 	{#if workspace.activeFolder}
-		<!-- Hidden rather than unmounted, so a half-made commit survives a
-		     look at the files. Re-mounted per folder so the draft and the
-		     branch label can't leak across folder switches. -->
-		<div class="git" class:hidden={!workspace.scmFilterOn}>
-			{#key workspace.activeFolderPath}
-				<ScmPanel />
-			{/key}
+		<div class="stack">
+			<!-- Unseen on the Chat screen but still laid out: open folders,
+			     scroll position and a half-made commit survive the trip. -->
+			<div class="layer" class:hidden={onChat}>
+				<!-- Re-mounted per folder so the draft and the branch label
+				     can't leak across folder switches. -->
+				<div class="git" class:hidden={!workspace.scmFilterOn}>
+					{#key workspace.activeFolderPath}
+						<ScmPanel />
+					{/key}
+				</div>
+				<FilesPanel />
+			</div>
+			{#if onChat}
+				<div class="layer">
+					<SessionList />
+				</div>
+			{/if}
 		</div>
-		<FilesPanel />
 	{/if}
 </div>
 
@@ -107,17 +119,13 @@
 		min-width: 0;
 		outline: none;
 	}
-	.top {
+	.tabs {
 		display: flex;
 		align-items: center;
-		justify-content: space-between;
+		gap: 2px;
 		height: 40px;
 		flex: none;
 		padding: 0 var(--m-space-2);
-	}
-	.tabs {
-		display: flex;
-		gap: 2px;
 	}
 	.tab {
 		display: inline-flex;
@@ -151,6 +159,25 @@
 		max-height: 35%;
 		overflow-y: auto;
 		scrollbar-width: thin;
+	}
+	/* Nothing above it but the nav bar. */
+	.projects-pane.lead {
+		padding-top: var(--m-space-2);
+	}
+	.stack {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+	}
+	.layer {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		flex-direction: column;
+	}
+	.layer.hidden {
+		visibility: hidden;
+		pointer-events: none;
 	}
 	.git {
 		flex: 0 1 auto;

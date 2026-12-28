@@ -224,6 +224,8 @@ The project list takes what it needs up to 35% of the sidebar, then scrolls, kee
 
 The tree is the sidebar's `Files` tab, open by default ([ADR 0136](decisions/0136-editor-in-the-middle.md)); its `Git` tab shows only what changed, under the commit form. `Ctrl+0` focuses the tree; the status bar's `sidebar` entry and `Sidebar: Show / Hide` toggle the panel.
 
+The bar at the top of the sidebar switches between the `Editor` and `Chat` screens ([ADR 0137](decisions/0137-nav-bar-and-chat-screen.md)); so do `Screen: Editor` and `Screen: Chat`. `src/lib/screen.svelte.ts` says how to add one.
+
 `@pierre/trees` `FileTree` class is instantiated in `FileTree.svelte`'s `onMount`. Mounted into a div via `tree.render({ containerWrapper })`. Selection and double-click are wired to `workspace.openFile(path)`. The component cleans up via `tree.cleanUp()` in `onDestroy`.
 
 We don't wrap Pierre Trees behind an adapter — we use it directly. If we need to swap implementations later, this single component is the only place that changes.

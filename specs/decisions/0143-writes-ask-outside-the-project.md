@@ -41,7 +41,7 @@ Rook's rules judge a path from a folder that exists. For a write outside the pro
 - **The gap between the pass and the write.** Rook closed it by writing the bytes itself through the folder it held open. Here the tool writes by path after the pass, so a path swapped in that moment (for example by a command running in the container at the same time) is written unjudged.
 - **The rules run on the async runtime.** Judging a write walks parts of the home folder; the coder test suite went from about 11 to 22 seconds. It is not moved to a blocking thread yet.
 - **Linux only.** `moon-gate` uses `openat2` and `/proc/self/fd`, and `moon-coder` now depends on it, so the workspace no longer builds on macOS.
-- **Claude Code turns do not go through the gate**, so their file edits follow Claude Code's own rules (see [ADR 0142](0142-commands-ask-on-the-host.md), "What is not done").
+- **Claude Code turns** are covered by [ADR 0146](0146-claude-code-turns-go-through-the-gate.md), not by this change.
 - **Reads are not gated.** `read_file`, `list_dir` and `grep` still read anything, a key included.
 - **MCP servers, the turn-end formatter commands, and the browser and web tools** are as ADR 0142 left them.
 - **Not tested in a running app.** The rule, both tools and the card's wording are tested; nobody has clicked the card.

@@ -996,6 +996,13 @@ first wherever it is, inside the project too
 ([ADR 0144](decisions/0144-agent-files-ask.md)). The card says what
 the file is.
 
+A turn on a Claude plan runs the installed `claude` program, not
+coder's tools. Its commands and file edits are judged by the same gate
+([ADR 0146](decisions/0146-claude-code-turns-go-through-the-gate.md)):
+every command asks, since Claude Code runs on the host, and its
+writes follow the rules above. Its other tools keep Claude Code's own
+permission cards.
+
 Not gated yet: MCP servers (which start on the same side `bash`
 runs), the turn-end formatter commands, and the browser and web tools.
 

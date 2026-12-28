@@ -10103,7 +10103,7 @@ async fn handle_respond_to_worker_prompt(state: &Arc<CoderState>, args: &Value) 
 	if is_host_command_card(&call_id) {
 		return Err(CoderError::invalid_args(
 			"respond_to_worker_prompt",
-			"the worker is waiting for the user's own yes to run a command on their machine; only the user can answer that",
+			"the worker is waiting for the user's own yes to something on their machine; only the user can answer that",
 		));
 	}
 	// Recover the parked `ask_user`'s args (same transcript scan as

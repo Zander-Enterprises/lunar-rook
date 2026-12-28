@@ -339,32 +339,28 @@
 			 strip uses; placed here so the user can spawn a
 			 shell without opening the panel first. -->
 		<TerminalLauncher anchor="above" variant="compact" title="Open terminal" />
-		<!-- Coder panel toggle. Pip lights once the user has signed
-			 in to Hugging Face. The label stays "coder" to mirror the
+		<!-- Coder panel toggle. Pip lights once the active model
+			 provider is usable. The label stays "coder" to mirror the
 			 panel header. -->
 		<button
 			type="button"
 			class="coder"
 			class:active={coder.panelVisible}
-			title={coder.signedIn ? 'Coder (signed in)' : 'Coder (signed out)'}
+			title={coder.signedIn ? 'Coder (ready)' : 'Coder (no model provider)'}
 			onclick={() => coder.togglePanel()}
 		>
 			<span class="pip" class:on={coder.signedIn}></span>
 			coder
 		</button>
-		<!-- Files panel toggle: the file tree, at the window's right
-			 edge. Hidden with no folder, when there is no tree. -->
-		{#if workspace.activeFolder}
-			<button
-				type="button"
-				class="files"
-				class:active={workspace.filesPanelVisible}
-				title="Files panel (Ctrl+0 to focus)"
-				onclick={() => workspace.toggleFilesPanel()}
-			>
-				files
-			</button>
-		{/if}
+		<button
+			type="button"
+			class="files"
+			class:active={workspace.sidePanelVisible}
+			title="Sidebar: files and git (Ctrl+0 to focus)"
+			onclick={() => workspace.toggleSidePanel()}
+		>
+			sidebar
+		</button>
 		<!-- Theme picker popover. Three options: System (OS-driven),
 			 Light, Dark. The trigger label reflects the stored choice
 			 and its `title` tooltip also exposes the currently-

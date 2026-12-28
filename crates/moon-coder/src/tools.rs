@@ -151,7 +151,7 @@ impl CoderMode {
 /// `run_turn` / `run_subagent`). One queue per turn, shared across
 /// every tool dispatch in that turn — parent and sub-agent each
 /// own their own.
-/// Asks the owner whether one command may run on the host (ADR 0138).
+/// Asks the owner whether one command may run on the host (ADR 0142).
 #[async_trait::async_trait]
 pub trait AskHostCommand: Send + Sync {
 	/// `true` only for the owner's own yes to exactly `command`. No
@@ -258,7 +258,7 @@ pub struct ToolContext {
 	/// session that is not itself someone's attached worker. Set by
 	/// the runner at turn start; `false` everywhere else.
 	pub manages_workers: bool,
-	/// Who to ask before a command runs on the host (ADR 0138). Empty
+	/// Who to ask before a command runs on the host (ADR 0142). Empty
 	/// where nobody can be asked, and a host command is refused then.
 	host_asker: HostAsker,
 }

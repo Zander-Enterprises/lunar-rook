@@ -6750,8 +6750,16 @@ fn walk_paths(
 				continue;
 			}
 			out.push(dir_path_rel.clone());
+			// A repository inside the opened folder (a project in a
+			// parent folder, a git worktree) has ignore rules of its
+			// own, which the root's `git status` knows nothing about.
+			let nested = nested_ignored_dirs(root, &child_rel);
 			if depth < max_depth {
+				let skip_dirs = nested.as_ref().unwrap_or(skip_dirs);
 				walk_paths(root, &child_rel, out, depth_capped, depth + 1, max_depth, skip_dirs);
+				// The root's status doesn't list these as ignored
+				// either, so mark them for loading on expansion.
+				depth_capped.extend(nested.into_iter().flatten());
 			} else if dir_has_any_entry(&dir_path.join(&name)) {
 				// Hit the depth cap with a directory that has
 				// children we won't enumerate. Surface it as a
@@ -6764,6 +6772,21 @@ fn walk_paths(
 			out.push(child_rel);
 		}
 	}
+}
+
+/// Ignored directories of the repository at `rel`, relative to `root`.
+/// `None` when `rel` is not the top of a repository.
+fn nested_ignored_dirs(root: &Utf8Path, rel: &str) -> Option<std::collections::BTreeSet<String>> {
+	let repo = root.join(rel);
+	if !repo.join(".git").exists() {
+		return None;
+	}
+	Some(
+		collapsed_ignored_dirs(&repo)
+			.into_iter()
+			.map(|dir| format!("{rel}/{dir}"))
+			.collect(),
+	)
 }
 
 /// Cheap "does this directory contain anything visible to the
@@ -7383,6 +7406,35 @@ mod tests {
 		// `.git/` and everything inside it stays off the tree.
 		assert!(!set.iter().any(|p| p.starts_with(".git")), "got {set:?}");
 		assert!(result.depth_capped.is_empty(), "got {:?}", result.depth_capped);
+	}
+
+	#[tokio::test]
+	async fn collect_paths_applies_a_nested_repositorys_own_ignore_rules() {
+		let Some(git) = which_git() else {
+			eprintln!("git not on PATH — skipping nested-repository collect_paths test");
+			return;
+		};
+		// The opened folder only holds the project; it is no repository.
+		let dir = TempDir::new().unwrap();
+		let repo = dir.path().join("project");
+		std::fs::create_dir_all(repo.join("target").join("debug")).unwrap();
+		std::fs::create_dir(repo.join("src")).unwrap();
+		std::fs::write(repo.join(".gitignore"), "target/\n").unwrap();
+		std::fs::write(repo.join("target").join("debug").join("app.o"), "").unwrap();
+		std::fs::write(repo.join("src").join("main.rs"), "").unwrap();
+		let init = std::process::Command::new(git)
+			.args(["init", "-q"])
+			.current_dir(&repo)
+			.status()
+			.unwrap();
+		assert!(init.success());
+
+		let result = host(&dir).collect_paths(6).await.unwrap();
+		let set: std::collections::HashSet<_> = result.paths.into_iter().collect();
+		assert!(set.contains("project/src/main.rs"), "got {set:?}");
+		assert!(set.contains("project/target/"), "the directory itself stays: {set:?}");
+		assert!(!set.contains("project/target/debug/"), "got {set:?}");
+		assert_eq!(result.depth_capped, ["project/target/"], "it can still be expanded");
 	}
 
 	#[tokio::test]

@@ -1,7 +1,7 @@
 //! The ask-first gate, brought over from Rook: its rules for what an agent may
 //! do on this PC. A tool call is judged here, and only this crate can make the
 //! `Pass` that allows one. When it can't tell what a call would do, it refuses.
-//! Nothing calls it yet: see specs/decisions/0137-ask-first-gate-from-rook.md.
+//! Nothing calls it yet: see specs/decisions/0141-ask-first-gate-from-rook.md.
 
 pub mod call;
 mod changes;

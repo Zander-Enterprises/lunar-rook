@@ -788,9 +788,8 @@
 	.strip {
 		display: flex;
 		align-items: stretch;
-		height: 36px;
+		height: 40px;
 		background: var(--m-bg);
-		border-bottom: 1px solid var(--m-border);
 		flex-shrink: 0;
 	}
 	.new-tab {
@@ -855,7 +854,7 @@
 	}
 	.tab:hover {
 		color: var(--m-fg);
-		background: var(--m-bg-1);
+		background: var(--m-bg-2);
 	}
 	/* The pinned tab stays put while the others scroll under it. The
 	   ring in the strip's colour masks what would otherwise show
@@ -871,7 +870,7 @@
 			12px 0 6px -2px var(--m-bg);
 	}
 	.tab.pinned:hover {
-		background: var(--m-bg-1);
+		background: var(--m-bg-2);
 	}
 	.tab.pinned.active {
 		background: var(--m-bg-2);
@@ -880,24 +879,8 @@
 		background: var(--m-bg-2);
 		color: var(--m-fg);
 	}
-	/* The accent cue: a short underline in the workspace's identity
-	   colour (ADR 0047), resting on the strip's hairline. */
-	.tab.active::after {
-		content: '';
-		position: absolute;
-		left: var(--m-space-2);
-		right: var(--m-space-2);
-		bottom: -5px;
-		height: 2px;
-		border-radius: var(--m-radius-pill);
-		background: var(--m-ws-accent);
-	}
-	.tab.active-blurred::after {
-		background: var(--m-fg-subtle);
-	}
-	/* The same tab is "active" in the unfocused split: it keeps its
-	   pill, but the underline goes grey. Only the focused pane owns
-	   the "where typing goes" signal. */
+	/* The same tab is "active" in the unfocused split: it goes muted, so
+	   only the focused pane shows where typing goes. */
 	.tab.active-blurred {
 		color: var(--m-fg-muted);
 	}

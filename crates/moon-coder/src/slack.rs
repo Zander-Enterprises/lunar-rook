@@ -798,7 +798,7 @@ impl SlackClient {
 					_ => found
 						.user
 						.as_deref()
-						.map(&name_of)
+						.map(name_of)
 						.unwrap_or_else(|| "unknown".to_owned()),
 				};
 				json!({

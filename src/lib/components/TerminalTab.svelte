@@ -167,7 +167,7 @@
 		// theme flips. Once Phase 8 ships Pierre's themes, this
 		// gets sourced from one place.
 		const t = new Terminal({
-			fontFamily: 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace',
+			fontFamily: '"Geist Mono", ui-monospace, Menlo, Consolas, monospace',
 			fontSize: 12,
 			cursorBlink: true,
 			scrollback: 5000,
@@ -270,7 +270,7 @@
 					// nothing to copy, swallow it.
 					return !event.shiftKey;
 				}
-				const message = event.shiftKey ? 'Copied (Shift not needed in moon-ide)' : 'Copied';
+				const message = event.shiftKey ? 'Copied (Shift not needed in Rook IDE)' : 'Copied';
 				void navigator.clipboard
 					.writeText(selected)
 					.then(() => {
@@ -483,12 +483,10 @@
 			foreground: v('--m-fg', '#e1e3e8'),
 			cursor: v('--m-fg', '#e1e3e8'),
 			cursorAccent: v('--m-bg', '#0e0f12'),
-			// Links / highlighted URLs / anything else xterm paints
-			// blue should pick up the workspace hue (ADR 0047) — the
-			// terminal is otherwise ANSI-colour territory, which is
-			// program output and stays untouched.
-			blue: v('--m-accent', '#7ea3ff'),
-			brightBlue: v('--m-accent-strong', '#a8c0ff'),
+			// Blue stays blue: the UI accent is neutral, and program
+			// output that asks for a colour should get it.
+			blue: v('--m-syntax-link', '#52a8ff'),
+			brightBlue: v('--m-syntax-link', '#52a8ff'),
 			selectionBackground: v('--m-selection', '#264f78'),
 		};
 	}

@@ -76,13 +76,13 @@ pub(crate) async fn window_open_impl(state: &AppState, workspace_id: String) -> 
 		)));
 	}
 
-	let exe = std::env::current_exe()
+	let exe = crate::own_exe::own_exe()
 		.map_err(|err| MoonError::Internal(format!("failed to resolve current executable: {err}")))?;
 	std::process::Command::new(&exe)
 		.arg("--workspace")
 		.arg(&workspace_id)
 		.spawn()
-		.map_err(|err| MoonError::Internal(format!("failed to spawn moon-ide for `{workspace_id}`: {err}")))?;
+		.map_err(|err| MoonError::Internal(format!("could not open a window for `{workspace_id}`: {err}")))?;
 
 	Ok(())
 }

@@ -88,6 +88,9 @@ ashpd = "0.10"
 webkit2gtk = "2.0"
 gio = "0.18"
 cairo-rs = { version = "0.18", features = ["png"] }
+# The Notes screen's own view (ADR 0138), beside the main one.
+gtk = "0.18"
+moon-notes = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

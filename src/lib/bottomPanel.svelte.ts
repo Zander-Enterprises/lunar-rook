@@ -52,7 +52,7 @@ import type { BottomPanelAppState, TerminalTarget } from './protocol';
 
 /** Minimum panel height (px). Below this the tab strip and a
  * single line of body content stop being legible. */
-const MIN_HEIGHT = 120;
+export const MIN_BOTTOM_PANEL_HEIGHT = 120;
 
 /** Maximum panel height (px). Beyond this the editor area
  * shrinks below ~120px of content, which makes the IDE useless. */
@@ -190,12 +190,13 @@ class BottomPanelStore {
 		this.#notify();
 	}
 
+	/** Follows a drag, so it doesn't save: that writes the whole
+	 *  workspace state to disk. [`saveHeight`] does, once it ends. */
 	setHeight(px: number): void {
-		const next = clampHeight(px);
-		if (next === this.#height) {
-			return;
-		}
-		this.#height = next;
+		this.#height = clampHeight(px);
+	}
+
+	saveHeight(): void {
 		this.#notify();
 	}
 
@@ -276,8 +277,8 @@ function clampHeight(px: number): number {
 	if (!Number.isFinite(px)) {
 		return DEFAULT_BOTTOM_PANEL_HEIGHT;
 	}
-	if (px < MIN_HEIGHT) {
-		return MIN_HEIGHT;
+	if (px < MIN_BOTTOM_PANEL_HEIGHT) {
+		return MIN_BOTTOM_PANEL_HEIGHT;
 	}
 	if (px > MAX_HEIGHT) {
 		return MAX_HEIGHT;

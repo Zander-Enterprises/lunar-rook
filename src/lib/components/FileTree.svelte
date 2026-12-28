@@ -122,6 +122,7 @@
 	height: 28px;
 	line-height: 26px;
 	margin-block: 0;
+	border-color: transparent;
 }
 [data-file-tree-search-input]:focus-visible,
 [data-file-tree-search-input][data-file-tree-search-input-fake-focus='true'] {
@@ -1134,15 +1135,10 @@
 		// invalidation up to the host, and shows up downstream as
 		// a multi-hundred-ms `recalculate-styles` event.
 		//
-		// To keep the catch-up cheap when the mode becomes visible
-		// later, we bounce `lastTreePaths` to `null`. The next run
-		// hits the `wholesaleFill`-equivalent path and does a one-
-		// shot `resetPaths(merged)`. The user toggling SCM filter
-		// is a deliberate gesture, not a hot path, so the
-		// transition cost is fine to land there instead of
-		// spreading it across every folder switch.
+		// What this tree last showed stays in `lastTreePaths`, so
+		// coming back to its tab costs a comparison, or a small diff,
+		// rather than a rebuild.
 		if (!isVisibleMode()) {
-			lastTreePaths = null;
 			return;
 		}
 		// Switching to a different active folder invalidates the

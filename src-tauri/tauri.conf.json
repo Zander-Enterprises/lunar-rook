@@ -12,7 +12,7 @@
 	"app": {
 		"windows": [
 			{
-				"title": "moon-ide",
+				"title": "Rook IDE",
 				"width": 1280,
 				"height": 800,
 				"minWidth": 800,

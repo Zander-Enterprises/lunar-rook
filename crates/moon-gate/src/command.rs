@@ -1,6 +1,6 @@
 //! Where a command may run without a question. The owner's rule: inside the
 //! workspace container it runs freely, on the PC itself it asks first.
-//! See specs/decisions/0138-commands-ask-on-the-host.md.
+//! See specs/decisions/0142-commands-ask-on-the-host.md.
 
 use super::Pass;
 

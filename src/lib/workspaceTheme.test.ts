@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 
-import { applyWorkspaceScheme, deriveWorkspaceAccent, parseHexColor, rgbToHsl } from './workspaceTheme';
+import { applyWorkspaceScheme, parseHexColor, rgbToHsl } from './workspaceTheme';
 
 describe('parseHexColor', () => {
 	it('parses 6-digit hex with and without the leading #', () => {
@@ -40,22 +40,6 @@ describe('rgbToHsl', () => {
 	});
 });
 
-describe('deriveWorkspaceAccent', () => {
-	it('keeps the hue and pins saturation/lightness per palette', () => {
-		const dark = deriveWorkspaceAccent('#7ea3ff', 'dark');
-		expect(dark.accent).toBe('hsl(223 65% 72%)');
-		expect(dark.soft).toBe('hsl(223 65% 72% / 0.22)');
-		const light = deriveWorkspaceAccent('#7ea3ff', 'light');
-		expect(light.accent).toBe('hsl(223 60% 38%)');
-		expect(light.soft).toBe('hsl(223 60% 38% / 0.16)');
-	});
-
-	it('rescues achromatic picks with zero saturation rather than a NaN hue', () => {
-		expect(deriveWorkspaceAccent('#333333', 'dark').accent).toBe('hsl(0 65% 72%)');
-		expect(deriveWorkspaceAccent('not-a-color', 'light').accent).toBe('hsl(0 60% 38%)');
-	});
-});
-
 /** The generated scheme lives in an owned `<style>` rule, not
  * inline custom properties, so the `.light` cascade remap can
  * beat it. Read the rule text back for assertions. */
@@ -64,39 +48,22 @@ function schemeCss(): string {
 }
 
 describe('applyWorkspaceScheme', () => {
-	it('writes both palettes keyed on the workspace hue', () => {
+	it('writes the picked hue into both palettes', () => {
 		applyWorkspaceScheme('dummy', '#ffd700');
 		const css = schemeCss();
-		// Hue 51 (yellow). Dark surfaces carry a whisper of it; the
-		// accent carries the identity at full voice.
-		expect(css).toContain('--m-bg: hsl(51 2% 8%)');
 		expect(css).toContain('--m-accent: hsl(51 65% 72%)');
 		expect(css).toContain('--m-accent-light: hsl(51 60% 38%)');
-		// Hue 51 sits close to both warning ramps (dark 27, light
-		// 25), so both push toward orange to stay distinguishable.
-		expect(css).toContain('--m-warning: hsl(40 80% 70%)');
-		expect(css).toContain('--m-warning-light: hsl(38 90% 32%)');
 	});
 
-	it('keeps the warning ramp on a far hue', () => {
-		applyWorkspaceScheme('dummy', '#7ea3ff');
-		expect(schemeCss()).toContain('--m-warning: hsl(27 80% 70%)');
+	it('never tints surfaces, borders or text', () => {
+		applyWorkspaceScheme('dummy', '#ffd700');
+		expect(schemeCss()).not.toMatch(/--m-(bg|border|fg)/);
 	});
 
-	it('an amber workspace also moves warning off its own hue', () => {
-		// Amber (45) is even closer to the 27 ramp than gold.
-		applyWorkspaceScheme('dummy', '#f0b000');
-		expect(schemeCss()).toContain('--m-warning: hsl(40 80% 70%)');
-	});
-
-	it('falls back to the deterministic hash hue on garbage input', () => {
-		// `defaultWorkspaceColor('moon-ide')` hashes to some hue H;
-		// an unparseable stored colour must produce the same scheme
-		// as no colour at all (mirrors the window icon).
-		applyWorkspaceScheme('moon-ide', null);
-		const fromNull = schemeCss();
-		applyWorkspaceScheme('moon-ide', 'not-a-color');
-		expect(schemeCss()).toBe(fromNull);
+	it.each([null, 'not-a-color', '#333333'])('stays neutral for %s, clearing an earlier accent', (color) => {
+		applyWorkspaceScheme('dummy', '#ffd700');
+		applyWorkspaceScheme('dummy', color);
+		expect(schemeCss()).toBe('');
 	});
 
 	it('is a no-op in preboot mode (no workspace bound)', () => {
@@ -108,13 +75,13 @@ describe('applyWorkspaceScheme', () => {
 	// Regression test for the stuck-dark bug: the scheme must NOT
 	// be written as inline custom properties on :root, because an
 	// inline value beats the `:root.light` stylesheet remap in the
-	// cascade and leaves surfaces dark on a theme flip. Assert the
+	// cascade and leaves the dark accent on a theme flip. Assert the
 	// dark values live in a cascade-participating `<style>` rule
-	// while :root itself carries no inline `--m-bg`.
+	// while :root itself carries no inline `--m-accent`.
 	it('does not inline the scheme on :root (theme flip must win the cascade)', () => {
-		document.documentElement.style.removeProperty('--m-bg');
+		document.documentElement.style.removeProperty('--m-accent');
 		applyWorkspaceScheme('dummy', '#7ea3ff');
-		expect(document.documentElement.style.getPropertyValue('--m-bg')).toBe('');
-		expect(schemeCss()).toContain('--m-bg: hsl(223 2% 8%)');
+		expect(document.documentElement.style.getPropertyValue('--m-accent')).toBe('');
+		expect(schemeCss()).toContain('--m-accent: hsl(223 65% 72%)');
 	});
 });

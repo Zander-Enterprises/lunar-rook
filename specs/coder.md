@@ -72,9 +72,10 @@ Three control surfaces:
 
 - **Abort** (`Esc`): cancels the in-flight HTTP / SSE / tool call.
   The session keeps the partial assistant message and completed tool
-  calls. A queued steer is **not** dropped — the spawn loop's
-  `Err(Aborted)` branch sees the still-pending steer and loops back
-  to drain it into a fresh turn (use `Ctrl+Up` to un-queue instead).
+  calls. The desktop first takes queued steers back into the composer:
+  one left in the queue is **not** dropped, but drained into a fresh
+  turn by the spawn loop's `Err(Aborted)` branch, so stopping would
+  start the next turn.
   The cancel token is raced
   against _every_ network await in a turn — route resolution (which
   may trigger an OAuth token refresh), the HTTP send, the SSE read
@@ -101,8 +102,8 @@ Three control surfaces:
   `session.messages` and in the JSONL (after the in-flight answer).
   The queued placeholder is thus purely provisional; the revert
   ordinal counts only non-queued user rows, so removal is
-  ordinal-neutral. An **un-queue** (`Ctrl+Up` on the desktop, an
-  "un-queue" chip on the companion) is the one case where
+  ordinal-neutral. An **un-queue** (`edit` or `delete` on the queued
+  row on the desktop, an "un-queue" chip on the companion) is the one case where
   `SteerDrained` is _not_ followed by a re-append — the message went
   back into the composer. Until drained, the queue lives on the
   session runtime, which outlives a session switch and a folder
@@ -145,7 +146,7 @@ Scopes asked upfront:
 
 ### Flow
 
-1. User clicks "Sign in with Hugging Face". `moon-coder` `POST`s
+1. User clicks "Sign in with Hugging Face" on that provider's tab in the model settings. `moon-coder` `POST`s
    `https://huggingface.co/oauth/device` with the client id + scopes.
 2. The IDE shows the returned `user_code` in a modal with an "Open in
    browser" button for `verification_uri`.
@@ -201,16 +202,21 @@ These are fallbacks; the user picks freely at runtime.
 
 ### Model picker
 
-A cog in the panel header opens a popover with:
+The composer's model button opens one list of models across all accounts,
+with the thinking levels below it ([ADR 0139](decisions/0139-one-model-list.md)).
+`Edit list…` there, and the cog in the panel header, open the model
+settings:
 
-- **Standard model** / **Cheap model** — wire model ids sent verbatim
-  to the router, click-to-fill from the live `/v1/models` catalog.
-  The Standard list is pre-filtered to tool-capable models.
-- **Default provider** — UI hint used to auto-suffix the picked model
-  with `:provider`; only applied when the catalog row actually has
-  that route.
-- **Bill to** — sent as `X-HF-Bill-To` on every inference request;
-  sourced from `identity.orgs`.
+- **Models** — the list, which model new chats start with, and adding more
+  from each account's `/v1/models` catalog. Hugging Face models are listed
+  once per host that can call tools, as `model:host`.
+- **Accounts** — subscriptions, API keys and local servers.
+- **Instructions** and **Tools** — the workspace's instructions; web
+  search, Slack and MCP servers.
+- **Advanced** — the models for small jobs and sub-agents, context limits,
+  the workspace's pin, and Hugging Face's bill-to and fallbacks.
+
+Every change saves as it is made.
 
 Picks live in `AppState.coder.*` and hot-swap into the runner's
 `CoderModels` snapshot on save; mid-turn changes apply to the next
@@ -323,9 +329,8 @@ rejected: the worst case is one extra round trip per origin per run.
   route. The native `generateContent` API was rejected: a fourth
   wire grammar for the same models.
 
-For the built-in presets the picker locks `base_url` and requires a
-`standard_model` pick before saving (there's no per-preset hardcoded
-default). A blank `cheap_model` falls back to `standard_model` on the
+For the built-in presets the account form hides `base_url`. The first
+model added becomes the default when there is no usable one. A blank `cheap_model` falls back to `standard_model` on the
 same provider.
 
 #### Per-workspace provider lock
@@ -963,7 +968,7 @@ confuses the model (the
 The user's safety boundary is the workspace container (Phase 2): a
 command that runs inside it is not asked about. A command that would
 run on the host is asked about first, every time
-([ADR 0138](decisions/0138-commands-ask-on-the-host.md)). This covers
+([ADR 0142](decisions/0142-commands-ask-on-the-host.md)). This covers
 `bash`, a new or restarted `open_terminal` tab, and `terminal_tab`'s
 restart. The rule lives in the `moon-gate` crate; the tool cannot
 start the command without the pass the gate gives.
@@ -2602,8 +2607,9 @@ Panel`) and `Ctrl+L`.
 
 Top-to-bottom: identity (when signed in) → session header →
 transcript → session controls → composer.
-Empty states: "Sign in with Hugging Face" when signed out; identity
-card + "+ New session" when signed in with no session.
+Empty states: "Choose a provider", which opens the model settings, while
+the active provider is unusable ([ADR 0134](decisions/0134-neutral-palette-and-any-provider.md));
+identity card + "+ New session" when it is usable with no session.
 
 ## Frontend ↔ backend boundary
 
@@ -2702,7 +2708,7 @@ Push events: `coder:event` (every loop event, envelope-wrapped),
   `moon-remote model --reasoning xhigh` (empty string clears).
   Anthropic native route ignores it (its thinking config is
   budget-based, separate). That pick is the default. The composer's
-  provider · model · effort picker overrides them for the visible
+  model menu overrides them for the visible
   session only (`model_override` / `reasoning_effort` in the session
   header, `None` = follow the settings), applied from the session's
   next turn. `model_override` pins a provider (`provider: None` = HF)
@@ -2711,8 +2717,8 @@ Push events: `coder:event` (every loop event, envelope-wrapped),
   models and bill-to all answer for that provider, whatever the
   workspace's is. Picking a model alone pins the provider active at
   that moment. The phone picks the provider from the session header.
-  A Claude Code session can't switch away (ADR 0131). The picker lists
-  the provider's catalog when it's short (≤ 30 models). Sub-agents
+  A Claude Code session can't switch away (ADR 0131), so choosing another
+  account's model there starts a new chat. Sub-agents
   inherit their parent session's picks.
 - **Compaction cut is tool-boundary-safe** (ADR-worthy): the
   summary cut snaps forward past any Tool run whose owning

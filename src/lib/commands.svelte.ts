@@ -1,4 +1,5 @@
 import { confirm } from '@tauri-apps/plugin-dialog';
+import { screen } from './screen.svelte';
 import { workspace } from './state.svelte';
 import { coder } from './coder.svelte';
 import { companion } from './companion.svelte';
@@ -416,10 +417,24 @@ export const builtInCommands: Command[] = [
 		run: () => workspace.focusFilesPanel(),
 	},
 	{
+		id: 'screen.editor',
+		title: 'Screen: Editor',
+		run: () => screen.show('editor'),
+	},
+	{
+		id: 'screen.chat',
+		title: 'Screen: Chat',
+		run: () => screen.show('chat'),
+	},
+	{
+		id: 'screen.notes',
+		title: 'Screen: Notes',
+		run: () => screen.show('notes'),
+	},
+	{
 		id: 'files.togglePanel',
-		title: () => (workspace.filesPanelVisible ? 'Files: Hide Panel' : 'Files: Show Panel'),
-		visible: () => workspace.activeFolder !== null,
-		run: () => workspace.toggleFilesPanel(),
+		title: () => (workspace.sidePanelVisible ? 'Sidebar: Hide' : 'Sidebar: Show'),
+		run: () => workspace.toggleSidePanel(),
 	},
 	{
 		id: 'view.reloadWindow',

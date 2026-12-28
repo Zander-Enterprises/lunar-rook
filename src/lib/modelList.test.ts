@@ -1,0 +1,152 @@
+import { describe, expect, it } from 'vitest';
+import {
+	defaultIsUsable,
+	distinctAccounts,
+	hubCatalog,
+	modelName,
+	offeredModels,
+	sameModel,
+	toPick,
+	withDefaultModel,
+} from './modelList';
+import type { CoderModelSettings, CoderProviderConfig, ProviderModelSummary } from './protocol';
+
+function provider(id: string, over: Partial<CoderProviderConfig> = {}): CoderProviderConfig {
+	return {
+		id,
+		label: id,
+		kind: 'custom',
+		base_url: 'https://example.com/v1',
+		standard_model: '',
+		cheap_model: '',
+		payload_cap_mb: null,
+		subagent_model: null,
+		has_api_key: true,
+		...over,
+	};
+}
+
+function settings(over: Partial<CoderModelSettings> = {}): CoderModelSettings {
+	return {
+		standard_model: '',
+		cheap_model: '',
+		bill_to: '',
+		active_provider: null,
+		providers: [],
+		context_window_overrides: {},
+		rotation: [],
+		resolved_standard_model: '',
+		...over,
+	};
+}
+
+const rows = (...ids: string[]): ProviderModelSummary[] => ids.map((id) => ({ id, owned_by: null }));
+const claude = provider('c1', { kind: 'claude_code', base_url: 'claude', label: 'Claude', has_api_key: false });
+const names = (list: { name: string }[]): string[] => list.map((m) => m.name);
+
+describe('offeredModels', () => {
+	it('shows a second Claude entry as the same account', () => {
+		const twice = settings({
+			providers: [claude, { ...claude, id: 'c2', label: 'Claude subscription' }],
+			active_provider: 'c2',
+			resolved_standard_model: 'opus',
+		});
+		expect(distinctAccounts(twice).map((p) => p.id)).toEqual(['c2']);
+		const offered = offeredModels(twice, { c2: rows('opus', 'sonnet') }, false);
+		expect(names(offered)).toEqual(['Claude Opus', 'Claude Sonnet']);
+		expect(sameModel(twice, { account: 'c1', model: 'opus' }, { account: 'c2', model: 'opus' })).toBe(true);
+	});
+
+	it('offers short catalogs whole, and only the chosen model of long ones', () => {
+		const long = Array.from({ length: 40 }, (_, i) => `vendor/m${i}`);
+		const list = offeredModels(
+			settings({ providers: [claude, provider('gw', { standard_model: 'vendor/m7' })] }),
+			{ c1: rows('opus'), gw: rows(...long) },
+			false,
+		);
+		expect(names(list)).toEqual(['Claude Opus', 'm7']);
+	});
+
+	it("keeps to the user's own list and its order, with the default on it", () => {
+		const own = settings({
+			providers: [claude, provider('gw')],
+			active_provider: 'c1',
+			resolved_standard_model: 'opus',
+			model_list: [toPick({ account: 'gw', model: 'b' }), toPick({ account: 'c1', model: 'haiku' })],
+		});
+		const list = offeredModels(own, { c1: rows('opus', 'sonnet', 'haiku') }, false);
+		expect(names(list)).toEqual(['Claude Opus', 'b', 'Claude Haiku']);
+	});
+
+	it('leaves out accounts that are signed out or gone', () => {
+		const list = offeredModels(
+			settings({
+				providers: [
+					provider('gpt', { kind: 'chat_gpt', has_api_key: false }),
+					provider('local', { has_api_key: false, base_url: 'http://localhost:11434/v1' }),
+				],
+				standard_model: 'org/hub',
+				model_list: [
+					toPick({ account: 'gpt', model: 'x' }),
+					toPick({ account: 'gone', model: 'y' }),
+					toPick({ account: null, model: 'org/hub' }),
+					toPick({ account: 'local', model: 'gpt-oss:20b' }),
+				],
+			}),
+			{},
+			false,
+		);
+		expect(names(list)).toEqual(['gpt-oss:20b']);
+	});
+});
+
+describe('withDefaultModel', () => {
+	it("sets the account's model and moves a pinned workspace along", () => {
+		const next = withDefaultModel(
+			settings({ providers: [provider('a'), provider('b')], provider_lock: { kind: 'hf' } }),
+			{
+				account: 'b',
+				model: 'm',
+			},
+		);
+		expect(next.active_provider).toBe('b');
+		expect(next.providers.map((p) => p.standard_model)).toEqual(['', 'm']);
+		expect(next.provider_lock).toEqual({ kind: 'user', id: 'b' });
+	});
+
+	it('leaves an unpinned workspace unpinned', () => {
+		const next = withDefaultModel(settings(), { account: null, model: 'org/hub' });
+		expect(next.standard_model).toBe('org/hub');
+		expect(next.provider_lock).toBeNull();
+	});
+});
+
+it('knows when the default cannot answer', () => {
+	expect(defaultIsUsable(settings(), false)).toBe(false);
+	expect(defaultIsUsable(settings(), true)).toBe(true);
+	const signedOut = provider('gpt', { kind: 'chat_gpt', has_api_key: false });
+	const on = settings({ providers: [signedOut], active_provider: 'gpt', resolved_standard_model: 'x' });
+	expect(defaultIsUsable(on, false)).toBe(false);
+});
+
+it('names models without their owner, and keeps a local tag', () => {
+	expect(modelName(null, 'Qwen/Qwen3:scaleway')).toBe('Qwen3');
+	expect(modelName(provider('local'), 'gpt-oss:20b')).toBe('gpt-oss:20b');
+	expect(modelName(claude, 'claude-opus-5')).toBe('claude-opus-5');
+});
+
+it('lists a Hugging Face model once per host that can call tools', () => {
+	const host = { context_length: 200_000, pricing: null, first_token_latency_ms: null, throughput: null };
+	const catalog = hubCatalog([
+		{
+			id: 'org/m',
+			owned_by: 'org',
+			supports_tools_anywhere: true,
+			providers: [
+				{ ...host, provider: 'fast', supports_tools: true },
+				{ ...host, provider: 'plain', supports_tools: false },
+			],
+		},
+	]);
+	expect(catalog).toEqual([{ model: 'org/m:fast', name: 'm on fast', detail: '200k context' }]);
+});

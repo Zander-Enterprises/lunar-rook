@@ -59,7 +59,7 @@
 		color: var(--m-fg-muted);
 	}
 	.error {
-		color: var(--m-fg-danger, #ff6b6b);
+		color: var(--m-danger);
 		font-family: var(--m-font-mono, monospace);
 		word-break: break-word;
 	}
@@ -78,7 +78,7 @@
 	}
 	.primary {
 		background: var(--m-accent);
-		color: #0d1017;
+		color: var(--m-bg);
 		font-weight: 600;
 	}
 	.primary:hover:not(:disabled) {

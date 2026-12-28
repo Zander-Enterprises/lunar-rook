@@ -19,6 +19,10 @@ const REGIONS = ['files', 'editor-left', 'editor-right', 'bottom-panel', 'coder'
 export type Region = (typeof REGIONS)[number];
 
 export function regionOrder(): Region[] {
+	// Everything else is under the notes.
+	if (screen.current === 'notes') {
+		return ['status'];
+	}
 	// The sessions beside the chat have no focus of their own to give.
 	if (screen.current === 'chat') {
 		return ['coder', 'status'];

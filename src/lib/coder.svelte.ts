@@ -16,6 +16,17 @@
 //!
 //! See `specs/coder.md` and `specs/test-plans/0039-coder-skeleton.md`.
 
+import {
+	defaultIsUsable,
+	distinctAccounts,
+	isReady,
+	modelName,
+	offeredModels,
+	sameModel,
+	toLock,
+	type ListedModel,
+	type ModelRef,
+} from './modelList';
 import { screen } from './screen.svelte';
 import { subscribe, type Unsubscribe } from './transport';
 import { SvelteMap } from 'svelte/reactivity';
@@ -933,16 +944,17 @@ export class CoderPanelState {
 		await this.refreshStatus();
 	}
 
-	/** Short display name of the model the next turn will use —
-	 *  the resolved standard slug with the org prefix and any
-	 *  `:provider` suffix stripped (`Qwen/Qwen3.5-397B-A17B:scaleway`
-	 *  → `Qwen3.5-397B-A17B`). `null` until the first
+	/** Short display name of the model the next turn will use.
+	 *  `null` until the first
 	 *  [`loadModelSettings`] lands. */
 	get currentModelName(): string | null {
-		const slug = this.turnModel ?? '';
-		const bare = slug.split(':')[0] ?? '';
-		const name = bare.split('/').at(-1) ?? '';
-		return name === '' ? null : name;
+		const slug = this.turnModel;
+		if (!slug) {
+			return null;
+		}
+		const provider = this.turnProvider;
+		const row = provider === null ? null : this.providerModels[provider.id]?.find((r) => r.id === slug);
+		return modelName(provider, slug, row?.name);
 	}
 
 	/** Fetch the current workspace's HF Hub binding into
@@ -1119,11 +1131,14 @@ export class CoderPanelState {
 	 *  changes; an explicit `Refresh` action flushes the cache. */
 	providerModels = $state<Record<string, ProviderModelSummary[] | null>>({});
 
+	/** Accounts whose catalog is being fetched. */
+	catalogsLoading = $state<string[]>([]);
+
 	async loadProviderModels(id: string): Promise<void> {
-		if (this.modelsLoading) {
+		if (this.catalogsLoading.includes(id)) {
 			return;
 		}
-		this.modelsLoading = true;
+		this.catalogsLoading = [...this.catalogsLoading, id];
 		try {
 			const rows = await ipc.coder.listProviderModels(id);
 			this.providerModels = { ...this.providerModels, [id]: rows };
@@ -1135,8 +1150,64 @@ export class CoderPanelState {
 			this.providerModels = { ...this.providerModels, [id]: [] };
 			this.modelsError = formatError(err);
 		} finally {
-			this.modelsLoading = false;
+			this.catalogsLoading = this.catalogsLoading.filter((other) => other !== id);
 		}
+	}
+
+	/** Fetch the catalogs of the accounts in use that aren't cached. */
+	async loadCatalogs(): Promise<void> {
+		const settings = this.modelSettings;
+		if (settings === null) {
+			return;
+		}
+		const missing = distinctAccounts(settings).filter((p) => isReady(p) && this.providerModels[p.id] === undefined);
+		await Promise.all(missing.map((p) => this.loadProviderModels(p.id)));
+	}
+
+	/** The models to choose from (ADR 0139). */
+	get offeredModels(): ListedModel[] {
+		const settings = this.modelSettings;
+		return settings === null ? [] : offeredModels(settings, this.providerModels, this.identity !== null);
+	}
+
+	/** Whether new chats start on a model that can answer. */
+	get hasUsableDefault(): boolean {
+		return this.modelSettings !== null && defaultIsUsable(this.modelSettings, this.identity !== null);
+	}
+
+	/** Whether the visible chat's next turn uses this model. */
+	usesModel(ref: ModelRef): boolean {
+		const settings = this.modelSettings;
+		const turn = { account: this.turnProvider?.id ?? null, model: this.turnModel ?? '' };
+		return settings !== null && sameModel(settings, turn, ref);
+	}
+
+	/** Whether choosing this model needs a new chat: a chat that ran in
+	 *  Claude Code stays there (ADR 0135). */
+	needsNewChat(ref: ModelRef): boolean {
+		const target = this.modelSettings?.providers.find((p) => p.id === ref.account);
+		const started = this.rows.some((row) => row.kind === 'user' && !row.queued);
+		return started && this.turnProvider?.kind === 'claude_code' && target?.kind !== 'claude_code';
+	}
+
+	/** Use a model from the next turn on, in this chat or, where it
+	 *  can't change, in a new one that takes the draft along. */
+	async chooseModel(ref: ModelRef): Promise<void> {
+		if (this.needsNewChat(ref)) {
+			const draft = this.draft;
+			this.draft = '';
+			await this.newSession();
+			await this.refreshStatus();
+			this.draft = draft;
+		}
+		const settings = this.modelSettings;
+		const current = this.turnProvider?.id ?? null;
+		const sameAccount =
+			settings !== null && sameModel(settings, { account: current, model: '' }, { account: ref.account, model: '' });
+		if (!sameAccount) {
+			await ipc.coder.setSessionProvider(toLock(ref.account));
+		}
+		await this.setSessionModel(ref.model);
 	}
 
 	/** OpenRouter credit status per provider id. `undefined` =
@@ -1911,8 +1982,8 @@ export class CoderPanelState {
 	}
 
 	togglePanel(): void {
-		// The Chat screen is the panel; there is nothing to hide.
-		if (screen.current === 'chat') {
+		// The Chat screen is the panel, and the Notes screen covers it.
+		if (screen.current !== 'editor') {
 			return;
 		}
 		this.setPanelVisible(!this.panelVisible);
@@ -3466,7 +3537,13 @@ export class CoderPanelState {
 		}
 	}
 
+	/** Stop the visible chat. Queued messages go back into the composer:
+	 *  left in the queue, they would start the next turn at once. */
 	async abort(): Promise<void> {
+		const queued = this.rows.filter((row) => row.kind === 'user' && row.queued).toReversed();
+		for (const row of queued) {
+			await this.editQueuedSteer(row.id);
+		}
 		try {
 			await ipc.coder.abort();
 		} catch {
@@ -3658,15 +3735,21 @@ export class CoderPanelState {
 	 *  the caller (the `Ctrl+Up` handler) treats `false` as
 	 *  "let the default arrow-key behaviour happen". */
 	async unqueueLatestSteer(): Promise<boolean> {
-		const latestQueued = this.rows
-			.toReversed()
-			.find((row): row is Extract<CoderRow, { kind: 'user' }> => row.kind === 'user' && row.queued);
-		if (!latestQueued) {
-			return false;
-		}
+		const latestQueued = this.rows.findLast((row) => row.kind === 'user' && row.queued);
+		return latestQueued !== undefined && (await this.editQueuedSteer(latestQueued.id));
+	}
+
+	/** Take a queued message out of the queue for good. */
+	async deleteQueuedSteer(id: string): Promise<void> {
+		await this.#takeQueuedSteer(id);
+	}
+
+	/** Remove a message from the queue and the transcript. `null` when it
+	 *  had been sent already, or on an error (shown in the transcript). */
+	async #takeQueuedSteer(id: string): Promise<{ text: string; images?: ImageAttachmentPayload[] } | null> {
 		let popped: { text: string; images?: ImageAttachmentPayload[] } | null;
 		try {
-			popped = await ipc.coder.unqueueSteer(latestQueued.id);
+			popped = await ipc.coder.unqueueSteer(id);
 		} catch (err) {
 			// Surface inside the transcript rather than as a host
 			// flash — the user is mid-conversation and the rest of
@@ -3679,19 +3762,27 @@ export class CoderPanelState {
 					text: `Failed to un-queue message: ${formatError(err)}`,
 				},
 			];
-			return false;
+			return null;
 		}
 		if (popped === null) {
 			// Backend says the steer was already drained — flip
 			// the local row's flag to match (the `steer_drained`
 			// event would have done this too, but it may not have
 			// arrived yet) and leave the draft alone.
-			this.rows = this.rows.map((row) =>
-				row.kind === 'user' && row.id === latestQueued.id ? { ...row, queued: false } : row,
-			);
+			this.rows = this.rows.map((row) => (row.kind === 'user' && row.id === id ? { ...row, queued: false } : row));
+			return null;
+		}
+		this.rows = this.rows.filter((row) => !(row.kind === 'user' && row.id === id));
+		return popped;
+	}
+
+	/** Put a queued message back into the composer. `false` when it had
+	 *  been sent already. */
+	async editQueuedSteer(id: string): Promise<boolean> {
+		const popped = await this.#takeQueuedSteer(id);
+		if (popped === null) {
 			return false;
 		}
-		this.rows = this.rows.filter((row) => !(row.kind === 'user' && row.id === latestQueued.id));
 		// Splice the original text into wherever the caret was —
 		// usually at offset 0 since the user pressed Up on an
 		// empty composer, but be tolerant of "they started typing
@@ -3700,7 +3791,7 @@ export class CoderPanelState {
 		// suffix text.
 		const restoredText = popped.text;
 		const beforeDraft = this.draft;
-		this.draft = beforeDraft.length === 0 ? restoredText : `${restoredText} ${beforeDraft}`;
+		this.draft = beforeDraft.length === 0 ? restoredText : `${restoredText}\n\n${beforeDraft}`;
 		// Push the images back onto the chip strip. We lost the
 		// original `name` / `sizeBytes` (they weren't shipped to
 		// the backend) — reconstruct a reasonable display name and

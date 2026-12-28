@@ -11,7 +11,7 @@ use camino::Utf8PathBuf;
 use moon_coder::CoderHandle;
 use moon_core::app_state as app_state_store;
 use moon_core::session as core_session;
-use moon_protocol::coder_models::{CoderModelSettings, CoderProviderConfig, CoderProviderLock};
+use moon_protocol::coder_models::{CoderModelSettings, CoderProviderConfig, CoderProviderLock, SubagentModelPick};
 use moon_protocol::MoonError;
 
 /// Where this process persists settings: the global `state.json`
@@ -146,13 +146,14 @@ pub async fn add_provider(
 /// is its own process and writes the whole list on save, so one that
 /// kept its boot-time list would neither offer a provider another
 /// window added nor keep it past its next save. The active provider
-/// stays this window's own.
-async fn adopt_providers_from_disk(coder: &CoderHandle, ctx: &SettingsContext) {
-	let on_disk = match app_state_store::load(&ctx.config_dir).await {
-		Ok(state) => state.coder.providers,
+/// stays this window's own. Returns the saved model list, which only
+/// the UI uses.
+async fn adopt_providers_from_disk(coder: &CoderHandle, ctx: &SettingsContext) -> Vec<SubagentModelPick> {
+	let (on_disk, model_list) = match app_state_store::load(&ctx.config_dir).await {
+		Ok(state) => (state.coder.providers, state.coder.model_list),
 		Err(err) => {
 			tracing::warn!(error = %err, "model settings: could not re-read the providers");
-			return;
+			return Vec::new();
 		}
 	};
 	let models = coder.current_models().await;
@@ -163,16 +164,17 @@ async fn adopt_providers_from_disk(coder: &CoderHandle, ctx: &SettingsContext) {
 			live == *disk
 		});
 	if same {
-		return;
+		return model_list;
 	}
 	coder.set_providers(on_disk, models.active_provider).await;
+	model_list
 }
 
 /// Current model/provider settings: the runner's live view plus the
 /// workspace's provider lock. The read/write payload of the picker
 /// and the companion's provider card.
 pub async fn get_model_settings(coder: &CoderHandle, ctx: &SettingsContext) -> Result<CoderModelSettings, MoonError> {
-	adopt_providers_from_disk(coder, ctx).await;
+	let model_list = adopt_providers_from_disk(coder, ctx).await;
 	let models = coder.current_models().await;
 	let provider_lock = workspace_provider_lock(ctx).await;
 	// Resolve before the fields move out of `models` below.
@@ -192,6 +194,7 @@ pub async fn get_model_settings(coder: &CoderHandle, ctx: &SettingsContext) -> R
 		reasoning_effort: models.reasoning_effort.clone(),
 		provider_lock,
 		subagent_model: models.subagent_model,
+		model_list: Some(model_list),
 		resolved_standard_model,
 		resolved_standard_supports_images,
 	})
@@ -285,6 +288,9 @@ pub async fn set_model_settings(
 			.collect();
 		s.coder.reasoning_effort = settings.reasoning_effort;
 		s.coder.subagent_model = subagent_model;
+		if let Some(list) = settings.model_list {
+			s.coder.model_list = list;
+		}
 	})
 	.await?;
 	coder.announce_model_settings_changed();

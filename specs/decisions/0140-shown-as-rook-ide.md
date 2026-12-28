@@ -1,4 +1,4 @@
-# 0138 — The app is shown as "Rook IDE"
+# 0140 — The app is shown as "Rook IDE"
 
 ## Context
 

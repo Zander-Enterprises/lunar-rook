@@ -21,6 +21,9 @@ mod events;
 mod file_protocol;
 mod focus_socket;
 mod logging;
+#[cfg(target_os = "linux")]
+mod notes;
+mod own_exe;
 mod remote_bridge;
 mod remote_workspace;
 mod state;
@@ -53,7 +56,7 @@ use tokio::net::UnixListener;
 /// bundle ID then — see AGENTS.md "no premature migrations".
 const BUNDLE_IDENTIFIER: &str = "moon-ide";
 
-/// The name people see. Internal names stay `moon-ide` (ADR 0138).
+/// The name people see. Internal names stay `moon-ide` (ADR 0140).
 pub(crate) const SHOWN_NAME: &str = "Rook IDE";
 
 pub fn run() {
@@ -129,6 +132,10 @@ pub fn run() {
 		})
 		.invoke_handler(tauri::generate_handler![
 			commands::fs::fs_reveal_in_folder,
+			#[cfg(target_os = "linux")]
+			notes::notes_show,
+			#[cfg(target_os = "linux")]
+			notes::notes_hide,
 			commands::rpc::rpc,
 			commands::remote::remote_status,
 			commands::remote::remote_reattach,
@@ -168,6 +175,8 @@ pub fn run() {
 		.manage(transfer::Transfers::default())
 		.manage(commands::voice::Voice::default())
 		.setup(move |app| {
+			#[cfg(target_os = "linux")]
+			app.manage(notes::Notes::default());
 			let SetupInputs {
 				mode,
 				listener,
@@ -729,7 +738,7 @@ fn ensure_bridge_running(resource_bridge_dir: Option<std::path::PathBuf>) {
 	if let Some(dir) = resource_bridge_dir {
 		candidates.push(dir);
 	}
-	if let Ok(exe) = std::env::current_exe() {
+	if let Ok(exe) = crate::own_exe::own_exe() {
 		if let Some(dir) = exe.parent() {
 			candidates.push(dir.to_path_buf());
 		}
@@ -1147,7 +1156,7 @@ fn bootstrap(
 
 		// Production: spawn a child for the most-recently
 		// used slug and exit before any window appears.
-		let exe = match std::env::current_exe() {
+		let exe = match crate::own_exe::own_exe() {
 			Ok(p) => p,
 			Err(err) => {
 				eprintln!("moon-ide: could not resolve current exe for re-exec: {err}");

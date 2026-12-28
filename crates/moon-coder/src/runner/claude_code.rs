@@ -238,6 +238,7 @@ pub(super) async fn run_claude_code_turn(
 					write_line(&mut stdin, &reply).await?;
 					continue;
 				}
+				let takes_messages = takes_messages(&message);
 				if let Some(result) = turn.handle(&message).await {
 					if interrupted_at.is_some() {
 						break Err(CoderError::Aborted);
@@ -249,12 +250,16 @@ pub(super) async fn run_claude_code_turn(
 						settle_deadline = Some(tokio::time::Instant::now() + SETTLE_AFTER_RESULT);
 					}
 				}
+				if takes_messages && interrupted_at.is_none() {
+					sent += pass_on_steers(rt, sink, &mut stdin).await?;
+				}
 			}
 			_ = settle => break Ok(()),
-			_ = steer_poll.tick(), if interrupted_at.is_none() => {
-				for message in drain_steers(rt, sink).await {
-					write_line(&mut stdin, &user_line(&message)).await?;
-					sent += 1;
+			// Done answering: there is no next step to wait for.
+			_ = steer_poll.tick(), if settle_deadline.is_some() && interrupted_at.is_none() => {
+				let passed_on = pass_on_steers(rt, sink, &mut stdin).await?;
+				if passed_on > 0 {
+					sent += passed_on;
 					settle_deadline = None;
 				}
 			}
@@ -313,6 +318,33 @@ fn unanswered_user_messages(messages: &[ChatMessage]) -> Vec<(String, Vec<ImageA
 	}
 	out.reverse();
 	out
+}
+
+/// Whether Claude Code is between two steps. It looks at new messages
+/// only there, so until then they stay in the queue, where the user can
+/// still take them back.
+fn takes_messages(message: &Value) -> bool {
+	match message.get("type").and_then(Value::as_str) {
+		Some("user") => true,
+		Some("assistant") => message
+			.pointer("/message/content")
+			.and_then(Value::as_array)
+			.is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use")),
+		_ => false,
+	}
+}
+
+/// Hands the queued steers to Claude Code; returns how many.
+async fn pass_on_steers(
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
+	stdin: &mut tokio::process::ChildStdin,
+) -> Result<usize, CoderError> {
+	let messages = drain_steers(rt, sink).await;
+	for message in &messages {
+		write_line(stdin, &user_line(message)).await?;
+	}
+	Ok(messages.len())
 }
 
 /// Turns steers queued during the turn into user messages (events and
@@ -1430,10 +1462,12 @@ done
 
 	#[tokio::test]
 	async fn a_message_sent_mid_turn_reaches_claude_code_in_the_same_turn() {
-		// Waits for a second message before answering both.
+		// Works a while, then uses a tool; the message goes in there.
 		let script = r#"#!/bin/sh
 read -r first
 echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+sleep 2
+echo '{"type":"assistant","message":{"id":"msg_0","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]},"parent_tool_use_id":null}'
 read -r second
 printf '%s\n' "$second" >> "$(dirname "$0")/stdin.log"
 echo '{"type":"assistant","message":{"id":"msg_1","content":[{"type":"text","text":"both seen"}]},"parent_tool_use_id":null}'
@@ -1446,7 +1480,22 @@ cat > /dev/null
 		coder.send("first".into(), Vec::new()).await.unwrap();
 		// Let the turn start before steering it.
 		tokio::time::sleep(Duration::from_millis(500)).await;
+		coder.send("not this".into(), Vec::new()).await.unwrap();
 		coder.send("also this".into(), Vec::new()).await.unwrap();
+		// Until Claude Code's next step the user can take one back.
+		tokio::time::sleep(STEER_POLL * 2).await;
+		let mut queued = Vec::new();
+		while let Ok(envelope) = events.try_recv() {
+			if let CoderEvent::UserMessage {
+				id, text, queued: true, ..
+			} = envelope.event
+			{
+				queued.push((id, text));
+			}
+		}
+		assert_eq!(queued.len(), 2, "{queued:?}");
+		let taken = coder.unqueue_steer(&queued[0].0).await.map(|steer| steer.text);
+		assert_eq!(taken.as_deref(), Some("not this"));
 		let seen = wait_for(&mut events, |e| {
 			matches!(
 				e,
@@ -1457,7 +1506,7 @@ cat > /dev/null
 		assert!(matches!(seen.last(), Some(CoderEvent::TurnComplete)), "{seen:?}");
 		assert!(seen.iter().any(|e| matches!(e, CoderEvent::SteerDrained { .. })));
 		let stdin = std::fs::read_to_string(claude_home.join("stdin.log")).unwrap_or_default();
-		assert!(stdin.contains("also this"), "{stdin}");
+		assert!(stdin.contains("also this") && !stdin.contains("not this"), "{stdin}");
 	}
 
 	#[test]

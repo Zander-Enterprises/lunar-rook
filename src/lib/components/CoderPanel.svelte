@@ -23,6 +23,7 @@
 	import CoderConnectModal from './CoderConnectModal.svelte';
 	import CoderMarkdown from './CoderMarkdown.svelte';
 	import CoderModelSettingsModal from './CoderModelSettingsModal.svelte';
+	import ModelMenu from './ModelMenu.svelte';
 	import HfBucketSettingsModal from './HfBucketSettingsModal.svelte';
 	import CoderThinking from './CoderThinking.svelte';
 	import BashLiveTail from './BashLiveTail.svelte';
@@ -64,6 +65,7 @@
 	import RevertIcon from './icons/RevertIcon.svelte';
 	import EditIcon from './icons/EditIcon.svelte';
 	import ReplayIcon from './icons/ReplayIcon.svelte';
+	import StopIcon from './icons/StopIcon.svelte';
 	import DisconnectIcon from './icons/DisconnectIcon.svelte';
 	import CloseIcon from './icons/CloseIcon.svelte';
 	import ChevronDownIcon from './icons/ChevronDownIcon.svelte';
@@ -487,68 +489,11 @@
 		void coder.refreshActiveProcesses();
 	});
 
-	const reasoningChoices = $derived(coder.reasoningChoices);
-	// The composer picks this session's effort; the default other
-	// sessions use lives in model settings.
-	const reasoningEffort = $derived(coder.sessionReasoningEffort);
-	const defaultEffort = $derived(coder.modelSettings?.reasoning_effort ?? reasoningChoices.defaultLevel);
-	// A saved effort the current model doesn't take stays listed so
-	// the picker shows it; the backend leaves it off the wire.
-	const reasoningOptions = $derived(
-		reasoningEffort !== null && !reasoningChoices.levels.includes(reasoningEffort)
-			? [...reasoningChoices.levels, reasoningEffort]
-			: reasoningChoices.levels,
+	const effortShown = $derived(
+		coder.reasoningChoices.sent && coder.reasoningChoices.levels.length > 0
+			? (coder.sessionReasoningEffort ?? coder.modelSettings?.reasoning_effort ?? coder.reasoningChoices.defaultLevel)
+			: null,
 	);
-
-	const showEffortChoices = $derived(reasoningChoices.sent && reasoningChoices.levels.length > 0);
-	// Session model choices: the session's provider's catalog, when
-	// it's short enough for a menu (ChatGPT's is; OpenRouter's isn't).
-	const SESSION_MODEL_MENU_MAX = 30;
-	const sessionModelChoices = $derived.by(() => {
-		const provider = coder.turnProvider;
-		const rows = provider === null ? null : (coder.providerModels[provider.id] ?? null);
-		return rows !== null && rows.length > 0 && rows.length <= SESSION_MODEL_MENU_MAX ? rows : [];
-	});
-	// Providers a session can switch to: only offered when there is
-	// more than the HF route.
-	const sessionProviderChoices = $derived(coder.modelSettings?.providers ?? []);
-	const showReasoningPick = $derived(
-		coder.modelSettings !== null &&
-			(showEffortChoices || sessionModelChoices.length > 0 || sessionProviderChoices.length > 0),
-	);
-	// The model the session uses when it picks none: its provider's.
-	const defaultModelName = $derived.by(() => {
-		const settings = coder.modelSettings;
-		const pick = coder.sessionProvider;
-		if (pick === null) {
-			return shortModelName(settings?.resolved_standard_model ?? '');
-		}
-		return shortModelName(
-			(pick.kind === 'hf' ? settings?.standard_model : coder.turnProvider?.standard_model) || 'default',
-		);
-	});
-	const workspaceProviderName = $derived.by(() => {
-		const settings = coder.modelSettings;
-		return settings?.providers.find((p) => p.id === settings.active_provider)?.label ?? 'Hugging Face';
-	});
-
-	function sessionProviderIs(id: string | null): boolean {
-		const pick = coder.sessionProvider;
-		if (pick === null) {
-			return false;
-		}
-		return id === null ? pick.kind === 'hf' : pick.kind === 'user' && pick.id === id;
-	}
-
-	function setSessionProvider(provider: CoderProviderLock | null): void {
-		coder.setSessionProvider(provider).catch((err: unknown) => {
-			workspace.flash(`Couldn't switch provider: ${formatError(err)}`);
-		});
-	}
-
-	function shortModelName(slug: string): string {
-		return (slug.split(':')[0] ?? '').split('/').at(-1) ?? slug;
-	}
 
 	// One-click nudges. Agents stop to ask before acting, stop short of
 	// landing work ("not pushed yet"), and describe UI changes instead
@@ -699,92 +644,22 @@
 		return items;
 	}
 
-	// Our own menu rather than a native `<select>`: WebKitGTK's select
-	// popup needs press-drag-release to pick a value.
-	let reasoningMenuAnchor = $state<{ left: number; top: number; width: number; height: number } | null>(null);
-
-	function toggleReasoningMenu(e: MouseEvent): void {
-		if (reasoningMenuAnchor !== null) {
-			reasoningMenuAnchor = null;
-			return;
+	// The chat told to stop, until it has. Claude Code may take seconds.
+	let stoppingId = $state<string | null>(null);
+	const isStopping = $derived(stoppingId !== null && stoppingId === coder.activeSession?.id);
+	$effect(() => {
+		if (isStopping && !coder.busy) {
+			stoppingId = null;
 		}
-		if (!(e.currentTarget instanceof HTMLElement)) {
-			return;
-		}
-		const r = e.currentTarget.getBoundingClientRect();
-		reasoningMenuAnchor = { left: r.left, top: r.top, width: r.width, height: r.height };
+	});
+
+	async function stop(): Promise<void> {
+		stoppingId = coder.activeSession?.id ?? null;
+		await coder.abort();
 	}
 
-	function setReasoning(value: string | null): void {
-		coder.setSessionReasoningEffort(value).catch((err: unknown) => {
-			workspace.flash(`Couldn't set reasoning effort: ${formatError(err)}`);
-		});
-	}
-
-	function setSessionModel(model: string | null): void {
-		coder.setSessionModel(model).catch((err: unknown) => {
-			workspace.flash(`Couldn't switch model: ${formatError(err)}`);
-		});
-	}
-
-	// One menu for both session picks: models (with the settings'
-	// standard model as "default"), then reasoning levels.
-	const reasoningMenuItems = $derived<ContextMenuItem[]>([
-		...(sessionProviderChoices.length === 0
-			? []
-			: [
-					{
-						id: 'provider:default',
-						group: 'provider',
-						label: `${coder.sessionProvider === null ? '✓ ' : ''}workspace provider (${workspaceProviderName})`,
-						onSelect: () => setSessionProvider(null),
-					},
-					{
-						id: 'provider:hf',
-						group: 'provider',
-						label: `${sessionProviderIs(null) ? '✓ ' : ''}Hugging Face`,
-						onSelect: () => setSessionProvider({ kind: 'hf' }),
-					},
-					...sessionProviderChoices.map((p) => ({
-						id: `provider:${p.id}`,
-						group: 'provider',
-						label: `${sessionProviderIs(p.id) ? '✓ ' : ''}${p.label || p.id}`,
-						onSelect: () => setSessionProvider({ kind: 'user', id: p.id }),
-					})),
-				]),
-		...(sessionModelChoices.length === 0
-			? []
-			: [
-					{
-						id: 'model:default',
-						group: 'model',
-						label: `${coder.sessionModel === null ? '✓ ' : ''}default model (${defaultModelName})`,
-						onSelect: () => setSessionModel(null),
-					},
-					...sessionModelChoices.map((row) => ({
-						id: `model:${row.id}`,
-						group: 'model',
-						label: `${coder.sessionModel === row.id ? '✓ ' : ''}${row.name ?? shortModelName(row.id)}`,
-						onSelect: () => setSessionModel(row.id),
-					})),
-				]),
-		...(!showEffortChoices
-			? []
-			: [
-					{
-						id: 'effort:default',
-						group: 'effort',
-						label: `${reasoningEffort === null ? '✓ ' : ''}default reasoning${defaultEffort ? ` (${defaultEffort})` : ''}`,
-						onSelect: () => setReasoning(null),
-					},
-					...reasoningOptions.map((lvl) => ({
-						id: `effort:${lvl}`,
-						group: 'effort',
-						label: `${reasoningEffort === lvl ? '✓ ' : ''}${lvl}${reasoningChoices.levels.includes(lvl) ? '' : ' (not supported, not sent)'}`,
-						onSelect: () => setReasoning(lvl),
-					})),
-				]),
-	]);
+	// Where the model menu hangs from, while it is open.
+	let modelMenuAnchor = $state<DOMRect | null>(null);
 
 	// Keep the store's `composerEl` reference in sync with the
 	// live textarea node — the store needs it so Ctrl+L can
@@ -1774,7 +1649,7 @@
 		}
 		if (event.key === 'Escape' && coder.busy) {
 			event.preventDefault();
-			await coder.abort();
+			await stop();
 			return;
 		}
 		// Staged Esc (ADR 0102): the first one stopped the turn; with
@@ -3058,10 +2933,6 @@
 			<PlanUsageMeter />
 			<OpenRouterKeyMeter />
 			<ContextRing usage={coder.tokenUsage} compaction={coder.compaction} />
-			{#if coder.busy}
-				<button type="button" class="stop" title="Stop turn (Esc)" onclick={() => coder.abort()}>stop</button>
-			{/if}
-
 			<!-- Trace sync uploads to a Hugging Face bucket, so it needs
 				 that account whichever provider answers. -->
 			{#if coder.identity}
@@ -3641,41 +3512,40 @@
 							{/if}
 						</button>
 					{/if}
-					{#if showReasoningPick}
-						<span class="reasoning-pick">
+					<span class="composer-end">
+						{#if coder.modelSettings !== null}
 							<button
 								type="button"
-								class="reasoning-button"
-								title="Provider, model and reasoning effort for this session (the defaults for other sessions are in model settings)"
+								class="model-button"
+								title="Choose the model for this chat"
 								aria-haspopup="menu"
-								aria-expanded={reasoningMenuAnchor !== null}
+								aria-expanded={modelMenuAnchor !== null}
 								onpointerdown={(e) => e.stopPropagation()}
-								onclick={toggleReasoningMenu}
+								onclick={(e) => {
+									modelMenuAnchor = modelMenuAnchor === null ? e.currentTarget.getBoundingClientRect() : null;
+								}}
 							>
-								{#if coder.sessionProvider !== null}
-									<span class="reasoning-model session-pick">{coder.turnProvider?.label ?? 'Hugging Face'}</span>
-									<span class="reasoning-sep" aria-hidden="true">·</span>
+								<span class="model-name">{coder.currentModelName ?? 'Choose a model'}</span>
+								{#if effortShown !== null}
+									<span class="model-effort">{effortShown}</span>
 								{/if}
-								<span class="reasoning-model" class:session-pick={coder.sessionModel !== null}
-									>{coder.currentModelName ?? 'model'}</span
-								>
-								{#if showEffortChoices}
-									<span class="reasoning-sep" aria-hidden="true">·</span>
-									<span class="reasoning-effort" class:session-pick={reasoningEffort !== null}
-										>{reasoningEffort ?? defaultEffort ?? 'default'}</span
-									>
-								{/if}
-								<span class="reasoning-caret" aria-hidden="true"><ChevronDownIcon size={10} /></span>
+								<ChevronDownIcon size={10} />
 							</button>
-						</span>
-						{#if reasoningMenuAnchor !== null}
-							<ContextMenu
-								items={reasoningMenuItems}
-								anchorRect={reasoningMenuAnchor}
-								onClose={() => (reasoningMenuAnchor = null)}
-							/>
+							{#if modelMenuAnchor !== null}
+								<ModelMenu
+									anchor={modelMenuAnchor}
+									onClose={() => (modelMenuAnchor = null)}
+									onEditList={() => openModelSettings(null)}
+								/>
+							{/if}
 						{/if}
-					{/if}
+						{#if coder.busy}
+							<button type="button" class="stop" title="Stop (Esc)" disabled={isStopping} onclick={() => void stop()}>
+								<StopIcon size={12} />
+								{isStopping ? 'Stopping…' : 'Stop'}
+							</button>
+						{/if}
+					</span>
 				</div>
 			</div>
 		</div>
@@ -3980,13 +3850,23 @@
 					>{/if}{#if row.queued}<span
 						class="queued-tag"
 						title={inParentTranscript
-							? 'Waiting for the current turn to finish. Press ↑ on an empty composer to pull it back.'
+							? 'Waiting for the current turn to finish. Press ↑ in an empty message box to take the last one back.'
 							: "Waiting for the sub-agent's next iteration."}>queued</span
 					>{#if inParentTranscript}<button
 							type="button"
 							class="queued-go-now"
 							title="Don't wait for the current turn — interrupt and run this message now"
 							onclick={() => coder.drainSteerNow(row.id)}>go now</button
+						><button
+							type="button"
+							class="queued-go-now"
+							title="Take it back into the message box"
+							onclick={() => void coder.editQueuedSteer(row.id)}>edit</button
+						><button
+							type="button"
+							class="queued-go-now"
+							title="Don't send this message"
+							onclick={() => void coder.deleteQueuedSteer(row.id)}>delete</button
 						>{/if}{/if}
 				{#if inParentTranscript && !row.queued && !coder.busy}
 					<!-- Hover-revealed revert affordances. Hidden while a
@@ -4841,24 +4721,6 @@
 		align-items: center;
 		gap: 2px;
 	}
-	.stop {
-		font: inherit;
-		font-size: var(--m-text-xs);
-		color: var(--m-warning);
-		background: color-mix(in srgb, var(--m-warning) 14%, transparent);
-		border: none;
-		border-radius: var(--m-radius-md);
-		padding: 0 var(--m-space-2);
-		height: 22px;
-		line-height: 22px;
-		cursor: pointer;
-		font-weight: 600;
-		margin: 0 var(--m-space-1);
-	}
-	.stop:hover {
-		background: color-mix(in srgb, var(--m-warning) 24%, transparent);
-	}
-
 	.icon {
 		background: transparent;
 		border: 0;
@@ -6300,9 +6162,36 @@
 		flex-wrap: wrap;
 		row-gap: 2px;
 	}
-	.composer-meta .reasoning-pick {
-		margin-left: auto;
+	/* The model and Stop, together at the end of the row. */
+	.composer-end {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--m-space-1);
 		min-width: 0;
+		margin-left: auto;
+	}
+	.stop {
+		display: inline-flex;
+		flex: none;
+		align-items: center;
+		gap: 6px;
+		height: var(--m-icon-btn);
+		padding: 0 10px;
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: var(--m-accent);
+		color: var(--m-bg);
+		font: inherit;
+		font-size: var(--m-text-sm);
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.stop:hover {
+		background: var(--m-accent-strong);
+	}
+	.stop:disabled {
+		opacity: 0.6;
+		cursor: default;
 	}
 	.voice {
 		flex: none;
@@ -6363,53 +6252,37 @@
 		opacity: 0.5;
 		cursor: default;
 	}
-	.reasoning-pick {
+	.model-button {
 		display: inline-flex;
 		align-items: center;
-		gap: var(--m-space-1);
-		font-size: var(--m-text-sm);
-		color: var(--m-fg-subtle);
-	}
-	.reasoning-button {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--m-space-1);
+		gap: 6px;
 		min-width: 0;
-		max-width: 100%;
-		white-space: nowrap;
-		background: transparent;
-		color: var(--m-fg-muted);
-		border: none;
-		border-radius: var(--m-radius-md);
-		font: inherit;
-		padding: 0 var(--m-space-2);
-		cursor: pointer;
 		height: var(--m-icon-btn);
-	}
-	.reasoning-button:hover,
-	.reasoning-button[aria-expanded='true'] {
+		padding: 0 var(--m-space-2);
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: transparent;
 		color: var(--m-fg);
+		font: inherit;
+		font-size: var(--m-text-sm);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.model-button:hover,
+	.model-button[aria-expanded='true'] {
 		background: var(--m-bg-3);
 	}
-	.reasoning-caret {
-		display: inline-flex;
-	}
-	.reasoning-sep {
-		color: var(--m-fg-subtle);
-	}
-	.reasoning-model {
+	.model-name {
 		min-width: 0;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.reasoning-sep,
-	.reasoning-caret,
-	.reasoning-effort {
+	.model-effort {
 		flex: none;
+		color: var(--m-fg-subtle);
 	}
-	/* A session-only pick (not the settings' default). */
-	.session-pick {
-		color: var(--m-accent);
+	.model-button :global(svg) {
+		flex: none;
 	}
 	.mention-menu {
 		position: absolute;

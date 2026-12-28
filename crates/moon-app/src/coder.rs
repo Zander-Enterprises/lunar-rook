@@ -1367,15 +1367,15 @@ pub async fn coder_delete_provider(app: &AppCore, id: String) -> Result<(), Moon
 		if s.coder.active_provider.as_deref() == Some(id_for_state.as_str()) {
 			s.coder.active_provider = None;
 		}
-		let points_at_deleted = |pick: &Option<moon_protocol::coder_models::SubagentModelPick>| {
-			matches!(
-				pick,
-				Some(p) if matches!(&p.provider, CoderProviderLock::User { id } if id == &id_for_state)
-			)
+		let is_deleted = |pick: &moon_protocol::coder_models::SubagentModelPick| {
+			matches!(&pick.provider, CoderProviderLock::User { id } if id == &id_for_state)
 		};
+		let points_at_deleted =
+			|pick: &Option<moon_protocol::coder_models::SubagentModelPick>| pick.as_ref().is_some_and(is_deleted);
 		if points_at_deleted(&s.coder.subagent_model) {
 			s.coder.subagent_model = None;
 		}
+		s.coder.model_list.retain(|pick| !is_deleted(pick));
 		for provider in &mut s.coder.providers {
 			if points_at_deleted(&provider.subagent_model) {
 				provider.subagent_model = None;

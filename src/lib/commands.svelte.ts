@@ -427,6 +427,11 @@ export const builtInCommands: Command[] = [
 		run: () => screen.show('chat'),
 	},
 	{
+		id: 'screen.notes',
+		title: 'Screen: Notes',
+		run: () => screen.show('notes'),
+	},
+	{
 		id: 'files.togglePanel',
 		title: () => (workspace.sidePanelVisible ? 'Sidebar: Hide' : 'Sidebar: Show'),
 		run: () => workspace.toggleSidePanel(),

@@ -2,7 +2,7 @@
 //! would use ("astra", "Claude Opus"). They are the ones the user chooses
 //! from (ADR 0139), so an agent can't reach for one they left out.
 
-use moon_protocol::coder_models::{CoderProviderConfig, CoderProviderLock, ProviderKind};
+use moon_protocol::coder_models::{CoderProviderConfig, CoderProviderLock, ModelJob, ProviderKind};
 
 use crate::models::{CoderModels, SessionModel};
 
@@ -47,13 +47,23 @@ impl CoderModels {
 		}
 		for provider in &self.providers {
 			if provider.kind == ProviderKind::ClaudeCode {
-				for alias in crate::claude_cli::model_aliases() {
-					add(Some(provider), &alias.id);
+				for alias in crate::claude_cli::NEWEST {
+					add(Some(provider), alias);
 				}
 			}
 			add(Some(provider), &provider.standard_model);
 		}
 		offered
+	}
+
+	/// The model a new session gets: the one named, else the user's for its
+	/// `job`. Neither leaves it to the one new chats start with.
+	pub(crate) fn for_worker(&self, wanted: Option<&str>, job: Option<ModelJob>) -> Result<Option<SessionModel>, String> {
+		match wanted.map(str::trim).filter(|wanted| !wanted.is_empty()) {
+			Some(wanted) => self.find_offered(wanted).map(|model| Some(model.pick)),
+			// A worker is a whole session, so a Claude plan will do.
+			None => Ok(job.and_then(|job| self.model_for_job(job, true))),
+		}
 	}
 
 	/// The offered model `wanted` means. The error names the choices.
@@ -122,7 +132,7 @@ fn plain(name: &str) -> String {
 		.to_lowercase()
 }
 
-fn is_ready(provider: &CoderProviderConfig) -> bool {
+pub(crate) fn is_ready(provider: &CoderProviderConfig) -> bool {
 	provider.kind == ProviderKind::ClaudeCode
 		|| provider.has_api_key
 		|| crate::runner::is_local_base_url(&provider.base_url)
@@ -204,7 +214,33 @@ mod tests {
 	#[test]
 	fn only_what_can_answer_is_offered_and_claude_once() {
 		let offered: Vec<String> = models().offered().iter().map(|m| m.pick.model.clone()).collect();
-		assert_eq!(offered, ["opus", "sonnet", "haiku", "gpt-6-astra", "alibaba/qwen4"]);
+		assert_eq!(
+			offered,
+			["fable", "opus", "sonnet", "haiku", "gpt-6-astra", "alibaba/qwen4"]
+		);
+	}
+
+	#[test]
+	fn a_worker_gets_the_model_named_before_the_one_for_its_job() {
+		let mut models = models();
+		let listed = |id: &str, model: &str| SubagentModelPick {
+			provider: CoderProviderLock::User { id: id.into() },
+			model: model.into(),
+		};
+		models.job_models = vec![moon_protocol::coder_models::JobModels {
+			job: ModelJob::Coding,
+			models: vec![listed("c1", "sonnet"), listed("gpt", "gpt-6-astra")],
+		}];
+		let chosen = |wanted, job| models.for_worker(wanted, job).unwrap().map(|pick| pick.model);
+		assert_eq!(chosen(None, Some(ModelJob::Coding)).as_deref(), Some("sonnet"));
+		assert_eq!(
+			chosen(Some("astra"), Some(ModelJob::Coding)).as_deref(),
+			Some("gpt-6-astra")
+		);
+		assert_eq!(chosen(Some(" "), Some(ModelJob::Coding)).as_deref(), Some("sonnet"));
+		assert_eq!(chosen(None, Some(ModelJob::Images)), None);
+		assert_eq!(chosen(None, None), None);
+		assert!(models.for_worker(Some("no such"), Some(ModelJob::Coding)).is_err());
 	}
 
 	#[test]

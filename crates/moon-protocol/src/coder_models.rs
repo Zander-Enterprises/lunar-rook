@@ -159,6 +159,28 @@ pub struct SubagentModelPick {
 	pub model: String,
 }
 
+/// A kind of work an agent hands off, which the user can choose models for
+/// (ADR 0150).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelJob {
+	Coding,
+	Research,
+	#[serde(rename = "3d")]
+	ThreeD,
+	Images,
+	Visuals,
+}
+
+/// The models for one kind of work, the preferred one first.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct JobModels {
+	pub job: ModelJob,
+	pub models: Vec<SubagentModelPick>,
+}
+
 /// Read/write payload for `coder_get_model_settings` /
 /// `coder_set_model_settings`.
 ///
@@ -249,6 +271,11 @@ pub struct CoderModelSettings {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[ts(optional, type = "Array<SubagentModelPick> | null")]
 	pub model_list: Option<Vec<SubagentModelPick>>,
+	/// The models for each kind of work handed off (ADR 0150). Read and
+	/// written as `model_list` is.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[ts(optional, type = "Array<JobModels> | null")]
+	pub job_models: Option<Vec<JobModels>>,
 	/// Effective standard-model slug the next round-trip will use,
 	/// after the runner's fallback chain (active provider's pick →
 	/// HF pick → hardcoded default) has been applied. Read-only:

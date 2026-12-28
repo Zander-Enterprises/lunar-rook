@@ -4,10 +4,12 @@ import {
 	distinctAccounts,
 	hubCatalog,
 	modelName,
+	modelsForJob,
 	offeredModels,
 	sameModel,
 	toPick,
 	withDefaultModel,
+	withModelsForJob,
 } from './modelList';
 import type { CoderModelSettings, CoderProviderConfig, ProviderModelSummary } from './protocol';
 
@@ -44,7 +46,33 @@ const rows = (...ids: string[]): ProviderModelSummary[] => ids.map((id) => ({ id
 const claude = provider('c1', { kind: 'claude_code', base_url: 'claude', label: 'Claude', has_api_key: false });
 const names = (list: { name: string }[]): string[] => list.map((m) => m.name);
 
+describe('models for a job', () => {
+	const astra = { account: 'gpt', model: 'astra' };
+	const opus = { account: 'c1', model: 'opus' };
+
+	it('keeps their order, and each job its own', () => {
+		const first = withModelsForJob(settings(), '3d', [astra, opus]);
+		const both = withModelsForJob(first, 'coding', [opus]);
+		expect(modelsForJob(both, '3d')).toEqual([astra, opus]);
+		expect(modelsForJob(both, 'coding')).toEqual([opus]);
+		expect(modelsForJob(both, 'images')).toEqual([]);
+	});
+
+	it('drops a job without models', () => {
+		const chosen = withModelsForJob(settings(), '3d', [astra]);
+		expect(withModelsForJob(chosen, '3d', []).job_models).toEqual([]);
+	});
+});
+
 describe('offeredModels', () => {
+	it('offers single Claude versions only once they are added', () => {
+		const catalog = { c1: rows('opus', 'claude-opus-5-6') };
+		const automatic = settings({ providers: [claude] });
+		expect(offeredModels(automatic, catalog, false).map((m) => m.model)).toEqual(['opus']);
+		const added = { ...automatic, model_list: [toPick({ account: 'c1', model: 'claude-opus-5-6' })] };
+		expect(offeredModels(added, catalog, false).map((m) => m.model)).toEqual(['claude-opus-5-6']);
+	});
+
 	it('shows a second Claude entry as the same account', () => {
 		const twice = settings({
 			providers: [claude, { ...claude, id: 'c2', label: 'Claude subscription' }],

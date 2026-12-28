@@ -146,11 +146,14 @@ pub async fn add_provider(
 /// is its own process and writes the whole list on save, so one that
 /// kept its boot-time list would neither offer a provider another
 /// window added nor keep it past its next save. The active provider
-/// stays this window's own. Returns the saved model list, which only
-/// the UI uses.
+/// stays this window's own. Takes up the models per job too. Returns the
+/// saved model list, which only the UI uses.
 async fn adopt_providers_from_disk(coder: &CoderHandle, ctx: &SettingsContext) -> Vec<SubagentModelPick> {
 	let (on_disk, model_list) = match app_state_store::load(&ctx.config_dir).await {
-		Ok(state) => (state.coder.providers, state.coder.model_list),
+		Ok(state) => {
+			coder.set_job_models(state.coder.job_models).await;
+			(state.coder.providers, state.coder.model_list)
+		}
 		Err(err) => {
 			tracing::warn!(error = %err, "model settings: could not re-read the providers");
 			return Vec::new();
@@ -197,6 +200,7 @@ pub async fn get_model_settings(coder: &CoderHandle, ctx: &SettingsContext) -> R
 		provider_lock,
 		subagent_model: models.subagent_model,
 		model_list: Some(model_list),
+		job_models: Some(models.job_models),
 		resolved_standard_model,
 		resolved_standard_supports_images,
 	})
@@ -247,6 +251,9 @@ pub async fn set_model_settings(
 	coder.set_rotation(settings.rotation.clone()).await;
 	coder.set_reasoning_effort(settings.reasoning_effort.clone()).await;
 	coder.set_subagent_model(subagent_model.clone()).await;
+	if let Some(jobs) = &settings.job_models {
+		coder.set_job_models(jobs.clone()).await;
+	}
 	if let Some(list) = &settings.model_list {
 		coder.set_model_list(list.clone()).await;
 	}
@@ -295,6 +302,9 @@ pub async fn set_model_settings(
 		s.coder.subagent_model = subagent_model;
 		if let Some(list) = settings.model_list {
 			s.coder.model_list = list;
+		}
+		if let Some(jobs) = settings.job_models {
+			s.coder.job_models = jobs;
 		}
 	})
 	.await?;

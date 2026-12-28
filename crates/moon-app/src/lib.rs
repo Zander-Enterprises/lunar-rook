@@ -287,6 +287,34 @@ pub(crate) mod tests {
 	}
 
 	#[tokio::test]
+	async fn the_models_per_job_are_kept_and_forget_a_deleted_account() {
+		use moon_protocol::coder_models::{CoderProviderLock, JobModels, ModelJob, SubagentModelPick};
+		let (app, _data) = app();
+		let job = |ids: &[&str]| JobModels {
+			job: ModelJob::ThreeD,
+			models: ids
+				.iter()
+				.map(|id| SubagentModelPick {
+					provider: CoderProviderLock::User { id: (*id).into() },
+					model: "m".into(),
+				})
+				.collect(),
+		};
+		let mut settings = coder::coder_get_model_settings(&app).await.unwrap();
+		settings.job_models = Some(vec![job(&["a", "b"])]);
+		coder::coder_set_model_settings(&app, settings.clone()).await.unwrap();
+		// A writer that doesn't know the setting leaves it alone.
+		settings.job_models = None;
+		coder::coder_set_model_settings(&app, settings).await.unwrap();
+		let read = coder::coder_get_model_settings(&app).await.unwrap();
+		assert_eq!(read.job_models, Some(vec![job(&["a", "b"])]));
+
+		coder::coder_delete_provider(&app, "a".into()).await.unwrap();
+		let read = coder::coder_get_model_settings(&app).await.unwrap();
+		assert_eq!(read.job_models, Some(vec![job(&["b"])]));
+	}
+
+	#[tokio::test]
 	async fn rejects_unknown_methods_and_bad_params() {
 		let (app, _data) = app();
 		let unknown = app.dispatch("nope", Value::Null).await.unwrap_err();

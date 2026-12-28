@@ -2274,6 +2274,9 @@ export type CoderModelSettings = {
 	 *  (ADR 0139). Empty = not chosen yet. Absent on write = leave
 	 *  the saved list alone. */
 	model_list?: SubagentModelPick[] | null;
+	/** The models for each kind of work handed off (ADR 0150). Absent on
+	 *  write = leave the saved ones alone. */
+	job_models?: JobModels[] | null;
 	/** Effective standard-model slug the next round-trip will use,
 	 *  after the runner's fallback chain (active provider's pick →
 	 *  HF pick → hardcoded default). Read-only: filled by the
@@ -2298,6 +2301,13 @@ export type CoderProviderLock = { kind: 'hf' } | { kind: 'user'; id: string };
 /** Provider and optional model slug for `task` sub-agents. Mirrors
  *  `moon_protocol::coder_models::SubagentModelPick`. */
 export type SubagentModelPick = { provider: CoderProviderLock; model: string };
+
+/** A kind of work an agent hands off (ADR 0150). Mirrors
+ *  `moon_protocol::coder_models::ModelJob`. */
+export type ModelJob = 'coding' | 'research' | '3d' | 'images' | 'visuals';
+
+/** The models for one kind of work, the preferred one first. */
+export type JobModels = { job: ModelJob; models: SubagentModelPick[] };
 
 /** Result of `coder_probe_provider`. Mirrors
  *  `moon_protocol::coder_models::ProviderProbeResult`. */

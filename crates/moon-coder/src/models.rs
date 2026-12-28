@@ -35,7 +35,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use moon_protocol::coder_models::{
-	CoderProviderConfig, CoderProviderLock, ProviderKind, ProviderModelSummary, RouterModel, SubagentModelPick,
+	CoderProviderConfig, CoderProviderLock, JobModels, ModelJob, ProviderKind, ProviderModelSummary, RouterModel,
+	SubagentModelPick,
 };
 use tokio::sync::RwLock;
 
@@ -156,6 +157,8 @@ pub struct CoderModels {
 	/// [`CoderProviderConfig::subagent_model`]). `None` means
 	/// sub-agents inherit the parent session's route.
 	pub subagent_model: Option<SubagentModelPick>,
+	/// The models for each kind of work handed off (ADR 0150).
+	pub job_models: Vec<JobModels>,
 	/// The models the user chooses from (ADR 0139); empty until they
 	/// make the list theirs. An agent starts sessions with these only.
 	pub model_list: Arc<Vec<SubagentModelPick>>,
@@ -176,6 +179,7 @@ impl Default for CoderModels {
 			rotation: Arc::new(Vec::new()),
 			reasoning_effort: None,
 			subagent_model: None,
+			job_models: Vec::new(),
 			model_list: Arc::new(Vec::new()),
 		}
 	}
@@ -448,6 +452,29 @@ impl CoderModels {
 				})
 			}
 		}
+	}
+
+	/// The model the user prefers for `job`: the first on their list for it
+	/// whose account can answer. `claude_code` says whether a Claude plan will
+	/// do, which runs whole sessions but no `task` sub-agent. `None` when
+	/// nothing fits, and the caller goes on as without a job.
+	pub fn model_for_job(&self, job: ModelJob, claude_code: bool) -> Option<SessionModel> {
+		let listed = self.job_models.iter().find(|listed| listed.job == job)?;
+		listed.models.iter().find_map(|pick| {
+			let model = pick.model.trim().to_owned();
+			let CoderProviderLock::User { id } = &pick.provider else {
+				return Some(SessionModel { provider: None, model });
+			};
+			let account = self.providers.iter().find(|account| account.id == *id)?;
+			let can_answer = match account.kind {
+				ProviderKind::ClaudeCode => claude_code,
+				_ => crate::offered_models::is_ready(account),
+			};
+			can_answer.then(|| SessionModel {
+				provider: Some(id.clone()),
+				model,
+			})
+		})
 	}
 
 	/// `SESSION_MODEL` override for a `task` sub-agent under the
@@ -928,6 +955,57 @@ mod tests {
 		assert_eq!(models.standard(), "claude");
 		models.providers[0].standard_model = "opus".into();
 		assert_eq!(models.standard(), "opus");
+	}
+
+	#[test]
+	fn a_job_goes_to_the_first_listed_model_that_can_answer() {
+		let account = |id: &str, kind: ProviderKind, has_api_key: bool| CoderProviderConfig {
+			id: id.into(),
+			label: id.into(),
+			kind,
+			base_url: format!("https://{id}.example"),
+			standard_model: String::new(),
+			cheap_model: String::new(),
+			payload_cap_mb: None,
+			subagent_model: None,
+			has_api_key,
+		};
+		let pick = |id: &str, model: &str| SubagentModelPick {
+			provider: CoderProviderLock::User { id: id.into() },
+			model: model.into(),
+		};
+		let models = CoderModels {
+			providers: vec![
+				account("claude", ProviderKind::ClaudeCode, false),
+				account("signed-out", ProviderKind::ChatGpt, false),
+				account("chatgpt", ProviderKind::ChatGpt, true),
+			],
+			job_models: vec![
+				JobModels {
+					job: ModelJob::Coding,
+					models: vec![pick("claude", "sonnet"), pick("chatgpt", "sol")],
+				},
+				JobModels {
+					job: ModelJob::ThreeD,
+					models: vec![pick("gone", "x"), pick("signed-out", "x"), pick("chatgpt", " astra ")],
+				},
+				JobModels {
+					job: ModelJob::Images,
+					models: vec![pick("claude", "opus")],
+				},
+			],
+			..CoderModels::default()
+		};
+		let chosen = |job, claude_code| {
+			let model = models.model_for_job(job, claude_code)?;
+			Some((model.provider?, model.model))
+		};
+		let found = |account: &str, model: &str| Some((account.to_owned(), model.to_owned()));
+		assert_eq!(chosen(ModelJob::Coding, true), found("claude", "sonnet"));
+		assert_eq!(chosen(ModelJob::Coding, false), found("chatgpt", "sol"));
+		assert_eq!(chosen(ModelJob::ThreeD, false), found("chatgpt", "astra"));
+		assert_eq!(chosen(ModelJob::Images, false), None);
+		assert_eq!(chosen(ModelJob::Research, true), None);
 	}
 
 	#[tokio::test]

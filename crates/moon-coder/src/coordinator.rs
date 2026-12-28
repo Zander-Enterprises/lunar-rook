@@ -102,8 +102,9 @@ pub(crate) fn spawn_worker_tool_definition(offered: &[OfferedModel]) -> ToolDefi
 				},
 				"model": {
 					"type": "string",
-					"description": format!("Optional. The model the worker runs on, by name. One of: {}. Omit for the one new chats start with. Set it whenever the user asked for a particular model.", describe(offered))
+					"description": format!("Optional. The model the worker runs on, by name. One of: {}. Omit it unless the user asked for a particular model: then `job` decides, or else it is the one new chats start with.", describe(offered))
 				},
+				"job": crate::subagent::job_schema(),
 				"base_branch": {
 					"type": "string",
 					"description": "Optional existing branch to base the worker on instead of the default branch. A local branch, or a remote one DWIM-created locally the way `git switch` does. Useful for 'continue this PR' or 'work on top of colleague's branch' tasks. Omit for a fresh branch off the default."

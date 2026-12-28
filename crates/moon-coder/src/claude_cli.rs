@@ -39,23 +39,37 @@ const DROPPED_ENV: [&str; 4] = [
 
 static STATUS: Mutex<Option<HashMap<String, (Instant, bool)>>> = Mutex::new(None);
 
-/// The model names Claude Code resolves to its current versions. Any
-/// full model id works too.
-pub(crate) fn model_aliases() -> Vec<ProviderModelSummary> {
-	["opus", "sonnet", "haiku"]
-		.map(|alias| ProviderModelSummary {
-			id: alias.to_owned(),
-			owned_by: None,
-			name: None,
-			context_length: None,
-			pricing_in_per_million: None,
-			pricing_out_per_million: None,
-			supports_image_input: Some(true),
-			description: None,
-			reasoning_levels: None,
-			default_reasoning_level: None,
-		})
-		.to_vec()
+/// The names Claude Code resolves to its current versions.
+pub(crate) const NEWEST: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+
+/// The models to choose from on a Claude plan. First the newest, then single
+/// versions, for who wants to stay on one. Claude Code has no list to ask for.
+pub(crate) fn models() -> Vec<ProviderModelSummary> {
+	[
+		("fable", None),
+		("opus", None),
+		("sonnet", None),
+		("haiku", None),
+		("claude-fable-5-2", Some("Claude Fable 5.2")),
+		("claude-opus-5-6", Some("Claude Opus 5.6")),
+		("claude-opus-5-5", Some("Claude Opus 5.5")),
+		("claude-opus-5", Some("Claude Opus 5")),
+		("claude-sonnet-5-6", Some("Claude Sonnet 5.6")),
+		("claude-haiku-5-5", Some("Claude Haiku 5.5")),
+	]
+	.map(|(id, name)| ProviderModelSummary {
+		id: id.to_owned(),
+		owned_by: None,
+		name: name.map(str::to_owned),
+		context_length: None,
+		pricing_in_per_million: None,
+		pricing_out_per_million: None,
+		supports_image_input: Some(true),
+		description: None,
+		reasoning_levels: None,
+		default_reasoning_level: None,
+	})
+	.to_vec()
 }
 
 /// `program` with every pipe open, killed when dropped.

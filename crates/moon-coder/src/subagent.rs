@@ -341,7 +341,7 @@ pub struct Subagent {
 	/// environment. Nested sub-agents share the same handle.
 	pub force_host_bash: Arc<std::sync::atomic::AtomicBool>,
 	/// Who answers before one of its commands runs on the host (ADR
-	/// 0138): the parent session's asker, so the owner is asked in the
+	/// 0142): the parent session's asker, so the owner is asked in the
 	/// parent's panel. Empty when the parent has none.
 	pub host_asker: crate::tools::HostAsker,
 }
@@ -618,6 +618,7 @@ async fn run_subagent_in_dir(
 		reasoning_effort: None,
 		model_override: None,
 		notes: Vec::new(),
+		claude_code: None,
 		archived: false,
 	};
 

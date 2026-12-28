@@ -27,10 +27,10 @@ theme: ThemeMode,
  */
 bottom_panel: BottomPanelAppState, 
 /**
- * Whether the files panel (the file tree, at the window's right
- * edge) was open at last shutdown.
+ * Whether the sidebar (projects, files and git, at the window's
+ * left edge) was closed at last shutdown.
  */
-files_panel_visible: boolean, 
+side_panel_hidden: boolean, 
 /**
  * Per-machine coder state — picks up where the user left off
  * without forcing them to navigate the sessions list again.

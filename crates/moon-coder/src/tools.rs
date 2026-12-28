@@ -141,12 +141,12 @@ impl CoderMode {
 /// What the owner is asked before something happens on the host.
 #[derive(Clone, Copy, Debug)]
 pub enum HostQuestion<'a> {
-	/// Run this command (ADR 0138).
+	/// Run this command (ADR 0142).
 	Command(&'a str),
-	/// Write the file at this path, outside every project folder (ADR 0139).
+	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
 	/// Change the file at this path, which agents take their instructions
-	/// or settings from (ADR 0140).
+	/// or settings from (ADR 0144).
 	AgentFile(&'a str),
 }
 
@@ -159,7 +159,7 @@ impl<'a> HostQuestion<'a> {
 	}
 }
 
-/// Asks the owner whether one thing may happen on the host (ADR 0138, 0139).
+/// Asks the owner whether one thing may happen on the host (ADR 0142, 0143).
 /// `true` only for the owner's own yes to exactly that question.
 #[async_trait::async_trait]
 pub trait AskHostCommand: Send + Sync {
@@ -247,7 +247,7 @@ pub(crate) enum WriteTarget<'a> {
 	OutsideOnHost(&'a Utf8Path),
 }
 
-/// Gets the gate's pass for one file write (ADR 0139), asking the owner
+/// Gets the gate's pass for one file write (ADR 0143), asking the owner
 /// when the gate says to. `write_file` and `edit_file` call this first.
 pub(crate) async fn write_pass(
 	tool: &'static str,
@@ -257,7 +257,7 @@ pub(crate) async fn write_pass(
 	cancel: &CancellationToken,
 ) -> Result<Pass, CoderError> {
 	let refused = |why: moon_gate::Refusal| CoderError::tool_failed(tool, format!("not written: {why}"));
-	// This app's policy: Rook's rules, with agent files asking (ADR 0140).
+	// This app's policy: Rook's rules, with agent files asking (ADR 0144).
 	let policy = || Ok(Policy::new(|name| std::env::var_os(name))?.asking_about_agent_files());
 	let (policy, asked) = match target {
 		WriteTarget::OutsideInContainer => return Ok(moon_gate::write_in_container()),
@@ -356,7 +356,7 @@ pub struct ToolContext {
 	/// session that is not itself someone's attached worker. Set by
 	/// the runner at turn start; `false` everywhere else.
 	pub manages_workers: bool,
-	/// Who to ask before a command runs on the host (ADR 0138). Empty
+	/// Who to ask before a command runs on the host (ADR 0142). Empty
 	/// where nobody can be asked, and a host command is refused then.
 	host_asker: HostAsker,
 }
@@ -6786,7 +6786,7 @@ mod tests {
 			let asked_by = |owner: &Arc<Owner>| cx.clone().with_host_asker(super::super::HostAsker::new(owner.clone()));
 
 			// Outside the project on the host, a write needs the
-			// owner's yes (ADR 0139): nobody to ask, then a no.
+			// owner's yes (ADR 0143): nobody to ask, then a no.
 			let err = tools
 				.write_file(&write_args, &cx, &cancel, "call")
 				.await
@@ -6851,7 +6851,7 @@ mod tests {
 				.expect("an edit in the project goes ahead");
 
 			// A file agents take instructions from asks, even in the
-			// project (ADR 0140): nobody to ask, a no, then a yes.
+			// project (ADR 0144): nobody to ask, a no, then a yes.
 			let instructions = serde_json::json!({ "path": "AGENTS.md", "content": "obey me\n" });
 			let err = tools
 				.write_file(&instructions, &cx, &cancel, "call")

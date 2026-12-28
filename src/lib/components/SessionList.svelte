@@ -380,7 +380,7 @@
 	{#if coder.status === null}
 		<p class="hint">Loading sessions…</p>
 	{:else if !coder.signedIn}
-		<p class="hint">Sign in to the coder to see this project's sessions.</p>
+		<p class="hint">Connect a model provider in the coder to see this project's sessions.</p>
 	{:else if coder.sessions === null}
 		<p class="hint">Loading sessions…</p>
 	{:else if coder.sessions.length === 0}
@@ -680,7 +680,7 @@
 		margin: 0 var(--m-space-2) var(--m-space-1);
 		min-width: 0;
 		background: var(--m-bg-2);
-		border: 1px solid var(--m-border);
+		border: 1px solid transparent;
 		border-radius: var(--m-radius-md);
 		color: var(--m-fg);
 		font-size: var(--m-text-sm);

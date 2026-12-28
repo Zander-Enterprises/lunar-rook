@@ -1,7 +1,7 @@
 //! Which file writes need the owner's yes. The owner's rule: a write inside
 //! the project folder goes ahead, a write anywhere else on the PC asks first,
 //! and what the other rules refuse is refused in both.
-//! See specs/decisions/0139-writes-ask-outside-the-project.md.
+//! See specs/decisions/0143-writes-ask-outside-the-project.md.
 
 use std::path::{Path, PathBuf};
 

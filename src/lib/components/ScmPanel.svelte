@@ -1058,23 +1058,6 @@
 						vs {compareLabel}
 					</button>
 				{/if}
-				{#if changeCount > 0 || workspace.scmFilterOn}
-					<button
-						type="button"
-						class="changes-badge"
-						class:active={workspace.scmFilterOn}
-						title={workspace.scmFilterOn
-							? `${changeCount} change${changeCount === 1 ? '' : 's'} (click to show all files)`
-							: `${changeCount} change${changeCount === 1 ? '' : 's'} (click to filter to changes only)`}
-						aria-label={workspace.scmFilterOn
-							? `Showing ${changeCount} changes — click to show all files`
-							: `${changeCount} changes — click to filter`}
-						aria-pressed={workspace.scmFilterOn}
-						onclick={() => workspace.toggleScmFilter()}
-					>
-						{changeCount}
-					</button>
-				{/if}
 			</div>
 		</div>
 	{/if}
@@ -1508,7 +1491,7 @@
 		min-height: var(--m-control-h);
 		max-height: 240px;
 		padding: 5px var(--m-space-2);
-		border: 1px solid var(--m-border);
+		border: 1px solid transparent;
 		border-radius: var(--m-radius-md);
 		background: var(--m-bg-2);
 		color: var(--m-fg);
@@ -1773,53 +1756,6 @@
 			transform: rotate(360deg);
 		}
 	}
-	/* Pill badge in the header next to the branch name. Always
-	   carries the change count; visible iff the user has changes
-	   *or* the filter is on (so a count of 0 with the filter
-	   active still surfaces the toggle for "go back to all").
-	   Filled means the changes-only filter is driving the tree —
-	   matches the `vs main` pill's "accent fill = active" rule,
-	   so both toggles read the same way. The inactive state is a
-	   hollow accent ring ("all files shown — click to filter"). */
-	.changes-badge {
-		appearance: none;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		min-width: 20px;
-		height: 20px;
-		padding: 0 6px;
-		border: none;
-		border-radius: var(--m-radius-pill);
-		background: var(--m-accent-tint);
-		color: var(--m-accent);
-		font: inherit;
-		font-size: var(--m-text-xs);
-		font-weight: 600;
-		line-height: 1;
-		cursor: pointer;
-		font-variant-numeric: tabular-nums;
-		flex-shrink: 0;
-		margin-left: 2px;
-	}
-	.changes-badge:hover {
-		background: color-mix(in srgb, var(--m-accent) 24%, transparent);
-	}
-	.changes-badge:focus-visible {
-		outline: 1px solid var(--m-accent);
-		outline-offset: 1px;
-	}
-	.changes-badge.active {
-		background: var(--m-accent);
-		/* `--m-bg` flips between near-black (dark theme) and
-		   near-white (light theme), so it always contrasts well
-		   against the accent fill — saves us inventing a new
-		   token just for this badge. */
-		color: var(--m-bg);
-	}
-	.changes-badge.active:hover {
-		background: var(--m-accent-strong);
-	}
 	/* Compare-against-default-branch pill, sitting next to the
 	   change-count badge in the SCM header. Inactive state is a
 	   muted outlined pill ("vs main" — click to compare); active
@@ -1929,8 +1865,8 @@
 		padding: 0 var(--m-space-3);
 		border: none;
 		border-radius: var(--m-radius-md);
-		background: var(--m-accent);
-		color: var(--m-bg);
+		background: var(--m-bg-3);
+		color: var(--m-fg);
 		font: inherit;
 		font-size: var(--m-text-sm);
 		font-weight: 600;

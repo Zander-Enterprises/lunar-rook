@@ -1,6 +1,6 @@
-# ADR 0139: A file write goes ahead inside the project and asks first outside it
+# ADR 0143: A file write goes ahead inside the project and asks first outside it
 
-Builds on [ADR 0137](0137-ask-first-gate-from-rook.md) (the gate crate) and [ADR 0138](0138-commands-ask-on-the-host.md) (commands ask on the host).
+Builds on [ADR 0141](0141-ask-first-gate-from-rook.md) (the gate crate) and [ADR 0142](0142-commands-ask-on-the-host.md) (commands ask on the host).
 
 ## Context
 
@@ -20,7 +20,7 @@ Rook's rules judge a path from a folder that exists. For a write outside the pro
 
 **Both write tools get a pass first** (`pass_for_write` and `write_pass` in `tools.rs`). The probe for "is the container running" is made once and its answer is handed to the write, so the place that was judged is the place that is written. Before this change the write probed again by itself, and a container that stopped in between would have sent an unasked write to the host.
 
-**The question** uses the card and the asker of ADR 0138, with its own wording ("Write this file on your PC, outside the project?") and the whole path. What counts as a yes, who is asked, and that an agent cannot answer for the owner are the same.
+**The question** uses the card and the asker of ADR 0142, with its own wording ("Write this file on your PC, outside the project?") and the whole path. What counts as a yes, who is asked, and that an agent cannot answer for the owner are the same.
 
 **What no yes allows**, inside the project and outside it, is what Rook's rules refuse:
 
@@ -41,8 +41,9 @@ Rook's rules judge a path from a folder that exists. For a write outside the pro
 - **The gap between the pass and the write.** Rook closed it by writing the bytes itself through the folder it held open. Here the tool writes by path after the pass, so a path swapped in that moment (for example by a command running in the container at the same time) is written unjudged.
 - **The rules run on the async runtime.** Judging a write walks parts of the home folder; the coder test suite went from about 11 to 22 seconds. It is not moved to a blocking thread yet.
 - **Linux only.** `moon-gate` uses `openat2` and `/proc/self/fd`, and `moon-coder` now depends on it, so the workspace no longer builds on macOS.
+- **Claude Code turns do not go through the gate**, so their file edits follow Claude Code's own rules (see [ADR 0142](0142-commands-ask-on-the-host.md), "What is not done").
 - **Reads are not gated.** `read_file`, `list_dir` and `grep` still read anything, a key included.
-- **MCP servers, the turn-end formatter commands, and the browser and web tools** are as ADR 0138 left them.
+- **MCP servers, the turn-end formatter commands, and the browser and web tools** are as ADR 0142 left them.
 - **Not tested in a running app.** The rule, both tools and the card's wording are tested; nobody has clicked the card.
 
 ## Rejected alternatives

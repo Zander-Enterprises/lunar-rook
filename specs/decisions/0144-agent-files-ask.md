@@ -1,6 +1,6 @@
-# ADR 0140: A write to an agent's instruction or settings file asks instead of being refused
+# ADR 0144: A write to an agent's instruction or settings file asks instead of being refused
 
-Changes one point of [ADR 0139](0139-writes-ask-outside-the-project.md), which kept Rook's refusal.
+Changes one point of [ADR 0143](0143-writes-ask-outside-the-project.md), which kept Rook's refusal.
 
 ## Context
 

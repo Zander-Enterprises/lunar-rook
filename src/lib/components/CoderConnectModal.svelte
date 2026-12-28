@@ -47,7 +47,7 @@
 			<button type="button" class="close" aria-label="Close" onclick={close}>×</button>
 		</header>
 		<p class="lede">
-			Open the verification page and enter the code below to grant moon-ide access to Inference Providers and your
+			Open the verification page and enter the code below to grant Rook IDE access to Inference Providers and your
 			private buckets.
 		</p>
 		{#if code}

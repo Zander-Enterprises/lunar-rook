@@ -311,7 +311,7 @@
 		{:else if !status || !status.running}
 			<div class="status"><span class="dot" aria-hidden="true"></span><span>The local bridge isn't running</span></div>
 			<p class="hint">
-				It starts with a release build of moon-ide. In a dev session, run
+				It starts with a release build of Rook IDE. In a dev session, run
 				<code>moon-bridge serve --web-root companion/dist</code>, then reopen this dialog.
 			</p>
 		{:else}

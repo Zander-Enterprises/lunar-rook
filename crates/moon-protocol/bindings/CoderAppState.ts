@@ -110,4 +110,8 @@ reasoning_effort?: string | null,
 /**
  * See [`crate::coder_models::CoderModelSettings::subagent_model`].
  */
-subagent_model?: SubagentModelPick | null, };
+subagent_model?: SubagentModelPick | null, 
+/**
+ * See [`crate::coder_models::CoderModelSettings::model_list`].
+ */
+model_list?: Array<SubagentModelPick>, };

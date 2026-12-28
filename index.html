@@ -3,7 +3,7 @@
 	<head>
 		<meta charset="UTF-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>moon-ide</title>
+		<title>Rook IDE</title>
 		<!--
 			Apply the last-resolved theme before the body parses so the
 			inline splash below paints in the right palette. The JS app
@@ -30,12 +30,12 @@
 		-->
 		<style>
 			:root {
-				background: #0d1017;
-				color: #d6dcec;
+				background: #000;
+				color: #ededed;
 			}
 			:root.light {
-				background: #fafbfd;
-				color: #16192a;
+				background: #fff;
+				color: #171717;
 			}
 			html,
 			body,
@@ -46,7 +46,7 @@
 				width: 100%;
 			}
 			body {
-				font-family: -apple-system, 'Inter', system-ui, 'Segoe UI', Roboto, sans-serif;
+				font-family: 'Geist', system-ui, 'Segoe UI', Roboto, sans-serif;
 			}
 			.moon-boot-splash {
 				width: 100%;
@@ -61,30 +61,30 @@
 				font-size: 22px;
 				font-weight: 600;
 				letter-spacing: -0.01em;
-				color: #8a93ab;
+				color: #a1a1a1;
 			}
 			:root.light .moon-boot-splash .wordmark {
-				color: #5e6885;
+				color: #5c5c5c;
 			}
 			.moon-boot-splash .bar {
 				width: 140px;
 				height: 2px;
-				background: #232a3d;
+				background: #262626;
 				border-radius: 1px;
 				overflow: hidden;
 			}
 			:root.light .moon-boot-splash .bar {
-				background: #d6dbe6;
+				background: #e5e5e5;
 			}
 			.moon-boot-splash .bar-fill {
 				display: block;
 				width: 40%;
 				height: 100%;
-				background: #7ea3ff;
+				background: #fafafa;
 				animation: moon-boot-slide 1.2s ease-in-out infinite;
 			}
 			:root.light .moon-boot-splash .bar-fill {
-				background: #4360c8;
+				background: #171717;
 			}
 			@keyframes moon-boot-slide {
 				0% {
@@ -109,7 +109,7 @@
 	<body>
 		<div id="app">
 			<div class="moon-boot-splash" aria-hidden="true">
-				<div class="wordmark">moon-ide</div>
+				<div class="wordmark">Rook IDE</div>
 				<div class="bar"><span class="bar-fill"></span></div>
 			</div>
 		</div>

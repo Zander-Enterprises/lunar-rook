@@ -1,7 +1,7 @@
 //! The ask-first gate, brought over from Rook: its rules for what an agent may
 //! do on this PC. A tool call is judged here, and only this crate can make the
 //! `Pass` that allows one. When it can't tell what a call would do, it refuses.
-//! Nothing calls it yet: see specs/decisions/0137-ask-first-gate-from-rook.md.
+//! Nothing calls it yet: see specs/decisions/0141-ask-first-gate-from-rook.md.
 
 pub mod call;
 mod changes;
@@ -236,7 +236,7 @@ pub struct Policy {
 	places: Places,
 	/// A write to a file agents take their instructions or settings from
 	/// asks the owner instead of being refused. Rook refused them all; see
-	/// specs/decisions/0140-agent-files-ask.md.
+	/// specs/decisions/0144-agent-files-ask.md.
 	agent_files_ask: bool,
 	/// Lets a call for a path outside the folder go on to the other rules, so
 	/// that a test can show what they, or the sandbox, hold back by themselves.

@@ -44,7 +44,15 @@
 		},
 		"icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico", "icons/icon.png"],
 		"category": "DeveloperTool",
-		"shortDescription": "Team-specialized IDE",
-		"longDescription": "moon-ide — a team-specialized IDE built around Tauri, Svelte, and a Rust core."
+		"shortDescription": "Rook IDE, a team-specialized IDE",
+		"longDescription": "Rook IDE — a team-specialized IDE built around Tauri, Svelte, and a Rust core.",
+		"linux": {
+			"deb": {
+				"desktopTemplate": "linux/app.desktop"
+			},
+			"rpm": {
+				"desktopTemplate": "linux/app.desktop"
+			}
+		}
 	}
 }

@@ -45,7 +45,7 @@ use std::net::{IpAddr, SocketAddr};
 use clap::{Parser, Subcommand};
 
 #[derive(Parser, Debug)]
-#[command(name = "moon-bridge", version, about = "moon-ide mobile companion bridge")]
+#[command(name = "moon-bridge", version, about = "Rook IDE mobile companion bridge")]
 struct Args {
 	#[command(subcommand)]
 	command: Command,
@@ -53,7 +53,7 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-	/// List the moon-ide workspaces found on this machine and whether
+	/// List the Rook IDE workspaces found on this machine and whether
 	/// each one is currently running.
 	List {
 		/// Emit machine-readable JSON instead of the human table.
@@ -480,7 +480,7 @@ fn print_json(found: &[discovery::DiscoveredWorkspace]) {
 
 fn print_table(found: &[discovery::DiscoveredWorkspace], workspaces_dir: &camino::Utf8Path) {
 	if found.is_empty() {
-		println!("No moon-ide workspaces found under {workspaces_dir}");
+		println!("No Rook IDE workspaces found under {workspaces_dir}");
 		return;
 	}
 

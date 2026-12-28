@@ -41,6 +41,7 @@
 
 <div class="welcome">
 	<div class="card">
+		<img src="/lunar-rook.svg" alt="" width="96" height="96" />
 		<h1>{workspace.workspaceName ?? 'Rook IDE'}</h1>
 		{#if hasFolders}
 			<p class="subtitle">No file open.</p>

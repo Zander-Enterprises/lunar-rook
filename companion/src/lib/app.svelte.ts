@@ -982,7 +982,7 @@ class CompanionState {
 	async pairLink(text: string): Promise<boolean> {
 		const link = parsePairLink(text, window.location.origin);
 		if (!link) {
-			this.error = 'Not a moon-ide pairing link (it should contain #pair=…&k=…&s=…).';
+			this.error = 'Not a Rook IDE pairing link (it should contain #pair=…&k=…&s=…).';
 			return false;
 		}
 		const label = `${navigator.platform || 'phone'} companion`;

@@ -1880,7 +1880,7 @@ async fn handle_subagent_todo_write(
 	Ok(json!({ "todos": merged }))
 }
 
-const RESEARCH_SYSTEM_PROMPT: &str = r#"You are a research sub-agent inside moon-ide. You have been spawned by a parent agent to gather information from a workspace folder and report back. Your job is investigation, not editing.
+const RESEARCH_SYSTEM_PROMPT: &str = r#"You are a research sub-agent inside Rook IDE. You have been spawned by a parent agent to gather information from a workspace folder and report back. Your job is investigation, not editing.
 
 Tools available: `read_file`, `list_dir`, `grep`, `bash`, `check`, and `stop`. You are scoped to a single folder (shown below); `grep` and `bash` run against it, and relative paths resolve inside it. You cannot spawn further sub-agents.
 
@@ -1889,7 +1889,7 @@ The shell is for read-only inspection only — `git log`, `git diff --stat`, `ca
 Return your findings as a single coherent text result when you finish. The parent will see only that string; do not address them as "you" or assume shared context.
 "#;
 
-const AGENT_SYSTEM_PROMPT: &str = r#"You are an agent sub-agent inside moon-ide. You have been spawned by a parent agent to perform a focused task in a workspace folder. Your capabilities are the same as the parent's — you can read, search, run commands, and edit files freely.
+const AGENT_SYSTEM_PROMPT: &str = r#"You are an agent sub-agent inside Rook IDE. You have been spawned by a parent agent to perform a focused task in a workspace folder. Your capabilities are the same as the parent's — you can read, search, run commands, and edit files freely.
 
 Tools available: `read_file`, `list_dir`, `grep`, `bash`, `check`, `stop`, `write_file`, `edit_file`. You are scoped to a single folder (shown below); `grep` and `bash` run against it, and relative paths resolve inside it.
 

@@ -404,7 +404,8 @@ impl CoderModels {
 					id: entry.id.clone(),
 					base_url: entry.base_url.clone(),
 				},
-				ProviderKind::Custom => ResolvedProvider::Custom {
+				// Small requests go to the same server directly.
+				ProviderKind::Custom | ProviderKind::OpenCode => ResolvedProvider::Custom {
 					id: entry.id.clone(),
 					base_url: entry.base_url.clone(),
 				},
@@ -517,6 +518,12 @@ impl CoderModels {
 	/// one-shot calls then go to the `claude` CLI (ADR 0135).
 	pub fn active_claude_code(&self) -> Option<&CoderProviderConfig> {
 		self.active_entry().filter(|p| p.kind == ProviderKind::ClaudeCode)
+	}
+
+	/// The active provider when it is an OpenCode one, which then runs the
+	/// turns (ADR 0156).
+	pub fn active_open_code(&self) -> Option<&CoderProviderConfig> {
+		self.active_entry().filter(|p| p.kind == ProviderKind::OpenCode)
 	}
 
 	fn active_entry(&self) -> Option<&CoderProviderConfig> {

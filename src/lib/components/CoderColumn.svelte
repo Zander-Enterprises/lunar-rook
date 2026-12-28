@@ -7,7 +7,7 @@
 	import SessionList from './SessionList.svelte';
 
 	const waiting = $derived((coder.sessions ?? []).filter((s) => coder.current.isSessionAwaitingInput(s.id)).length);
-	const alone = $derived(screen.current === 'chat');
+	const alone = $derived(screen.isChat);
 	const showChat = $derived(alone || coder.sideTab === 'chat');
 </script>
 

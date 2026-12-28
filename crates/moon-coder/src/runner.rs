@@ -64,6 +64,7 @@ use serde_json::json;
 
 mod claude_code;
 mod claude_tools;
+mod opencode;
 
 /// Rewinding truncates moon-ide's transcript, which Claude Code's own
 /// session wouldn't follow (ADR 0135).
@@ -1109,6 +1110,7 @@ impl Session {
 				model_override: None,
 				notes: Vec::new(),
 				claude_code: None,
+				open_code: None,
 				archived: false,
 			},
 			session_dir: None,
@@ -1136,6 +1138,7 @@ impl Session {
 			worktree_branch: self.header.worktree_branch.clone(),
 			committed_branch: self.header.committed_branch.clone(),
 			orchestrator_session_id: self.header.orchestrator_session_id.clone(),
+			open_code: self.header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: self.header.archived,
@@ -3218,6 +3221,7 @@ impl CoderHandle {
 			};
 			target.is_some_and(|p| p.kind == moon_protocol::coder_models::ProviderKind::ClaudeCode)
 		};
+		rt.session.lock().await.header.open_code = None;
 		if !to_claude {
 			// Its own transcript won't know what comes next. Going back
 			// starts a new one there, handed this conversation as text.
@@ -3589,6 +3593,7 @@ impl CoderHandle {
 				));
 			}
 		}
+		opencode::start_anew(&rt).await;
 		let header = rt.session.lock().await.header.clone();
 		if header.claude_code.is_some() {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
@@ -3638,6 +3643,7 @@ impl CoderHandle {
 				));
 			}
 		}
+		opencode::start_anew(&rt).await;
 		let header = rt.session.lock().await.header.clone();
 		if header.claude_code.is_some() {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
@@ -3820,6 +3826,7 @@ impl CoderHandle {
 				));
 			}
 		}
+		opencode::start_anew(&rt).await;
 		let header = rt.session.lock().await.header.clone();
 		if header.claude_code.is_some() {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
@@ -4478,6 +4485,7 @@ impl CoderHandle {
 			worktree_branch: header.worktree_branch,
 			committed_branch: header.committed_branch,
 			orchestrator_session_id: header.orchestrator_session_id,
+			open_code: header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
@@ -4541,6 +4549,7 @@ impl CoderHandle {
 			worktree_branch: header.worktree_branch,
 			committed_branch: header.committed_branch,
 			orchestrator_session_id: header.orchestrator_session_id,
+			open_code: header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
@@ -4841,6 +4850,7 @@ impl CoderHandle {
 			worktree_branch: header.worktree_branch.clone(),
 			committed_branch: header.committed_branch.clone(),
 			orchestrator_session_id: header.orchestrator_session_id.clone(),
+			open_code: header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
@@ -5275,6 +5285,7 @@ impl CoderHandle {
 		// Reap any MCP server instances (headless browsers) the
 		// session owned.
 		self.state.tools.mcp().drop_session_connections(&id).await;
+		opencode::forget(&self.state.coder_sessions_dir, &id);
 		// Drop the runtime entry (and cancel its in-flight turn,
 		// if any). Other sessions in the same folder keep running.
 		let removed = fs.runtimes.write().await.remove(&id);
@@ -7666,7 +7677,11 @@ fn spawn_turn_loop(
 					};
 					// A session on a Claude plan runs its turn in the
 					// `claude` CLI instead (ADR 0135).
-					let delegated = claude_code::delegated_provider(&state, &rt_for_turn).await;
+					let open_code = opencode::provider_of(&state, &rt_for_turn).await;
+					let delegated = match &open_code {
+						Some(_) => None,
+						None => claude_code::delegated_provider(&state, &rt_for_turn).await,
+					};
 					// Only the first run_turn call gets the resume tool
 					// calls; subsequent loop iterations (steer drains
 					// after an abort) start fresh.
@@ -7692,6 +7707,18 @@ fn spawn_turn_loop(
 					let turn = async {
 						if let Some(service) = &service {
 							host_command::allow_cloud(&state, &rt_for_turn, &sink_for_turn, &source, service, &cancel_outer).await?;
+						}
+						if let Some(provider_id) = &open_code {
+							let stop = cancel_outer.clone();
+							return opencode::run_opencode_turn(
+								&state,
+								&rt_for_turn,
+								&folder_for_turn,
+								&sink_for_turn,
+								stop,
+								provider_id,
+							)
+							.await;
 						}
 						match &delegated {
 							Some(provider_id) => {
@@ -13683,24 +13710,17 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
 	bytes
 }
 
-/// `true` iff `base_url`'s host is loopback or `.local`. Used to
+/// Whether `base_url` is on a computer of the user's own. Used to
 /// decide whether a user provider without an API key should still
 /// count as "signed in" — local llama.cpp / Ollama / vLLM
 /// instances are routinely run without auth, and forcing the user
 /// to "configure a key" before the panel would let them send a
-/// message would be the wrong UX. Non-local hosts (OpenRouter,
-/// anything reachable from the network) still require a key.
-///
-/// The check is conservative: we extract the host between the
-/// scheme and the first path / port separator and only accept
-/// `localhost`, `127.0.0.1`, `::1`, or a `.local` mDNS suffix.
-/// Anything else — including `0.0.0.0` (which a misconfigured
-/// server might bind to) — gets treated as remote.
+/// message would be the wrong UX. Any other host still requires a key.
 pub(crate) fn is_local_base_url(base_url: &str) -> bool {
-	let after_scheme = base_url.split_once("://").map(|(_, rest)| rest).unwrap_or(base_url);
-	let host_end = after_scheme.find(['/', ':', '?', '#']).unwrap_or(after_scheme.len());
-	let host = &after_scheme[..host_end];
-	matches!(host, "localhost" | "127.0.0.1" | "::1") || host.ends_with(".local")
+	if base_url.contains("://") {
+		return cloud::is_own_computer(base_url);
+	}
+	cloud::is_own_computer(&format!("http://{base_url}"))
 }
 
 pub(crate) fn estimate_completion_tokens(response: &AssistantResponse) -> u32 {
@@ -14943,6 +14963,7 @@ mod tests {
 			model_override: None,
 			notes: Vec::new(),
 			claude_code: None,
+			open_code: None,
 			archived: false,
 		}
 	}
@@ -16518,6 +16539,7 @@ mod tests {
 			model_override: None,
 			notes: Vec::new(),
 			claude_code: None,
+			open_code: None,
 			archived: false,
 		};
 		for i in 0..4usize {

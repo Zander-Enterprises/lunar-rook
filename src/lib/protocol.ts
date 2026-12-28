@@ -1229,7 +1229,7 @@ export type CoderAppState = {
  * in the user's own `claude` CLI, there is no key, and `base_url` is the
  * command (ADR 0135).
  */
-export type ProviderKind = 'custom' | 'open_router' | 'anthropic' | 'chat_gpt' | 'gemini' | 'claude_code';
+export type ProviderKind = 'custom' | 'open_router' | 'anthropic' | 'chat_gpt' | 'gemini' | 'claude_code' | 'open_code';
 
 /** A started ChatGPT device-code sign-in. Mirrors `moon_protocol::coder_models::ChatGptDeviceCode`. */
 export type ChatGptDeviceCode = {
@@ -2181,6 +2181,8 @@ export type CoderSessionSummary = {
 	committed_branch?: string | null;
 	/** The coordinator that spawned this session, for a worker. */
 	orchestrator_session_id?: string | null;
+	/** Its turns run in OpenCode (ADR 0156). */
+	open_code?: boolean;
 	/**
 	 * True when the session's newest conversational record is a
 	 * persisted turn error — the last turn failed and nothing has

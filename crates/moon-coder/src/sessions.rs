@@ -216,6 +216,8 @@ pub struct SessionHeader {
 	/// later turn does too, resuming the same Claude Code session
 	/// (ADR 0135).
 	pub claude_code: Option<ClaudeCodeSession>,
+	/// The same for OpenCode, which keeps its own copy (ADR 0156).
+	pub open_code: Option<OpenCodeSession>,
 	/// User archived this session to get finished conversations out of
 	/// the main list without deleting them. Cleared automatically if a
 	/// new message is sent to the session.
@@ -228,6 +230,15 @@ pub struct ClaudeCodeSession {
 	/// Provider whose sign-in runs the turns.
 	pub provider_id: String,
 	/// Claude Code's own session id, resumed by the next turn.
+	pub session_id: String,
+}
+
+/// The OpenCode side of a session (`SessionHeader::open_code`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCodeSession {
+	/// The account whose server answers.
+	pub provider_id: String,
+	/// OpenCode's own session id, resumed by the next turn.
 	pub session_id: String,
 }
 
@@ -343,6 +354,9 @@ impl Serialize for SessionHeader {
 		if let Some(v) = &self.claude_code {
 			map.serialize_entry("claude_code", v)?;
 		}
+		if let Some(v) = &self.open_code {
+			map.serialize_entry("open_code", v)?;
+		}
 		if let Some(v) = &self.worktree_root {
 			map.serialize_entry("worktree_root", v)?;
 		}
@@ -406,6 +420,8 @@ impl<'de> Deserialize<'de> for SessionHeader {
 			#[serde(default)]
 			claude_code: Option<ClaudeCodeSession>,
 			#[serde(default)]
+			open_code: Option<OpenCodeSession>,
+			#[serde(default)]
 			worktree_root: Option<String>,
 			#[serde(default)]
 			worktree_branch: Option<String>,
@@ -440,6 +456,7 @@ impl<'de> Deserialize<'de> for SessionHeader {
 			model_override: raw.model_override,
 			notes: raw.notes,
 			claude_code: raw.claude_code,
+			open_code: raw.open_code,
 			archived: raw.archived,
 		})
 	}
@@ -1849,6 +1866,9 @@ pub struct SessionSummary {
 	/// activity that a coordinator launched apart from the user's own.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub orchestrator_session_id: Option<String>,
+	/// Its turns run in OpenCode (ADR 0156).
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub open_code: bool,
 	/// True when the newest *conversational* record is a persisted
 	/// turn error (`moon_error`) — i.e. the session's last turn
 	/// failed and nothing has been said since. Lets the sessions
@@ -2308,6 +2328,7 @@ pub async fn load_summary(path: &Utf8Path) -> Result<SessionSummary, CoderError>
 				worktree_branch: header.worktree_branch,
 				committed_branch: header.committed_branch,
 				orchestrator_session_id: header.orchestrator_session_id,
+				open_code: header.open_code.is_some(),
 				last_error: summary.1,
 				interrupted: summary.2,
 				archived: header.archived,
@@ -2325,6 +2346,7 @@ pub async fn load_summary(path: &Utf8Path) -> Result<SessionSummary, CoderError>
 		worktree_branch: header.worktree_branch,
 		committed_branch: header.committed_branch,
 		orchestrator_session_id: header.orchestrator_session_id,
+		open_code: header.open_code.is_some(),
 		last_error,
 		interrupted,
 		archived: header.archived,
@@ -3339,6 +3361,7 @@ mod tests {
 			model_override: None,
 			notes: Vec::new(),
 			claude_code: None,
+			open_code: None,
 			archived: false,
 		}
 	}

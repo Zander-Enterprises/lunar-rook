@@ -3,17 +3,20 @@
 	// then the inbox, which opens a tab. All the same size and packed to the
 	// left, so none moves when the screen changes the bar's width.
 	import type { Component } from 'svelte';
+	import { showOpenCode } from '../openCode.svelte';
 	import { screen, type ScreenId } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import CodeIcon from './icons/CodeIcon.svelte';
 	import CommentIcon from './icons/CommentIcon.svelte';
 	import NotesIcon from './icons/NotesIcon.svelte';
+	import OpenCodeIcon from './icons/OpenCodeIcon.svelte';
 	import InboxButton from './InboxButton.svelte';
 	import WorkspaceMenu from './WorkspaceMenu.svelte';
 
 	const ITEMS: readonly { id: ScreenId; label: string; Icon: Component<{ size?: number }> }[] = [
 		{ id: 'editor', label: 'Editor', Icon: CodeIcon },
 		{ id: 'chat', label: 'Chat', Icon: CommentIcon },
+		{ id: 'opencode', label: 'OpenCode', Icon: OpenCodeIcon },
 		{ id: 'notes', label: 'Notes', Icon: NotesIcon },
 	];
 </script>
@@ -27,7 +30,7 @@
 			title={label}
 			aria-label={label}
 			aria-current={screen.current === id ? 'page' : undefined}
-			onclick={() => screen.show(id)}
+			onclick={() => (id === 'opencode' ? void showOpenCode() : screen.show(id))}
 		>
 			<Icon size={15} />
 		</button>

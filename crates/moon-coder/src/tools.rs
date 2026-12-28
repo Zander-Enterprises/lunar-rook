@@ -2961,6 +2961,22 @@ impl ToolRegistry {
 		}))
 	}
 
+	/// Whether a program in the sandbox may write the file at the absolute `path`
+	/// without asking: it is in an open project and not one that agents take
+	/// instructions from, or it is the sandbox's own.
+	pub(crate) async fn sandbox_writes_freely(&self, path: &Utf8Path) -> bool {
+		let folders = self.workspaces.folders().await;
+		let Some((folder, below)) = match_bound_folder_root(&folders, path) else {
+			return has_its_own(path);
+		};
+		let policy = Policy::new(|name| std::env::var_os(name));
+		let verdict = policy.and_then(|policy| {
+			let policy = policy.asking_about_agent_files();
+			policy.judge_write_in_project(Path::new(&folder.folder.path), &below)
+		});
+		matches!(verdict, Ok(ProjectWrite::Write(_)))
+	}
+
 	/// Gets the gate's pass for a write another program will make on the
 	/// host, at the absolute `path`: Claude Code, which never writes in
 	/// the container (ADR 0146). Inside a bound folder it is judged as a
@@ -3014,7 +3030,7 @@ impl ToolRegistry {
 		Ok((write_pass(tool, cx, target, tool_call_id, cancel).await?, in_container))
 	}
 
-	async fn write_file(
+	pub(crate) async fn write_file(
 		&self,
 		args: &Value,
 		cx: &ToolContext,

@@ -30,4 +30,4 @@
  * - [`Self::ClaudeCode`] — a Claude plan; turns are delegated to
  *   the user's own `claude` CLI (ADR 0135).
  */
-export type ProviderKind = "custom" | "open_router" | "anthropic" | "chat_gpt" | "gemini" | "claude_code";
+export type ProviderKind = "custom" | "open_router" | "anthropic" | "chat_gpt" | "gemini" | "claude_code" | "open_code";

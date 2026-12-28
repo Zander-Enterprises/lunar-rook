@@ -2280,6 +2280,10 @@ export type CoderModelSettings = {
 	/** The models for each kind of work handed off (ADR 0150). Absent on
 	 *  write = leave the saved ones alone. */
 	job_models?: JobModels[] | null;
+	/** What ships with the app, for these accounts (ADR 0152): holds for
+	 *  a job that isn't in `job_models`, and while `model_list` is empty.
+	 *  Read-only. */
+	defaults?: ModelDefaults | null;
 	/** Effective standard-model slug the next round-trip will use,
 	 *  after the runner's fallback chain (active provider's pick →
 	 *  HF pick → hardcoded default). Read-only: filled by the
@@ -2329,6 +2333,10 @@ export type ModelJob = 'coding' | 'research' | '3d' | 'images' | 'visuals';
 
 /** The models for one kind of work, the preferred one first. */
 export type JobModels = { job: ModelJob; models: SubagentModelPick[] };
+
+/** The models that ship with the app. Mirrors
+ *  `moon_protocol::coder_models::ModelDefaults`. */
+export type ModelDefaults = { name: string; model_list: SubagentModelPick[]; job_models: JobModels[] };
 
 /** Result of `coder_probe_provider`. Mirrors
  *  `moon_protocol::coder_models::ProviderProbeResult`. */

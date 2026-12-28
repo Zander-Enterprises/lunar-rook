@@ -43,6 +43,7 @@ mod request_compression;
 pub mod runner;
 mod sandbox;
 pub mod sessions;
+pub mod shipped_models;
 mod skills;
 pub mod slack;
 pub mod subagent;

@@ -16,6 +16,7 @@
 	import { pathPicker } from './lib/pathPicker.svelte';
 	import RemoteStatusOverlay from './lib/components/RemoteStatusOverlay.svelte';
 	import CoderColumn from './lib/components/CoderColumn.svelte';
+	import NotesScreen from './lib/components/NotesScreen.svelte';
 	import ResizeHandle from './lib/components/ResizeHandle.svelte';
 	import BottomPanel from './lib/components/BottomPanel.svelte';
 	import { workspace } from './lib/state.svelte';
@@ -550,7 +551,7 @@
 	     middle, the agent on the right. On the Chat screen the agent has
 	     the middle to itself; the editor and the terminals are hidden,
 	     not unmounted, so they are as they were on the way back. -->
-	<div class="app">
+	<div class="app" inert={screen.current === 'notes'}>
 		{#if workspace.sidePanelVisible}
 			<aside class="sidebar" bind:this={sidebarEl} style:width="{sidebarWidth.px}px">
 				<Sidebar onPickFolder={pickFolder} />
@@ -626,6 +627,9 @@
 			</aside>
 		{/if}
 	</div>
+	{#if screen.current === 'notes'}
+		<NotesScreen />
+	{/if}
 	<BrowserFrames />
 	<ImageLightbox />
 	<LinkMenu />

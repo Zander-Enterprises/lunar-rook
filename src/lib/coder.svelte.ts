@@ -1911,8 +1911,8 @@ export class CoderPanelState {
 	}
 
 	togglePanel(): void {
-		// The Chat screen is the panel; there is nothing to hide.
-		if (screen.current === 'chat') {
+		// The Chat screen is the panel, and the Notes screen covers it.
+		if (screen.current !== 'editor') {
 			return;
 		}
 		this.setPanelVisible(!this.panelVisible);

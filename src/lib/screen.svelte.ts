@@ -4,7 +4,7 @@
 // To add one: name it here, give it a button in `NavBar.svelte`, and say
 // what it shows in `App.svelte` and `Sidebar.svelte`.
 
-const SCREENS = ['editor', 'chat'] as const;
+const SCREENS = ['editor', 'chat', 'notes'] as const;
 export type ScreenId = (typeof SCREENS)[number];
 
 const KEY = 'moon-screen';

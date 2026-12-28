@@ -3,11 +3,12 @@
 	// sidebar: the inbox is where a working session starts, so its
 	// count is always in view.
 	import { inbox } from '../inbox.svelte';
+	import { screen } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import { INBOX_PATH } from '../util/inboxPath';
 	import InboxIcon from './icons/InboxIcon.svelte';
 
-	const active = $derived(workspace.activePath === INBOX_PATH);
+	const active = $derived(screen.current === 'editor' && workspace.activePath === INBOX_PATH);
 	const counts = $derived(inbox.counts);
 	const total = $derived(counts.unread + counts.review + counts.watched);
 	const summary = $derived(
@@ -31,13 +32,14 @@
 
 <style>
 	.inbox-button {
+		position: relative;
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		gap: 6px;
-		min-width: 28px;
-		height: 28px;
-		padding: 0 6px;
+		flex: none;
+		width: 32px;
+		height: 26px;
+		padding: 0;
 		border: 0;
 		border-radius: var(--m-radius-md);
 		background: transparent;
@@ -51,8 +53,16 @@
 		background: var(--m-bg-3);
 		color: var(--m-fg);
 	}
+	/* On the corner, so a count does not change the button's size. */
 	.badge {
-		font-size: var(--m-text-xs);
+		position: absolute;
+		top: 0;
+		left: 20px;
+		padding: 0 2px;
+		border-radius: var(--m-radius-pill);
+		background: var(--m-bg);
+		font-size: 10px;
+		line-height: 12px;
 		font-weight: 600;
 		font-variant-numeric: tabular-nums;
 	}

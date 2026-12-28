@@ -3761,8 +3761,11 @@ dependencies = [
 name = "moon-sandbox"
 version = "0.0.0"
 dependencies = [
+ "camino",
  "libc",
+ "moon-core",
  "tempfile",
+ "tokio",
 ]
 
 [[package]]

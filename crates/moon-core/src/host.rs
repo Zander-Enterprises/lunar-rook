@@ -2600,9 +2600,7 @@ impl WorkspaceHost for LocalHost {
 /// the SCM panel renders the all-default case as a bare "no
 /// branch" label with no count badges.
 fn run_git_branch(root: &Utf8Path) -> GitBranchInfo {
-	use std::process::Command;
-
-	let name = Command::new("git")
+	let name = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -2613,7 +2611,7 @@ fn run_git_branch(root: &Utf8Path) -> GitBranchInfo {
 		.map(|s| s.trim().to_owned())
 		.filter(|s| !s.is_empty());
 
-	let head_short_sha = Command::new("git")
+	let head_short_sha = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-parse", "--short", "HEAD"])
@@ -2644,7 +2642,7 @@ fn run_git_branch(root: &Utf8Path) -> GitBranchInfo {
 	// switches to count-less Sync Changes. Cheap to call — no
 	// network, just a ref lookup.
 	let upstream_tracked = has_upstream
-		&& Command::new("git")
+		&& crate::git::command()
 			.arg("-C")
 			.arg(root.as_std_path())
 			.args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
@@ -2682,7 +2680,7 @@ fn run_git_branch(root: &Utf8Path) -> GitBranchInfo {
 	// for the UI in those cases; the user can still hit Sync to
 	// push, and a follow-up fetch from a named remote will fill
 	// the counts in.
-	let (ahead, behind) = Command::new("git")
+	let (ahead, behind) = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-list", "--count", "--left-right", "HEAD...@{u}"])
@@ -2785,9 +2783,7 @@ fn run_git_branch(root: &Utf8Path) -> GitBranchInfo {
 /// shortened to the local name; a slash in a *local* branch name
 /// (`moon/feature`) is kept intact.
 fn resolve_previous_branch(root: &Utf8Path) -> Option<String> {
-	use std::process::Command;
-
-	let name = Command::new("git")
+	let name = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-parse", "--abbrev-ref", "@{-1}"])
@@ -2809,7 +2805,7 @@ fn resolve_previous_branch(root: &Utf8Path) -> Option<String> {
 	// must keep.
 	let stripped = match name.split_once('/') {
 		Some((_, short))
-			if Command::new("git")
+			if crate::git::command()
 				.arg("-C")
 				.arg(root.as_std_path())
 				.args(["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{name}")])
@@ -2848,9 +2844,7 @@ fn resolve_previous_branch(root: &Utf8Path) -> Option<String> {
 /// set, and neither fallback ref resolves — the SCM panel hides
 /// its "Update from <main>" button in that case.
 fn resolve_default_remote_ref(root: &Utf8Path) -> Option<String> {
-	use std::process::Command;
-
-	let symbolic = Command::new("git")
+	let symbolic = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"])
@@ -2864,7 +2858,7 @@ fn resolve_default_remote_ref(root: &Utf8Path) -> Option<String> {
 		return symbolic;
 	}
 	for candidate in ["origin/main", "origin/master"] {
-		let exists = Command::new("git")
+		let exists = crate::git::command()
 			.arg("-C")
 			.arg(root.as_std_path())
 			.args(["rev-parse", "--verify", "--quiet", candidate])
@@ -2883,9 +2877,7 @@ fn resolve_default_remote_ref(root: &Utf8Path) -> Option<String> {
 /// `behind` counter uses; reports `0` on any failure (no HEAD,
 /// missing ref, git unavailable).
 fn count_behind(root: &Utf8Path, remote_ref: &str) -> u32 {
-	use std::process::Command;
-
-	Command::new("git")
+	crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-list", "--count", &format!("HEAD..{remote_ref}")])
@@ -2905,9 +2897,7 @@ fn count_behind(root: &Utf8Path, remote_ref: &str) -> u32 {
 /// re-delete work that landed on the default after the branch's base.
 /// Empty on any failure (no merge-base, missing ref, git unavailable).
 fn run_git_base_numstat(root: &Utf8Path, remote_ref: &str) -> Vec<GitBaseCheckFile> {
-	use std::process::Command;
-
-	let out = Command::new("git")
+	let out = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -3042,13 +3032,13 @@ fn git_command(target: &ShellTarget, root: &Utf8Path) -> std::process::Command {
 
 	match target {
 		ShellTarget::Host => {
-			let mut cmd = Command::new("git");
+			let mut cmd = crate::git::command();
 			cmd.arg("-C").arg(root.as_std_path());
 			cmd
 		}
 		ShellTarget::Container { container_name, .. } => {
 			let Some(server_root) = target.translate_path(root) else {
-				let mut cmd = Command::new("git");
+				let mut cmd = crate::git::command();
 				cmd.arg("-C").arg(root.as_std_path());
 				return cmd;
 			};
@@ -3825,9 +3815,7 @@ fn run_git_diff_summary(root: &Utf8Path) -> String {
 /// the untracked pass downstream still produces a useful summary
 /// for the "first commit" case.
 fn run_git_diff_summary_tracked(root: &Utf8Path) -> String {
-	use std::process::Command;
-
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -3857,11 +3845,9 @@ struct UntrackedSummary {
 /// because the summary is best-effort context for an LLM, not a
 /// load-bearing signal.
 fn collect_untracked_summary_entries(root: &Utf8Path) -> Vec<UntrackedSummary> {
-	use std::process::Command;
-
 	const BINARY_PROBE: usize = 8_000;
 
-	let listing = Command::new("git")
+	let listing = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["ls-files", "--others", "--exclude-standard", "-z"])
@@ -4087,9 +4073,7 @@ fn cap_summary_at_char_boundary(text: String, cap: usize) -> String {
 /// fast-forward, network down, …) so the user gets git's own
 /// actionable hint.
 fn run_git_push(root: &Utf8Path) -> MoonResult<()> {
-	use std::process::Command;
-
-	let name = Command::new("git")
+	let name = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -4116,7 +4100,7 @@ fn run_git_push(root: &Utf8Path) -> MoonResult<()> {
 			// `main`). The SCM panel routes such branches to
 			// `git_publish_branch` instead, but we guard here too so a
 			// direct `git_push` call can never do the wrong thing.
-			let tracked = Command::new("git")
+			let tracked = crate::git::command()
 				.arg("-C")
 				.arg(root.as_std_path())
 				.args(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
@@ -4138,9 +4122,7 @@ fn run_git_push(root: &Utf8Path) -> MoonResult<()> {
 /// merge-conflict messages reach the user without us second-
 /// guessing their wording.
 fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()> {
-	use std::process::Command;
-
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(args)
@@ -4185,8 +4167,6 @@ fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()>
 /// a concurrent `git merge --abort` racing the read — by the
 /// next refresh tick the consistent post-abort state lands.
 fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
-	use std::process::Command;
-
 	let merge_head_path = root.join(".git").join("MERGE_HEAD");
 	let merge_head_raw = match std::fs::read_to_string(merge_head_path.as_std_path()) {
 		Ok(s) => s,
@@ -4207,7 +4187,7 @@ fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
 	// "undefined" placeholder when there's no resolvable name,
 	// which we'd rather fall through to the short SHA fallback
 	// for.
-	let merging_ref = Command::new("git")
+	let merging_ref = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["name-rev", "--name-only", "--no-undefined", &merge_head])
@@ -4224,7 +4204,7 @@ fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
 			// back the raw long SHA so the panel still has
 			// something to render.
 			Some(
-				Command::new("git")
+				crate::git::command()
 					.arg("-C")
 					.arg(root.as_std_path())
 					.args(["rev-parse", "--short", &merge_head])
@@ -4263,9 +4243,7 @@ fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
 /// no unmerged entries) — same "render no badges" fallback
 /// `read_git_merge_state` relies on.
 fn list_unmerged_paths(root: &Utf8Path) -> Vec<String> {
-	use std::process::Command;
-
-	let output = match Command::new("git")
+	let output = match crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["ls-files", "--unmerged", "-z"])
@@ -4306,9 +4284,7 @@ fn list_unmerged_paths(root: &Utf8Path) -> Vec<String> {
 /// commits yet, git unavailable). Synchronous; runs on the
 /// blocking pool via `git_head_commit_message`.
 fn run_git_head_commit_message(root: &Utf8Path) -> String {
-	use std::process::Command;
-
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["log", "-1", "--pretty=%B"])
@@ -4332,10 +4308,8 @@ fn run_git_head_commit_message(root: &Utf8Path) -> String {
 /// Returns empty vec on any failure (no repo, no commits, git
 /// unavailable).
 fn run_git_log(root: &Utf8Path, limit: u32) -> Vec<CommitEntry> {
-	use std::process::Command;
-
 	let limit = limit.clamp(1, 200);
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args([
@@ -4380,11 +4354,9 @@ fn run_git_log(root: &Utf8Path, limit: u32) -> Vec<CommitEntry> {
 /// `parent_sha`; every file reads as a pure addition. Returns `None`
 /// when the commit doesn't exist, isn't a repo, or git is unavailable.
 fn run_git_revert(root: &Utf8Path, sha: &str) -> MoonResult<()> {
-	use std::process::Command;
-
 	// `rev-list --parents` prints the commit followed by its parents;
 	// a merge commit needs `-m 1` to say which side to undo.
-	let parents = Command::new("git")
+	let parents = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-list", "--parents", "-n", "1", sha])
@@ -4406,8 +4378,6 @@ fn run_git_revert(root: &Utf8Path, sha: &str) -> MoonResult<()> {
 }
 
 fn run_git_commit_diff(root: &Utf8Path, sha: &str) -> Option<CommitDiff> {
-	use std::process::Command;
-
 	// Validate the commit SHA is a 40-char hex string before passing
 	// it to git — mirrors `is_safe_rev` so we never feed git a
 	// flag-shaped string.
@@ -4419,7 +4389,7 @@ fn run_git_commit_diff(root: &Utf8Path, sha: &str) -> Option<CommitDiff> {
 	// commit this exits non-zero; we treat that as "no parent" and
 	// leave `parent_sha` empty so the frontend renders every file as
 	// a pure addition.
-	let parent = Command::new("git")
+	let parent = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-parse", &format!("{sha}^")])
@@ -4432,7 +4402,7 @@ fn run_git_commit_diff(root: &Utf8Path, sha: &str) -> Option<CommitDiff> {
 	};
 
 	// Grab the subject for the banner.
-	let subject_output = Command::new("git")
+	let subject_output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["log", "-1", "--pretty=%s", sha])
@@ -4465,7 +4435,7 @@ fn run_git_commit_diff(root: &Utf8Path, sha: &str) -> Option<CommitDiff> {
 /// deletions and additions reported as such rather than as renames.
 /// Both revisions must already be validated: they go to git as is.
 fn run_git_diff_entries(root: &Utf8Path, base: &str, head: &str) -> MoonResult<Vec<GitStatusEntry>> {
-	let diff = std::process::Command::new("git")
+	let diff = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -4496,7 +4466,7 @@ fn run_git_diff_numstat(
 	base: &str,
 	head: &str,
 ) -> MoonResult<std::collections::HashMap<String, Option<(u32, u32)>>> {
-	let diff = std::process::Command::new("git")
+	let diff = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -4533,7 +4503,7 @@ fn parse_diff_numstat_z(buf: &[u8]) -> std::collections::HashMap<String, Option<
 /// `git merge-base <a> <b>` as a full SHA. Unrelated histories and
 /// unknown revisions are errors: the caller has no diff to show.
 fn run_git_merge_base(root: &Utf8Path, a: &str, b: &str) -> MoonResult<String> {
-	let output = std::process::Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["merge-base", a, b])
@@ -4601,9 +4571,7 @@ fn run_git_diff_patch(root: &Utf8Path) -> String {
 /// on the combined output being non-empty whenever there's
 /// anything at all to commit.
 fn run_git_diff_head(root: &Utf8Path) -> String {
-	use std::process::Command;
-
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -4629,13 +4597,11 @@ fn run_git_diff_head(root: &Utf8Path) -> String {
 /// is part of the commit without us shovelling raw bytes into the
 /// prompt.
 fn append_untracked_synthesised_patches(root: &Utf8Path, combined: &mut String, cap: usize) {
-	use std::process::Command;
-
 	// `-z` so paths with spaces / quotes survive a single `\0` split
 	// without git applying its quote-escape pass. `--exclude-standard`
 	// drops `.gitignore`-matched paths so we don't slurp in the
 	// dev's `node_modules/`.
-	let listing = Command::new("git")
+	let listing = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["ls-files", "--others", "--exclude-standard", "-z"])
@@ -4741,13 +4707,12 @@ fn cap_patch_at_newline(combined: String, cap: usize) -> String {
 /// or the snapshot fails; `None` when not a repo / no commits / git
 /// unavailable. Only writes objects.
 fn run_git_snapshot_baseline(root: &Utf8Path) -> Option<String> {
-	use std::process::Command;
 	use std::sync::atomic::{AtomicU64, Ordering};
 
 	static NEXT: AtomicU64 = AtomicU64::new(0);
 
 	let git_stdout = |args: &[&str], index: Option<&std::path::Path>| -> Option<String> {
-		let mut cmd = Command::new("git");
+		let mut cmd = crate::git::command();
 		cmd.arg("-C").arg(root.as_std_path()).args(args);
 		if let Some(index) = index {
 			cmd.env("GIT_INDEX_FILE", index);
@@ -4783,11 +4748,10 @@ fn run_git_snapshot_baseline(root: &Utf8Path) -> Option<String> {
 /// nothing changed, not a repo, or git unavailable. `commit_sha`
 /// must have been validated by `is_safe_rev` before calling.
 fn run_git_diff_against(root: &Utf8Path, commit_sha: &str, files: &[String]) -> String {
-	use std::process::Command;
 	if files.is_empty() {
 		return String::new();
 	}
-	let mut cmd = Command::new("git");
+	let mut cmd = crate::git::command();
 	cmd.arg("-C").arg(root.as_std_path()).arg(NO_OPTIONAL_LOCKS);
 	cmd.args(["diff", commit_sha, "--no-color", "--"]);
 	for f in files {
@@ -4806,8 +4770,7 @@ fn run_git_diff_against(root: &Utf8Path, commit_sha: &str, files: &[String]) -> 
 /// verbatim — auth failures, invalid URLs, network errors surface
 /// the actionable hint without us re-wrapping it.
 fn run_git_clone(url: &str, dest: &Utf8Path) -> MoonResult<()> {
-	use std::process::Command;
-	let output = Command::new("git").args(["clone", url, dest.as_str()]).output();
+	let output = crate::git::command().args(["clone", url, dest.as_str()]).output();
 	match output {
 		Ok(o) if o.status.success() => Ok(()),
 		Ok(o) => {
@@ -4824,8 +4787,7 @@ fn run_git_clone(url: &str, dest: &Utf8Path) -> MoonResult<()> {
 /// doesn't exist (git init does this natively). Errors propagate
 /// git's stderr verbatim.
 fn run_git_init(path: &Utf8Path) -> MoonResult<()> {
-	use std::process::Command;
-	let output = Command::new("git").args(["init", path.as_str()]).output();
+	let output = crate::git::command().args(["init", path.as_str()]).output();
 	match output {
 		Ok(o) if o.status.success() => Ok(()),
 		Ok(o) => {
@@ -4852,12 +4814,11 @@ fn run_git_init(path: &Utf8Path) -> MoonResult<()> {
 /// hung fetch park a worker indefinitely.
 async fn run_git_fetch_quiet(root: &Utf8Path, what: &[&str]) -> MoonResult<()> {
 	use std::process::Stdio;
-	use tokio::process::Command;
 	use tokio::time::{timeout, Duration};
 
 	const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 
-	let mut cmd = Command::new("git");
+	let mut cmd = tokio::process::Command::from(crate::git::command());
 	cmd.arg("-C")
 		.arg(root.as_std_path())
 		.args(["fetch", "--quiet", "--no-tags"])
@@ -5057,7 +5018,7 @@ async fn forgejo_pr_head(remote: &ForgeRemote, branch: &str, number: Option<u32>
 /// the head doesn't have → every comment on it goes "lost").
 async fn git_show_at(root: &Utf8Path, rev: &str, path: &str) -> Option<String> {
 	let spec = format!("{}:{}", rev, path.replace('\\', "/"));
-	let output = tokio::process::Command::new("git")
+	let output = tokio::process::Command::from(crate::git::command())
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg("show")
@@ -5310,9 +5271,7 @@ async fn run_branch_list(root: &Utf8Path, pr_scope: PrListScope) -> MoonResult<B
 /// whitespace and the occasional control character. The default
 /// branch is force-included past the recency cap (see the body).
 fn run_branch_list_local(root: &Utf8Path) -> Vec<BranchListEntry> {
-	use std::process::Command;
-
-	let current = Command::new("git")
+	let current = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -5322,7 +5281,7 @@ fn run_branch_list_local(root: &Utf8Path) -> Vec<BranchListEntry> {
 		.and_then(|o| String::from_utf8(o.stdout).ok())
 		.map(|s| s.trim().to_owned());
 
-	let output = match Command::new("git")
+	let output = match crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args([
@@ -5390,14 +5349,12 @@ fn run_branch_list_local(root: &Utf8Path) -> Vec<BranchListEntry> {
 /// ref without the local branch). Returns `None` when no default
 /// can be resolved or the local branch is absent.
 fn resolve_default_local_branch(root: &Utf8Path) -> Option<String> {
-	use std::process::Command;
-
 	let remote_ref = resolve_default_remote_ref(root)?;
 	let name = remote_ref.strip_prefix("origin/").unwrap_or(&remote_ref);
 	if name.is_empty() {
 		return None;
 	}
-	let exists = Command::new("git")
+	let exists = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{name}")])
@@ -5411,9 +5368,7 @@ fn resolve_default_local_branch(root: &Utf8Path) -> Option<String> {
 /// default branch's row when it fell outside the recency-capped
 /// listing. Mirrors the field layout of [`run_branch_list_local`].
 fn run_branch_list_local_one(root: &Utf8Path, name: &str, current: Option<&str>) -> Option<BranchListEntry> {
-	use std::process::Command;
-
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args([
@@ -5711,7 +5666,7 @@ async fn run_git_existing_pr_url(root: &Utf8Path) -> Option<String> {
 	// SCM panel's `prUrl` derived value, applied server-side so we
 	// don't spawn `gh` for branches we'd never link to anyway.
 	let remote = detect_forge_remote(root)?;
-	let branch = std::process::Command::new("git")
+	let branch = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -5994,9 +5949,7 @@ fn run_branch_switch(root: &Utf8Path, target: &BranchSwitchTarget) -> MoonResult
 ///
 /// Invoked from the blocking pool; everything inside is synchronous.
 fn run_git_restore(root: &Utf8Path, paths: &[Utf8PathBuf]) -> MoonResult<()> {
-	use std::process::Command;
-
-	let mut cmd = Command::new("git");
+	let mut cmd = crate::git::command();
 	cmd
 		.arg("-C")
 		.arg(root.as_std_path())
@@ -6038,9 +5991,7 @@ fn run_git_restore(root: &Utf8Path, paths: &[Utf8PathBuf]) -> MoonResult<()> {
 ///
 /// Invoked from the blocking pool.
 fn run_git_blame(root: &Utf8Path, path: &Utf8PathBuf) -> MoonResult<Option<GitFileBlame>> {
-	use std::process::Command;
-
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -6128,13 +6079,11 @@ fn reject_uncontained_path(op: &str, path: &Utf8Path) -> MoonResult<Utf8PathBuf>
 /// treats both as "leave the row unticked". Invoked from the
 /// blocking pool.
 fn run_git_blob_sha(root: &Utf8Path, path: &Utf8PathBuf) -> Option<String> {
-	use std::process::Command;
-
 	let abs = root.join(path);
 	if !abs.as_std_path().is_file() {
 		return None;
 	}
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg("hash-object")
@@ -6176,8 +6125,6 @@ fn is_full_sha(rev: &str) -> bool {
 /// Invoked from the blocking pool. `rev` has already been
 /// validated by [`is_safe_rev`].
 fn run_git_ref_content(root: &Utf8Path, rev: &str, path: &Utf8PathBuf) -> MoonResult<Option<String>> {
-	use std::process::Command;
-
 	// `<rev>:<path>` uses forward slashes regardless of host OS —
 	// git's pathspec grammar isn't the platform's. The path is
 	// already workspace-relative + UTF-8 so the conversion is
@@ -6188,7 +6135,7 @@ fn run_git_ref_content(root: &Utf8Path, rev: &str, path: &Utf8PathBuf) -> MoonRe
 	// after `--` as pathspecs rather than as rev-parse inputs, and
 	// the blob would come back empty.
 	let spec = format!("{}:{}", rev, path.as_str().replace('\\', "/"));
-	let output = Command::new("git")
+	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg("show")
@@ -6231,8 +6178,6 @@ fn run_git_ref_content(root: &Utf8Path, rev: &str, path: &Utf8PathBuf) -> MoonRe
 ///
 /// Invoked from the blocking pool.
 fn run_git_default_branch_diff(root: &Utf8Path) -> Option<BranchDiffStatus> {
-	use std::process::Command;
-
 	// Resolve the default-branch remote ref the same way the
 	// existing `git_branch` does, so the toggle's enabled-state
 	// in the SCM panel matches the data we'd actually return.
@@ -6241,7 +6186,7 @@ fn run_git_default_branch_diff(root: &Utf8Path) -> Option<BranchDiffStatus> {
 	// Bail early when HEAD is detached — there's no meaningful
 	// "branch" to compare and the merge-base call would just
 	// hand us HEAD itself.
-	let head_branch = Command::new("git")
+	let head_branch = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -6261,7 +6206,7 @@ fn run_git_default_branch_diff(root: &Utf8Path) -> Option<BranchDiffStatus> {
 		return None;
 	}
 
-	let merge_base = Command::new("git")
+	let merge_base = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["merge-base", "HEAD", &default_ref])
@@ -6285,7 +6230,7 @@ fn run_git_default_branch_diff(root: &Utf8Path) -> Option<BranchDiffStatus> {
 	// `--no-renames` keeps the parser flat: a rename comes through
 	// as `D <old>\0A <new>` instead of the two-path `R<NN>` record,
 	// the same discipline the regular porcelain pipeline uses.
-	let diff = Command::new("git")
+	let diff = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -6302,7 +6247,7 @@ fn run_git_default_branch_diff(root: &Utf8Path) -> Option<BranchDiffStatus> {
 		return None;
 	}
 	let mut entries = parse_diff_name_status_z(&diff.stdout);
-	let untracked = Command::new("git")
+	let untracked = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
@@ -6391,10 +6336,8 @@ fn parse_diff_name_status_z(buf: &[u8]) -> Vec<GitStatusEntry> {
 /// name (the typical fork-PR layout, where gh names the local branch
 /// `<owner>/<head>` to avoid colliding with the default branch).
 fn read_branch_upstream(root: &Utf8Path, branch: &str) -> Option<(String, String)> {
-	use std::process::Command;
-
 	let read = |key: &str| -> Option<String> {
-		Command::new("git")
+		crate::git::command()
 			.arg("-C")
 			.arg(root.as_std_path())
 			.args(["config", "--get", &format!("branch.{branch}.{key}")])
@@ -6415,9 +6358,7 @@ fn read_branch_upstream(root: &Utf8Path, branch: &str) -> Option<(String, String
 /// Inlined rather than shared because every existing call site has a
 /// slightly different surrounding shape and the body is tiny.
 fn current_branch_name(root: &Utf8Path) -> Option<String> {
-	use std::process::Command;
-
-	Command::new("git")
+	crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["symbolic-ref", "--quiet", "--short", "HEAD"])
@@ -6441,10 +6382,8 @@ fn current_branch_name(root: &Utf8Path) -> Option<String> {
 /// best-effort: a refused write is swallowed rather than failing the
 /// whole checkout.
 fn normalize_fork_pr_remote_to_ssh(root: &Utf8Path, branch: &str) {
-	use std::process::Command;
-
 	let read = |key: &str| -> Option<String> {
-		Command::new("git")
+		crate::git::command()
 			.arg("-C")
 			.arg(root.as_std_path())
 			.args(["config", "--get", &format!("branch.{branch}.{key}")])
@@ -6471,7 +6410,7 @@ fn normalize_fork_pr_remote_to_ssh(root: &Utf8Path, branch: &str) {
 	}
 
 	// (2) `origin` must be a GitHub SSH URL (SCP-style or ssh://).
-	let Some(origin) = Command::new("git")
+	let Some(origin) = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["config", "--get", "remote.origin.url"])
@@ -6501,7 +6440,7 @@ fn normalize_fork_pr_remote_to_ssh(root: &Utf8Path, branch: &str) {
 	// `git push` honors. Swallow errors: a refused write must not
 	// fail the checkout.
 	for key in ["remote", "pushRemote"] {
-		let _ = Command::new("git")
+		let _ = crate::git::command()
 			.arg("-C")
 			.arg(root.as_std_path())
 			.args(["config", &format!("branch.{branch}.{key}"), &ssh])
@@ -6515,10 +6454,8 @@ fn normalize_fork_pr_remote_to_ssh(root: &Utf8Path, branch: &str) {
 /// missing — every "nothing to link to" case the editor menu
 /// collapses to a disabled item.
 fn run_git_permalink(root: &Utf8Path, rel: &Utf8Path, start_line: u32, end_line: u32) -> Option<GitPermalink> {
-	use std::process::Command;
-
 	let remote = detect_forge_remote(root)?;
-	let sha = Command::new("git")
+	let sha = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.args(["rev-parse", "HEAD"])
@@ -6826,10 +6763,8 @@ fn dir_has_any_entry(path: &std::path::Path) -> bool {
 /// (`--untracked-files=normal`) keeps untracked directories
 /// collapsed to `dir/` records, which we filter out below.
 fn collapsed_ignored_dirs(root: &Utf8Path) -> std::collections::BTreeSet<String> {
-	use std::process::Command;
-
 	let mut out = std::collections::BTreeSet::new();
-	let Ok(output) = Command::new("git")
+	let Ok(output) = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)

@@ -134,13 +134,12 @@ impl Sandbox {
 		args.flags(&["--unshare-all", "--share-net", "--die-with-parent", "--new-session"]);
 		self.system(&mut args);
 		self.home_folder(&mut args);
-		// An outer folder first, or it would cover the one inside it.
+		// An outer folder first, with its locks, or either would cover the one
+		// inside it: a worktree can be in a locked folder of its project.
 		let mut folders = job.folders.to_vec();
 		folders.sort();
 		for folder in &folders {
 			args.mount("--bind", &folder.canonicalize()?, folder);
-		}
-		for folder in &folders {
 			lock(&mut args, folder, job.locked)?;
 		}
 		self.variables(&mut args);

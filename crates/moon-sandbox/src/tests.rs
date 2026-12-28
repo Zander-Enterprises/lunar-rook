@@ -156,6 +156,40 @@ fn a_worktree_brings_its_repository_with_hooks_locked() {
 	assert!(!scene.run_in(&tree, "echo x > .git").0);
 }
 
+/// As the app makes them for workers: inside the project, with Git's relative
+/// links, and here also in a folder that is locked.
+#[test]
+fn a_worktree_inside_its_project_can_be_worked_in() {
+	let scene = Scene::new();
+	let main = scene.home.join("main");
+	fs::create_dir_all(main.join(".agents")).unwrap();
+	git(&main, &["init", "-q"]);
+	let who = ["-c", "user.name=a", "-c", "user.email=a@b"];
+	git(
+		&main,
+		&[&who[..], &["commit", "-q", "--allow-empty", "-m", "x"]].concat(),
+	);
+	for place in [".worktrees/one", ".agents/two"] {
+		git(&main, &["worktree", "add", "-q", "--relative-paths", place]);
+		let tree = main.join(place);
+		for folders in [&[tree.as_path()][..], &[tree.as_path(), main.as_path()][..]] {
+			let run = |line: &str| {
+				let job = Job {
+					folders,
+					locked: &[".agents"],
+					cwd: &tree,
+					program: &["bash", "-c", line],
+				};
+				let output = scene.sandbox.command(&job).unwrap().output().unwrap();
+				output.status.success()
+			};
+			assert!(run("date +%N > a && git add a && git commit -qm y"), "{place}");
+			assert!(!run("echo x > \"$(git rev-parse --git-common-dir)/hooks/pre-commit\""));
+			assert!(!run("echo x > .git"));
+		}
+	}
+}
+
 #[test]
 fn a_worktree_file_that_names_another_folder_brings_nothing() {
 	let scene = Scene::new();

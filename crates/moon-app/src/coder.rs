@@ -160,7 +160,7 @@ pub async fn coder_suggest_branch_name(app: &AppCore, message: String) -> Result
 	let diff = entry.host.git_diff_summary().await.unwrap_or_default();
 	app
 		.coder
-		.suggest_branch_name(&message, &diff)
+		.suggest_branch_name(&entry.folder.path, &message, &diff)
 		.await
 		.map_err(MoonError::from)
 }
@@ -176,7 +176,7 @@ pub async fn coder_suggest_commit_message(app: &AppCore, message: String) -> Res
 	let diff = entry.host.git_diff_patch().await.unwrap_or_default();
 	app
 		.coder
-		.suggest_commit_message(&message, &diff)
+		.suggest_commit_message(&entry.folder.path, &message, &diff)
 		.await
 		.map_err(MoonError::from)
 }
@@ -206,7 +206,8 @@ pub async fn coder_suggest_terminal_command(
 	// Git context is best-effort: a non-git folder (or no active
 	// folder at all) just means the model gets less to work with,
 	// not a hard error — a Ctrl+K request might be a plain `ls`.
-	if let Ok(entry) = app.workspaces.require_active_folder().await {
+	let folder = app.workspaces.require_active_folder().await.ok();
+	if let Some(entry) = &folder {
 		if let Ok(branch) = entry.host.git_branch().await {
 			ctx.git_branch = branch.name.unwrap_or_default();
 		}
@@ -216,7 +217,7 @@ pub async fn coder_suggest_terminal_command(
 	}
 	app
 		.coder
-		.suggest_terminal_command(&request, &ctx)
+		.suggest_terminal_command(folder.as_ref().map(|entry| entry.folder.path.as_str()), &request, &ctx)
 		.await
 		.map_err(MoonError::from)
 }
@@ -1650,6 +1651,16 @@ pub async fn coder_remove_skill(app: &AppCore, name: String) -> Result<Vec<Skill
 	app.coder.remove_skill(&name).map_err(MoonError::from)
 }
 
+/// The projects whose text may go to cloud models (ADR 0154).
+pub async fn coder_cloud_projects(app: &AppCore) -> Result<Vec<String>, MoonError> {
+	Ok(app.coder.cloud_projects())
+}
+
+/// Takes the user's yes for a project back.
+pub async fn coder_forget_cloud_project(app: &AppCore, project: String) -> Result<Vec<String>, MoonError> {
+	app.coder.forget_cloud_project(&project).map_err(MoonError::from)
+}
+
 /// The user's own instructions for the agent in this workspace, as
 /// the settings dialog edits them.
 pub async fn coder_get_workspace_instructions(app: &AppCore) -> Result<String, MoonError> {
@@ -1872,6 +1883,8 @@ crate::commands! {
 	coder_look_for_skills([app] link: String),
 	coder_add_skills([app] paths: Vec<String>),
 	coder_remove_skill([app] name: String),
+	coder_cloud_projects([app]),
+	coder_forget_cloud_project([app] project: String),
 	coder_get_workspace_instructions([app]),
 	coder_set_workspace_instructions([app] text: String),
 	coder_slack_status([app]),

@@ -34,6 +34,7 @@ use tokio::sync::{broadcast, watch, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{Authenticator, DeviceCode, HfIdentity};
+use crate::cloud::{self, CloudProjects, Source};
 use crate::defaults::{
 	EMPTY_RESPONSE_RETRIES, MAX_TURN_ITERATIONS, OUTPUT_CAP_CONTINUATIONS, OUTPUT_CAP_CONTINUATION_PROMPT,
 	PHASE_6_0_SYSTEM_PROMPT,
@@ -1220,6 +1221,14 @@ impl CoderState {
 		no_folder_root().await
 	}
 
+	/// Where the text of a chat in the folder at `path` comes from.
+	async fn source_of(&self, path: &str) -> Source {
+		match self.folder_entry_for(path).await {
+			Some(entry) => Source::Project(cloud::project_of(&entry.folder).to_owned()),
+			None => Source::Project(path.to_owned()),
+		}
+	}
+
 	/// The registry's `folder_for_path`, plus the scratch root: a
 	/// fresh, unregistered entry whose host is a plain
 	/// [`moon_core::LocalHost`] rooted at home. Built on demand
@@ -1382,6 +1391,7 @@ impl CoderHandle {
 		initial_models: CoderModels,
 		terminals: Arc<moon_terminal::TerminalRegistry>,
 	) -> Result<Self, CoderError> {
+		let cloud = CloudProjects::new(coder_sessions_dir.with_file_name("cloud-projects.json").into());
 		let auth = Authenticator::new()?;
 		// Warm the per-provider keyring from the persisted
 		// providers list before the inference client starts
@@ -1400,7 +1410,7 @@ impl CoderHandle {
 			provider.has_api_key = has_credentials(&provider_keys, provider);
 		}
 		let models = models::shared(initial_models);
-		let inference = InferenceClient::new(auth.clone(), models.clone(), provider_keys.clone())?;
+		let inference = InferenceClient::new(auth.clone(), models.clone(), provider_keys.clone(), cloud)?;
 		let web = crate::web::WebClient::new()?;
 		let slack = crate::slack::SlackClient::new(workspaces.id())?;
 		let tools = ToolRegistry::new(
@@ -1452,6 +1462,17 @@ impl CoderHandle {
 	/// already `Arc`-wrapped where it needs to be.
 	pub fn hub_sync(&self) -> crate::hub_sync::HubSync {
 		self.state.hub_sync.clone()
+	}
+
+	/// The projects whose text may go to cloud models (ADR 0154).
+	pub fn cloud_projects(&self) -> Vec<String> {
+		self.state.inference.cloud().list()
+	}
+
+	/// Takes the user's yes for a project back.
+	pub fn forget_cloud_project(&self, project: &str) -> Result<Vec<String>, CoderError> {
+		self.state.inference.cloud().forget(project)?;
+		Ok(self.cloud_projects())
 	}
 
 	/// Workspace id this handle was wired against. Used by the
@@ -2330,7 +2351,12 @@ impl CoderHandle {
 	/// down to the empty string. `NoActiveFolder` is returned by
 	/// the caller if there's no folder bound; this method itself
 	/// doesn't touch the workspace.
-	pub async fn suggest_branch_name(&self, commit_message: &str, diff_summary: &str) -> Result<String, CoderError> {
+	pub async fn suggest_branch_name(
+		&self,
+		folder: &str,
+		commit_message: &str,
+		diff_summary: &str,
+	) -> Result<String, CoderError> {
 		let prompt = build_branch_name_prompt(commit_message, diff_summary);
 		let messages = vec![
 			ChatMessage::System {
@@ -2340,11 +2366,10 @@ impl CoderHandle {
 		];
 		let cheap_model = self.state.models.read().await.cheap().to_owned();
 		let cancel = CancellationToken::new();
-		let response = self
-			.state
-			.inference
-			.chat_completion(&cheap_model, &messages, &[], &cancel)
-			.await?;
+		let source = self.state.source_of(folder).await;
+		let inference = &self.state.inference;
+		let answer = inference.chat_completion(&cheap_model, &messages, &[], &cancel);
+		let response = inference.sending(source, answer).await?;
 		let raw = response.content.unwrap_or_default();
 		let cleaned = sanitise_branch_name(&raw);
 		if cleaned.is_empty() {
@@ -2372,11 +2397,10 @@ impl CoderHandle {
 		];
 		let model = self.state.models.read().await.standard().to_owned();
 		let cancel = CancellationToken::new();
-		let response = self
-			.state
-			.inference
-			.chat_completion(&model, &messages, &[], &cancel)
-			.await?;
+		let source = Source::Elsewhere;
+		let inference = &self.state.inference;
+		let answer = inference.chat_completion(&model, &messages, &[], &cancel);
+		let response = inference.sending(source, answer).await?;
 		crate::pr_groups::parse_response(&response.content.unwrap_or_default(), request).map_err(CoderError::Internal)
 	}
 
@@ -2396,7 +2420,12 @@ impl CoderHandle {
 	///
 	/// Errors when the model call fails or the response sanitises
 	/// down to the empty string.
-	pub async fn suggest_commit_message(&self, existing_message: &str, diff_patch: &str) -> Result<String, CoderError> {
+	pub async fn suggest_commit_message(
+		&self,
+		folder: &str,
+		existing_message: &str,
+		diff_patch: &str,
+	) -> Result<String, CoderError> {
 		let prompt = build_commit_message_prompt(existing_message, diff_patch);
 		let messages = vec![
 			ChatMessage::System {
@@ -2406,11 +2435,10 @@ impl CoderHandle {
 		];
 		let cheap_model = self.state.models.read().await.cheap().to_owned();
 		let cancel = CancellationToken::new();
-		let response = self
-			.state
-			.inference
-			.chat_completion(&cheap_model, &messages, &[], &cancel)
-			.await?;
+		let source = self.state.source_of(folder).await;
+		let inference = &self.state.inference;
+		let answer = inference.chat_completion(&cheap_model, &messages, &[], &cancel);
+		let response = inference.sending(source, answer).await?;
 		let raw = response.content.unwrap_or_default();
 		let cleaned = sanitise_commit_message(&raw);
 		if cleaned.is_empty() {
@@ -2439,6 +2467,7 @@ impl CoderHandle {
 	/// fails or the response sanitises to empty.
 	pub async fn suggest_terminal_command(
 		&self,
+		folder: Option<&str>,
 		request: &str,
 		ctx: &TerminalCommandContext,
 	) -> Result<String, CoderError> {
@@ -2451,11 +2480,13 @@ impl CoderHandle {
 		];
 		let model = self.state.models.read().await.standard().to_owned();
 		let cancel = CancellationToken::new();
-		let response = self
-			.state
-			.inference
-			.chat_completion(&model, &messages, &[], &cancel)
-			.await?;
+		let source = match folder {
+			Some(folder) => self.state.source_of(folder).await,
+			None => Source::Elsewhere,
+		};
+		let inference = &self.state.inference;
+		let answer = inference.chat_completion(&model, &messages, &[], &cancel);
+		let response = inference.sending(source, answer).await?;
 		let raw = response.content.unwrap_or_default();
 		let cleaned = sanitise_terminal_command(&raw);
 		if cleaned.is_empty() {
@@ -7594,7 +7625,28 @@ fn spawn_turn_loop(
 					// calls; subsequent loop iterations (steer drains
 					// after an abort) start fresh.
 					let resume_now = resume.take();
+					let source = state.source_of(folder_for_turn.as_str()).await;
+					let service = match &delegated {
+						Some(id) => Some(
+							state
+								.models
+								.read()
+								.await
+								.provider(id)
+								.map_or("Claude".to_owned(), |p| p.label.clone()),
+						),
+						None => {
+							let model = session_model.clone();
+							crate::models::SESSION_MODEL
+								.scope(model, state.inference.cloud_service())
+								.await
+						}
+					};
+					let cloud = service.as_ref().map(|_| state.inference.cloud().clone());
 					let turn = async {
+						if let Some(service) = &service {
+							host_command::allow_cloud(&state, &rt_for_turn, &sink_for_turn, &source, service, &cancel_outer).await?;
+						}
 						match &delegated {
 							Some(provider_id) => {
 								claude_code::run_claude_code_turn(
@@ -7625,7 +7677,8 @@ fn spawn_turn_loop(
 					let result = crate::models::SESSION_MODEL
 						.scope(
 							session_model,
-							crate::inference::SESSION_REASONING_EFFORT.scope(session_effort, turn),
+							crate::inference::SESSION_REASONING_EFFORT
+								.scope(session_effort, cloud::sending(source.clone(), cloud, turn)),
 						)
 						.await;
 					let flushed_files = flush_format_queue(&state, &format_queue).await;
@@ -7724,7 +7777,8 @@ fn spawn_turn_loop(
 					}
 				}
 				if auto_rename_after {
-					spawn_auto_rename(state.clone(), rt_for_turn.clone(), sink_for_turn);
+					let source = state.source_of(folder_for_turn.as_str()).await;
+					spawn_auto_rename(state.clone(), rt_for_turn.clone(), sink_for_turn, source);
 				}
 				// Idle-grace MCP reaper: kill this session's MCP server
 				// instances (headless browsers, per-session since the
@@ -10667,7 +10721,7 @@ async fn commit_if_dirty(
 			if diff.is_empty() {
 				fallback.to_owned()
 			} else {
-				suggest_commit_message_from_state(state, &diff).await?
+				suggest_commit_message_from_state(state, &folder.folder.path, &diff).await?
 			}
 		}
 	};
@@ -11092,7 +11146,11 @@ async fn prune_missing_worktrees(state: &Arc<CoderState>) -> Vec<String> {
 /// AI-suggest a commit message from a diff patch, using the same
 /// cheap-model flow as `CoderHandle::suggest_commit_message` but
 /// accessible from a `&Arc<CoderState>`.
-async fn suggest_commit_message_from_state(state: &Arc<CoderState>, diff_patch: &str) -> Result<String, CoderError> {
+async fn suggest_commit_message_from_state(
+	state: &Arc<CoderState>,
+	folder: &str,
+	diff_patch: &str,
+) -> Result<String, CoderError> {
 	let prompt = build_commit_message_prompt("", diff_patch);
 	let messages = vec![
 		ChatMessage::System {
@@ -11102,10 +11160,8 @@ async fn suggest_commit_message_from_state(state: &Arc<CoderState>, diff_patch: 
 	];
 	let cheap_model = state.models.read().await.cheap().to_owned();
 	let cancel = CancellationToken::new();
-	let response = state
-		.inference
-		.chat_completion(&cheap_model, &messages, &[], &cancel)
-		.await?;
+	let answer = state.inference.chat_completion(&cheap_model, &messages, &[], &cancel);
+	let response = state.inference.sending(state.source_of(folder).await, answer).await?;
 	let raw = response.content.unwrap_or_default();
 	let cleaned = sanitise_commit_message(&raw);
 	if cleaned.is_empty() {
@@ -11851,13 +11907,14 @@ async fn compose_system_prompt(
 	for folder in folders {
 		let folder_path = folder.folder.path.clone();
 		let folder_name = folder.folder.name.clone();
-		let mut cached = summaries.cached(Utf8Path::new(&folder_path)).await;
+		let is_shown = cloud::may_show(cloud::project_of(&folder.folder));
+		let mut cached = summaries.cached(Utf8Path::new(&folder_path)).await.filter(|_| is_shown);
 		// A worktree is the same codebase as its parent — reuse the
 		// parent's summary rather than showing "(summary still
 		// generating)" for the checkout the agent works in.
 		if cached.is_none() {
 			if let moon_protocol::workspace::FolderOrigin::Worktree { parent_path, .. } = &folder.folder.origin {
-				cached = summaries.cached(Utf8Path::new(parent_path)).await;
+				cached = summaries.cached(Utf8Path::new(parent_path)).await.filter(|_| is_shown);
 			}
 		}
 		if cached.is_some() {
@@ -12370,7 +12427,7 @@ async fn persist_error_record(rt: &Arc<SessionRuntime>, message: &str) {
 /// Tied to a specific `FolderSession` so the rename only applies
 /// to the session that just finished its first turn — other
 /// folders' sessions stay untouched.
-fn spawn_auto_rename(state: Arc<CoderState>, rt: Arc<SessionRuntime>, sink: FolderEventSink) {
+fn spawn_auto_rename(state: Arc<CoderState>, rt: Arc<SessionRuntime>, sink: FolderEventSink, source: Source) {
 	tokio::spawn(async move {
 		// Snapshot the chat history without holding the session
 		// lock across the LLM call — turns / aborts must be able
@@ -12397,11 +12454,8 @@ fn spawn_auto_rename(state: Arc<CoderState>, rt: Arc<SessionRuntime>, sink: Fold
 		];
 		let cheap_model = state.models.read().await.cheap().to_owned();
 		let cancel = CancellationToken::new();
-		let response = match state
-			.inference
-			.chat_completion(&cheap_model, &messages, &[], &cancel)
-			.await
-		{
+		let title = state.inference.chat_completion(&cheap_model, &messages, &[], &cancel);
+		let response = match state.inference.sending(source, title).await {
 			Ok(resp) => resp,
 			Err(err) => {
 				tracing::info!(error = %err, "auto-rename: cheap-model call failed; keeping fallback title");

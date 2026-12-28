@@ -30,6 +30,7 @@ use futures_util::StreamExt as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::auth::Authenticator;
+use crate::cloud::{self, CloudProjects, Source};
 use crate::defaults::HF_ROUTER_BASE;
 use crate::error::{request_id_of, CoderError};
 use crate::models::{ResolvedProvider, SharedCoderModels};
@@ -1212,6 +1213,7 @@ pub struct InferenceClient {
 	hf_base_url: String,
 	models: SharedCoderModels,
 	provider_keys: ProviderKeyring,
+	cloud: CloudProjects,
 	chatgpt: crate::chatgpt_auth::ChatGptAuth,
 	/// Body caps providers stated in a 413 (`… maximum allowed size of
 	/// N bytes`), by provider id, for the providers with no cap set.
@@ -1334,6 +1336,7 @@ impl InferenceClient {
 		auth: Authenticator,
 		models: SharedCoderModels,
 		provider_keys: ProviderKeyring,
+		cloud: CloudProjects,
 	) -> Result<Self, CoderError> {
 		// `connect_timeout` caps the TCP+TLS handshake so a black-holed
 		// endpoint (proxy that accepts the connection then stalls, DNS
@@ -1356,6 +1359,7 @@ impl InferenceClient {
 			chatgpt: crate::chatgpt_auth::ChatGptAuth::new(provider_keys.clone()),
 			learned_caps: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
 			provider_keys,
+			cloud,
 		})
 	}
 
@@ -1518,8 +1522,42 @@ impl InferenceClient {
 		tokio::select! {
 			biased;
 			_ = cancel.cancelled() => Err(CoderError::Aborted),
-			route = self.resolve_route_for_request() => route,
+			route = self.resolve_allowed_route() => route,
 		}
+	}
+
+	/// Where the next request goes, unless that is a cloud model its text
+	/// may not go to (ADR 0154).
+	async fn resolve_allowed_route(&self) -> Result<ResolvedRoute, CoderError> {
+		let route = self.resolve_route_for_request().await?;
+		if !cloud::is_own_computer(&route.base_url) {
+			self.cloud.check()?;
+		}
+		Ok(route)
+	}
+
+	/// Runs `work`, whose requests hold text from `from`.
+	pub(crate) async fn sending<T>(&self, from: Source, work: impl std::future::Future<Output = T>) -> T {
+		let cloud = self.cloud_service().await.map(|_| self.cloud.clone());
+		cloud::sending(from, cloud, work).await
+	}
+
+	/// The account the running work's model belongs to, if that is a cloud one.
+	pub(crate) async fn cloud_service(&self) -> Option<String> {
+		let models = self.models.read().await;
+		if let Some(claude) = models.active_claude_code() {
+			return Some(claude.label.clone());
+		}
+		let route = models.resolve_route();
+		if cloud::is_own_computer(route.base_url().unwrap_or(&self.hf_base_url)) {
+			return None;
+		}
+		let entry = route.provider_id().and_then(|id| models.provider(id));
+		Some(entry.map_or_else(|| "Hugging Face".to_owned(), |entry| entry.label.clone()))
+	}
+
+	pub(crate) fn cloud(&self) -> &CloudProjects {
+		&self.cloud
 	}
 
 	/// Whether `model` accepts image input, per the catalog-derived
@@ -1891,6 +1929,7 @@ impl InferenceClient {
 		// Claude Code provider too; it has no route of its own.
 		let claude = self.models.read().await.active_claude_code().cloned();
 		if let Some(provider) = claude {
+			self.cloud.check()?;
 			return crate::claude_cli::one_shot(&provider, messages, cancel).await;
 		}
 		let route = self.resolve_route_or_abort(cancel).await?;
@@ -2961,6 +3000,52 @@ mod provider_catalog {
 
 #[cfg(test)]
 mod tests {
+	#[tokio::test]
+	async fn no_request_reaches_a_cloud_model_without_a_yes() {
+		use crate::cloud::Source;
+		use moon_protocol::coder_models::{CoderProviderConfig, ProviderKind};
+
+		let folder = tempfile::tempdir().unwrap();
+		let project = folder.path().to_str().unwrap().to_owned();
+		let client = |base_url: &str| {
+			let mut models = crate::models::CoderModels::default();
+			models.providers.push(CoderProviderConfig {
+				id: "server".into(),
+				label: "A server".into(),
+				kind: ProviderKind::Custom,
+				base_url: base_url.into(),
+				standard_model: "m".into(),
+				cheap_model: String::new(),
+				payload_cap_mb: None,
+				subagent_model: None,
+				has_api_key: false,
+			});
+			models.active_provider = Some("server".into());
+			super::InferenceClient::new(
+				crate::auth::Authenticator::new().unwrap(),
+				crate::models::shared(models),
+				crate::providers::ProviderKeyring::new(),
+				super::CloudProjects::new(folder.path().join("list.json")),
+			)
+			.unwrap()
+		};
+		let cloud = client("https://example.invalid/v1");
+		let cancel = tokio_util::sync::CancellationToken::new();
+		let from = Source::Project(project.clone());
+		let is_refused = |answer: Result<_, _>| matches!(answer, Err(super::CoderError::CloudNotAllowed));
+
+		assert!(is_refused(cloud.chat_completion("m", &[], &[], &cancel).await));
+		let small = cloud.chat_completion("m", &[], &[], &cancel);
+		assert!(is_refused(cloud.sending(from.clone(), small).await));
+		let streamed = cloud.chat_completion_stream("m", &[], &[], None, &cancel, |_| {});
+		assert!(is_refused(cloud.sending(from.clone(), streamed).await));
+
+		cloud.cloud().allow(&project).unwrap();
+		assert!(cloud.sending(from, cloud.resolve_allowed_route()).await.is_ok());
+		let own = client("http://127.0.0.1:9/v1");
+		assert!(own.resolve_allowed_route().await.is_ok(), "a server on this PC");
+	}
+
 	#[test]
 	fn sticky_fallback_is_turn_scoped_and_model_guarded() {
 		let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();

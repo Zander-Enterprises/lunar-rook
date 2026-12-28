@@ -21,6 +21,7 @@ pub mod browser_tabs;
 mod chatgpt;
 mod chatgpt_auth;
 mod claude_cli;
+mod cloud;
 pub mod compaction;
 pub mod coordinator;
 pub mod defaults;

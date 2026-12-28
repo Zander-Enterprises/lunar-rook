@@ -256,6 +256,7 @@ pub(super) async fn run_claude_code_turn(
 		let effort = models.effort_for_override(&model, picked_effort.as_deref());
 		(model, entry.base_url.clone(), effort)
 	};
+	state.inference.cloud().check()?;
 	crate::claude_cli::check_signed_in(&program).await?;
 
 	let routing_path = session_routing_path(state, rt, folder_path).await;
@@ -1548,6 +1549,14 @@ cat > /dev/null
 	/// Sets up a workspace whose active provider is a Claude plan, with
 	/// `script` standing in for `claude`.
 	async fn claude_workspace(script: &str) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
+		let made = new_claude_workspace(script).await;
+		let project = made.0.active_folder().await.unwrap();
+		made.0.state.inference.cloud().allow(&project).unwrap();
+		made
+	}
+
+	/// The same before the user allowed the project for cloud models.
+	async fn new_claude_workspace(script: &str) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
 		// Every stand-in is signed in, and names chats without logging it.
 		let script = script.replacen(
 			"#!/bin/sh\n",
@@ -2152,6 +2161,53 @@ cat > /dev/null
 			reply.contains("\"behavior\":\"allow\"") && reply.contains("ls -la"),
 			"{reply}"
 		);
+	}
+
+	#[tokio::test]
+	async fn a_projects_text_goes_to_claude_only_after_the_owners_yes_which_lasts() {
+		// Answers each message, as Claude Code does.
+		let script = r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+while read -r line; do
+	printf '%s\n' "$line" >> "$(dirname "$0")/stdin.log"
+	echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+done
+"#;
+		let (coder, claude_home, _dirs, _) = new_claude_workspace(script).await;
+		let project = coder.active_folder().await.unwrap();
+		let mut events = coder.subscribe();
+		coder.send("what is here?".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, is_card).await;
+		let Some(CoderEvent::ToolCall { id, args, .. }) = seen.last() else {
+			panic!("no card: {seen:?}");
+		};
+		assert!(host_command::is_host_command_card(id), "only the owner can answer it");
+		let question = args.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
+		assert!(question.contains("Claude") && question.contains(&project), "{question}");
+		answer_card(&coder, id, "run", "no").await;
+		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::Error { .. })).await;
+		assert!(format!("{seen:?}").contains("nothing was sent"), "{seen:?}");
+		assert!(!claude_home.join("stdin.log").exists(), "Claude never started");
+		assert!(coder.cloud_projects().is_empty());
+		// A small request in the background doesn't ask, it is refused.
+		let suggested = coder.suggest_commit_message(&project, "", "+a line").await;
+		assert!(matches!(suggested, Err(CoderError::CloudNotAllowed)), "{suggested:?}");
+
+		coder.send("and now?".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, is_card).await;
+		let Some(CoderEvent::ToolCall { id, .. }) = seen.last() else {
+			panic!("no card: {seen:?}");
+		};
+		answer_card(&coder, id, "run", "yes").await;
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		assert_eq!(coder.cloud_projects(), std::slice::from_ref(&project));
+
+		coder.send("once more".into(), Vec::new()).await.unwrap();
+		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		assert!(!seen.iter().any(is_card), "asked once for a project");
+		coder.forget_cloud_project(&project).unwrap();
+		coder.send("after taking it back".into(), Vec::new()).await.unwrap();
+		wait_for(&mut events, is_card).await;
 	}
 
 	#[tokio::test]

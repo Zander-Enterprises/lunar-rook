@@ -1,6 +1,9 @@
-# ADR 0146: A yes can hold for the rest of a chat
+# ADR 0147: A yes can hold for the rest of a chat
 
 Builds on [ADR 0142](0142-commands-ask-on-the-host.md) and [ADR 0143](0143-writes-ask-outside-the-project.md).
+Claude Code turns ask through the same cards
+([ADR 0146](0146-claude-code-turns-go-through-the-gate.md)), so a yes for the
+chat holds for them too.
 
 ## Context
 

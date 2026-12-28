@@ -976,7 +976,7 @@ start the command without the pass the gate gives.
 The question is an `ask_user`-shaped card with the whole command and
 three answers: "Run it", "Allow every command for this chat" and "Don't
 run it". The second holds for that chat until the app closes
-([ADR 0146](decisions/0146-allow-for-this-chat.md)); the card for a
+([ADR 0147](decisions/0147-allow-for-this-chat.md)); the card for a
 write outside the project has the same, for writes. Only one of the
 yeses alone is a yes. Sending a message instead, Esc, typed text and a lost card are a
 no, and the model is told the command was not run. A sub-agent's
@@ -998,6 +998,13 @@ A write to a file agents take their instructions or settings from
 first wherever it is, inside the project too
 ([ADR 0144](decisions/0144-agent-files-ask.md)). The card says what
 the file is.
+
+A turn on a Claude plan runs the installed `claude` program, not
+coder's tools. Its commands and file edits are judged by the same gate
+([ADR 0146](decisions/0146-claude-code-turns-go-through-the-gate.md)):
+every command asks, since Claude Code runs on the host, and its
+writes follow the rules above. Its other tools keep Claude Code's own
+permission cards.
 
 Not gated yet: MCP servers (which start on the same side `bash`
 runs), the turn-end formatter commands, and the browser and web tools.

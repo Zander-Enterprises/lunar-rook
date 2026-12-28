@@ -26,7 +26,7 @@ const YES: &str = "yes";
 const YES_FOR_CHAT: &str = "chat";
 const NO: &str = "no";
 
-/// What the owner allowed for the rest of one chat (ADR 0146). Kept in
+/// What the owner allowed for the rest of one chat (ADR 0147). Kept in
 /// memory with the chat, so it ends when the app closes.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct ChatGrants {

@@ -585,7 +585,7 @@ struct SessionRuntime {
 	/// with the runtime (`kill_on_drop`) or at IDE shutdown via
 	/// [`CoderHandle::kill_all_background_processes`].
 	background: Arc<crate::tools::BackgroundProcessRegistry>,
-	/// What the user allowed for the rest of this chat (ADR 0146).
+	/// What the user allowed for the rest of this chat (ADR 0147).
 	host_grants: tokio::sync::watch::Sender<host_command::ChatGrants>,
 }
 
@@ -10106,7 +10106,7 @@ async fn handle_respond_to_worker_prompt(state: &Arc<CoderState>, args: &Value) 
 	if is_host_command_card(&call_id) {
 		return Err(CoderError::invalid_args(
 			"respond_to_worker_prompt",
-			"the worker is waiting for the user's own yes to run a command on their machine; only the user can answer that",
+			"the worker is waiting for the user's own yes to something on their machine; only the user can answer that",
 		));
 	}
 	// Recover the parked `ask_user`'s args (same transcript scan as

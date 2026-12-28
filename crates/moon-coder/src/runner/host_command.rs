@@ -103,6 +103,11 @@ fn card(tool: &str, question: HostQuestion<'_>) -> Value {
 			"Write it",
 			"Don't write it",
 		),
+		HostQuestion::AgentFile(path) => (
+			format!("Let the agent change this file? Agents take their instructions or settings from it. ({tool})\n\n{path}"),
+			"Change it",
+			"Don't change it",
+		),
 	};
 	json!({
 		"questions": [{
@@ -206,6 +211,15 @@ mod tests {
 		assert!(question.starts_with("Write this file"));
 		assert_eq!(card.pointer("/questions/0/options/0/id"), Some(&json!(YES)));
 		assert_eq!(card.pointer("/questions/0/options/1/id"), Some(&json!(NO)));
+	}
+
+	#[test]
+	fn an_agent_file_card_says_what_the_file_is() {
+		let card = card("edit_file", HostQuestion::AgentFile("/p/AGENTS.md"));
+		let question = card.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
+		assert!(question.contains("/p/AGENTS.md"));
+		assert!(question.contains("instructions or settings"));
+		assert_eq!(card.pointer("/questions/0/options/0/id"), Some(&json!(YES)));
 	}
 
 	#[test]

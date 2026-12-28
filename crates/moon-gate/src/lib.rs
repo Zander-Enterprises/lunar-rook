@@ -33,7 +33,7 @@ pub use command::{judge_command, CommandVerdict, HostCommand, Place};
 pub use paths::{is_unseen, open_real_folder, plain, vet, ASK_AGAIN};
 pub use secrets::SignIn;
 pub use view::{is_in, shown_of_owner, Look, Survey, View};
-pub use write::{write_in_container, OutsideWrite};
+pub use write::{write_in_container, AskedWrite, ProjectWrite, WhyAsked};
 
 use changes::Changes;
 use git_side::GitSide;
@@ -153,12 +153,21 @@ pub struct Approval {
 	session: Session,
 	/// The session's mode says yes, so there is no card.
 	by_mode: bool,
+	/// It would change a file agents take their instructions or settings
+	/// from, which the owner is asked about whatever else is true.
+	agent_file: bool,
 }
 
 impl Approval {
 	/// Whether the yes comes from the mode rather than the owner.
 	pub fn by_mode(&self) -> bool {
 		self.by_mode
+	}
+
+	/// Whether it would change a file agents take their instructions or
+	/// settings from.
+	pub fn agent_file(&self) -> bool {
+		self.agent_file
 	}
 
 	/// Whether the chat's mode lets a read go without a card. Every file that
@@ -210,6 +219,9 @@ struct Judged {
 	/// data, so that the owner has to say yes. Only looked at where the mode
 	/// could.
 	needs_card: bool,
+	/// Whether it would change a file agents take their instructions or
+	/// settings from. Only set where the policy asks about those.
+	agent_file: bool,
 }
 
 #[derive(Debug)]
@@ -222,6 +234,10 @@ pub enum Verdict {
 #[derive(Clone, Debug)]
 pub struct Policy {
 	places: Places,
+	/// A write to a file agents take their instructions or settings from
+	/// asks the owner instead of being refused. Rook refused them all; see
+	/// specs/decisions/0140-agent-files-ask.md.
+	agent_files_ask: bool,
 	/// Lets a call for a path outside the folder go on to the other rules, so
 	/// that a test can show what they, or the sandbox, hold back by themselves.
 	/// No real build has it.
@@ -234,9 +250,17 @@ impl Policy {
 	pub fn new(var: impl Fn(&str) -> Option<OsString>) -> Result<Policy, Refusal> {
 		Ok(Policy {
 			places: Places::from(var)?,
+			agent_files_ask: false,
 			#[cfg(test)]
 			asks_outside: false,
 		})
+	}
+
+	/// The same policy, asking the owner about a write to a file agents take
+	/// their instructions or settings from, where it would refuse it.
+	pub fn asking_about_agent_files(mut self) -> Policy {
+		self.agent_files_ask = true;
+		self
 	}
 
 	/// The real path of a folder a session may be bound to.
@@ -268,6 +292,7 @@ impl Policy {
 			also: Vec::new(),
 			session: session.clone(),
 			by_mode,
+			agent_file: judged.agent_file,
 		}))
 	}
 
@@ -352,16 +377,22 @@ impl Policy {
 		}
 		// Looking for what needs a card is only for the mode.
 		let mut needs_card = session.reads_unasked() && named.iter().any(Named::may_leak);
+		let mut agent_file = false;
 		if call.action == Action::Write {
 			let settings = EngineSettings::around(&around)?;
 			let changes = Changes::in_folder(&self.places, &session.folder)?;
 			for (Named { plain, found }, written) in named.iter().zip(call.paths()) {
 				for path in [plain, &found.real] {
 					git.refuse_write(path)?;
-					settings.refuse_write(path)?;
+					if let Err(refusal) = settings.refuse_write(path) {
+						if !self.agent_files_ask {
+							return Err(refusal);
+						}
+						agent_file = true;
+					}
 				}
 				refuse_unclear_write(found)?;
-				changes.refuse(written, &found.real)?;
+				agent_file |= changes.refuse(written, &found.real, self.agent_files_ask)?;
 			}
 		} else {
 			// A read of a folder lists it; a search reads what it finds.
@@ -379,6 +410,7 @@ impl Policy {
 		Ok(Judged {
 			targets: named.into_iter().map(target).collect(),
 			needs_card,
+			agent_file,
 		})
 	}
 

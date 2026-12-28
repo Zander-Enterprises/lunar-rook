@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use super::login::LoginFiles;
 use super::secrets::{Places, Runs};
-use super::sign_ins::needs_card_by_name;
+use super::sign_ins::{needs_card_by_name, needs_card_by_name_besides_settings};
 use super::Refusal;
 
 /// The files agents take their instructions from, by name or by folder,
@@ -94,19 +94,28 @@ impl<'a> Changes<'a> {
 
 	/// Refuses a change to `written`, a path as the engine named it, which
 	/// leads to `real`. A reason that holds in every chat comes before the one
-	/// that another chat would lift.
-	pub fn refuse(&self, written: &str, real: &Path) -> Result<(), Refusal> {
+	/// that another chat would lift. With `agent_files_ask`, a file agents
+	/// take instructions from is not refused for being one: the answer then
+	/// says whether it is one, so the owner can be asked.
+	pub fn refuse(&self, written: &str, real: &Path, agent_files_ask: bool) -> Result<bool, Refusal> {
+		let instructions = INSTRUCTIONS.holds(real);
+		// Where agent files ask, the name of an engine's settings alone is no
+		// reason to refuse: `lib.rs` has the owner asked about that file.
+		let sign_in_by_name = match agent_files_ask {
+			true => needs_card_by_name_besides_settings,
+			false => needs_card_by_name,
+		};
 		let why = if goes_through_a_link(&self.folder.join(written)) {
 			"is or goes through a link, so no engine may change it; name the file itself, \
              without the link"
 		} else if is_named_as_rooks(real.strip_prefix(self.folder).unwrap_or(real)) {
 			"is named like the files Rook keeps for itself, so no engine may change it; use \
              another name"
-		} else if INSTRUCTIONS.holds(real) {
+		} else if instructions && !agent_files_ask {
 			// Before the names: `.cursor` is on that list too.
 			"is a file agents take instructions from, so no engine may change it; the owner can \
              make that change by hand"
-		} else if needs_card_by_name(real) {
+		} else if sign_in_by_name(real) {
 			"may hold a sign-in, a key or personal data, going by its name, so no engine may \
              change it; the owner can make that change by hand"
 		} else if self.login.holds(self.folder, real)? {
@@ -117,7 +126,7 @@ impl<'a> Changes<'a> {
 			"can't be changed from a Home chat, whose folder holds the whole home folder; if it \
              is in a project, open a chat there, and otherwise change it by hand"
 		} else {
-			return Ok(());
+			return Ok(instructions);
 		};
 		Err(Refusal::new(format!("{written:?} {why}.")))
 	}

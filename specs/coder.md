@@ -983,9 +983,13 @@ question, and anywhere inside the container when it is running. A
 write outside every bound folder on the host asks first, with the
 whole path on the card. In both places the gate's own rules refuse
 some writes that no yes allows: sign-in files and keys, the files that
-decide what runs at login, the Git side (`.git`, hooks), agents'
-instruction files (`AGENTS.md`, `CLAUDE.md` and the like) and agents'
-settings (`.claude`, `.mcp.json` and the like).
+decide what runs at login, and the Git side (`.git`, hooks).
+
+A write to a file agents take their instructions or settings from
+(`AGENTS.md`, `CLAUDE.md`, `.claude`, `.mcp.json` and the like) asks
+first wherever it is, inside the project too
+([ADR 0140](decisions/0140-agent-files-ask.md)). The card says what
+the file is.
 
 Not gated yet: MCP servers (which start on the same side `bash`
 runs), the turn-end formatter commands, and the browser and web tools.

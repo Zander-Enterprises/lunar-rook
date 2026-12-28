@@ -2702,8 +2702,7 @@ Push events: `coder:event` (every loop event, envelope-wrapped),
   models and bill-to all answer for that provider, whatever the
   workspace's is. Picking a model alone pins the provider active at
   that moment. The phone picks the provider from the session header.
-  A Claude Code session can't switch away (ADR 0131), so choosing another
-  account's model there starts a new chat. Sub-agents
+  Sub-agents
   inherit their parent session's picks.
 - **Compaction cut is tool-boundary-safe** (ADR-worthy): the
   summary cut snaps forward past any Tool run whose owning

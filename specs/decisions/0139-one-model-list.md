@@ -20,9 +20,8 @@ subscription" added a second, identical Claude.
   first change makes it the user's own. The default is always on it.
 - **Accounts that can't answer aren't offered**: signed out, without a key,
   or removed.
-- Picking a model picks its account with it, for that chat. A chat that ran
-  in Claude Code can't leave it (ADR 0135), so picking another account's
-  model there opens a new chat and takes the draft along.
+- Picking a model picks its account with it, for that chat, which carries
+  on with it (ADR 0135 says how that works to and from Claude Code).
 - **A computer has one Claude sign-in**, so several `claude_code` entries
   show as one account. Removing it removes them all. The entries are not
   merged on disk, because chats and pinned workspaces point at their ids.

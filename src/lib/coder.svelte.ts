@@ -866,7 +866,7 @@ export class CoderPanelState {
 		}
 		return pick.kind === 'hf'
 			? (this.modelSettings?.standard_model ?? null)
-			: this.turnProvider?.standard_model || null;
+			: this.turnProvider?.standard_model || (this.turnProvider?.kind === 'claude_code' ? 'claude' : null);
 	}
 
 	/** The provider the visible session picked for itself; `null`
@@ -1182,24 +1182,8 @@ export class CoderPanelState {
 		return settings !== null && sameModel(settings, turn, ref);
 	}
 
-	/** Whether choosing this model needs a new chat: a chat that ran in
-	 *  Claude Code stays there (ADR 0135). */
-	needsNewChat(ref: ModelRef): boolean {
-		const target = this.modelSettings?.providers.find((p) => p.id === ref.account);
-		const started = this.rows.some((row) => row.kind === 'user' && !row.queued);
-		return started && this.turnProvider?.kind === 'claude_code' && target?.kind !== 'claude_code';
-	}
-
-	/** Use a model from the next turn on, in this chat or, where it
-	 *  can't change, in a new one that takes the draft along. */
+	/** Use a model from the visible chat's next turn on. */
 	async chooseModel(ref: ModelRef): Promise<void> {
-		if (this.needsNewChat(ref)) {
-			const draft = this.draft;
-			this.draft = '';
-			await this.newSession();
-			await this.refreshStatus();
-			this.draft = draft;
-		}
 		const settings = this.modelSettings;
 		const current = this.turnProvider?.id ?? null;
 		const sameAccount =

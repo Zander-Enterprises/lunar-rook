@@ -45,6 +45,7 @@ pub fn coder_models(state: &AppStatePayload, lock: Option<&CoderProviderLock>) -
 		subagent_model: state.coder.subagent_model.clone(),
 		job_models: state.coder.job_models.clone(),
 		model_list: Arc::new(state.coder.model_list.clone()),
+		shipped: moon_coder::shipped_models::ShippedModels::shipped(),
 		..moon_coder::CoderModels::default()
 	}
 }

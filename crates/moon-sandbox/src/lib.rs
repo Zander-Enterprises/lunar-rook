@@ -72,6 +72,8 @@ pub struct Sandbox {
 pub struct Job<'a> {
 	/// The project folders. It may write in them.
 	pub folders: &'a [&'a Path],
+	/// More folders it may only read, where they exist.
+	pub readable: &'a [&'a Path],
 	/// Names below each project folder that it may not change.
 	pub locked: &'a [&'a str],
 	/// Where it starts.
@@ -97,6 +99,7 @@ impl Sandbox {
 		};
 		let trial = Job {
 			folders: &[],
+			readable: &[],
 			locked: &[],
 			cwd: Path::new("/tmp"),
 			program: &["true"],
@@ -134,6 +137,9 @@ impl Sandbox {
 		args.flags(&["--unshare-all", "--share-net", "--die-with-parent", "--new-session"]);
 		self.system(&mut args);
 		self.home_folder(&mut args);
+		for folder in job.readable {
+			args.mount("--ro-bind-try", folder, folder);
+		}
 		// An outer folder first, with its locks, or either would cover the one
 		// inside it: a worktree can be in a locked folder of its project.
 		let mut folders = job.folders.to_vec();

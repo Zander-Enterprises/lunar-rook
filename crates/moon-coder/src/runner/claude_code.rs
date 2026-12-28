@@ -317,6 +317,11 @@ pub(super) async fn run_claude_code_turn(
 	if !model.trim().is_empty() {
 		args.extend(["--model".to_owned(), model.trim().to_owned()]);
 	}
+	// The skills every agent has, in the form Claude Code reads (ADR 0151).
+	if !state.tools.skills.list().is_empty() {
+		let folder = state.tools.skills.root().to_string_lossy().into_owned();
+		args.extend(["--plugin-dir".to_owned(), folder]);
+	}
 	if state.tools.sandbox.takes(&folder_entry) {
 		args.extend(["--append-system-prompt".to_owned(), SANDBOX_NOTE.to_owned()]);
 	}

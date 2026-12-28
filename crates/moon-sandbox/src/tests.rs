@@ -37,6 +37,7 @@ impl Scene {
 	fn run_in(&self, folder: &Path, line: &str) -> (bool, String) {
 		let job = Job {
 			folders: &[folder],
+			readable: &[],
 			locked: &["AGENTS.md"],
 			cwd: folder,
 			program: &["bash", "-c", line],
@@ -78,6 +79,28 @@ fn the_apps_environment_and_processes_stay_outside() {
 	assert_eq!(scene.run("echo \"[$CARGO_MANIFEST_DIR]\"").1, "[]");
 	let (_, count) = scene.run("ls -d /proc/[0-9]* | wc -l");
 	assert!(count.parse::<usize>().unwrap() < 10, "{count}");
+}
+
+#[test]
+fn a_readable_folder_can_be_read_and_not_changed() {
+	let scene = Scene::new();
+	let shown = scene.home.join("shown");
+	fs::create_dir(&shown).unwrap();
+	fs::write(shown.join("a"), "text").unwrap();
+	let run = |line: &str| {
+		let job = Job {
+			folders: &[&scene.project],
+			readable: &[&shown, &scene.home.join("missing")],
+			locked: &[],
+			cwd: &scene.project,
+			program: &["bash", "-c", line],
+		};
+		let output = scene.sandbox.command(&job).unwrap().output().unwrap();
+		output.status.success()
+	};
+	assert!(run("grep -q text ~/shown/a"));
+	assert!(!run("echo x > ~/shown/a"));
+	assert!(!run("touch ~/shown/b"));
 }
 
 #[test]
@@ -176,6 +199,7 @@ fn a_worktree_inside_its_project_can_be_worked_in() {
 			let run = |line: &str| {
 				let job = Job {
 					folders,
+					readable: &[],
 					locked: &[".agents"],
 					cwd: &tree,
 					program: &["bash", "-c", line],
@@ -218,6 +242,7 @@ fn the_shell_line_runs_the_same_sandbox() {
 	let scene = Scene::new();
 	let job = Job {
 		folders: &[&scene.project],
+		readable: &[],
 		locked: &[],
 		cwd: &scene.project,
 		program: &["bash", "-c", "echo \"it's $(pwd)\"; cat ~/.ssh/id"],

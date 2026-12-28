@@ -43,6 +43,7 @@ use crate::error::CoderError;
 use crate::inference::ToolDefinition;
 use crate::mcp::{McpManager, McpMount, McpRoot, McpSpawnKind, McpSpawnTarget};
 use crate::sandbox::{has_its_own, WorkspaceSandbox};
+use crate::skills::Skills;
 use crate::slack::SlackClient;
 use crate::web::WebClient;
 
@@ -1289,6 +1290,8 @@ pub struct ToolRegistry {
 	models: crate::models::SharedCoderModels,
 	/// Where commands run while no workspace container does (ADR 0148).
 	pub(crate) sandbox: WorkspaceSandbox,
+	/// The skills every agent has (ADR 0151).
+	pub(crate) skills: Skills,
 }
 
 impl ToolRegistry {
@@ -1300,6 +1303,8 @@ impl ToolRegistry {
 		terminals: Arc<TerminalRegistry>,
 		models: crate::models::SharedCoderModels,
 	) -> Self {
+		// Beside the workspaces, since they belong to none of them.
+		let skills = workspaces_dir.with_file_name("skills").into_std_path_buf();
 		Self {
 			workspaces,
 			workspaces_dir,
@@ -1309,7 +1314,8 @@ impl ToolRegistry {
 			terminals,
 			browser_tabs: Arc::new(BrowserTabRegistry::new()),
 			models,
-			sandbox: WorkspaceSandbox::default(),
+			sandbox: WorkspaceSandbox::showing(skills.clone()),
+			skills: Skills::new(skills),
 		}
 	}
 
@@ -3770,6 +3776,10 @@ impl ToolRegistry {
 	/// As above, for a read. What the sandbox's own `/tmp` doesn't have is
 	/// read from the host's, such as a screenshot the user names.
 	async fn oow_read_is_inside(&self, abs_path: &Utf8Path, cx: &ToolContext) -> bool {
+		// The app keeps the skills on the host, and no container has them.
+		if abs_path.as_std_path().starts_with(self.skills.root()) {
+			return false;
+		}
 		if !self.oow_target_is_inside(abs_path, cx).await {
 			return false;
 		}
@@ -6158,6 +6168,22 @@ mod tests {
 			assert!(err.to_string().contains(super::super::HOST_COMMAND_REFUSED), "{err}");
 			assert_eq!(owner.asked(), vec!["touch on-host"]);
 			assert!(!paths[0].join("on-host").exists());
+		}
+
+		#[tokio::test]
+		async fn a_skill_is_read_from_the_host_beside_the_sandbox() {
+			let (_paths, _dirs, mut tools) = sandboxed().await;
+			let cx = cx_for(&tools, 0).await;
+			let place = TempDir::new().unwrap();
+			tools.skills = crate::skills::Skills::new(place.path().to_path_buf());
+			let folder = place.path().join("skills/one");
+			std::fs::create_dir_all(&folder).unwrap();
+			let file = folder.join("SKILL.md");
+			std::fs::write(&file, "---\nname: one\n---\nHow.").unwrap();
+			let args = serde_json::json!({ "path": file.to_str().unwrap() });
+			let read = tools.read_file(&args, &cx).await.expect("reads");
+			assert!(read["content"].as_str().unwrap().contains("How."));
+			assert!(tools.skills.prompt_section().contains(file.to_str().unwrap()));
 		}
 
 		#[tokio::test]

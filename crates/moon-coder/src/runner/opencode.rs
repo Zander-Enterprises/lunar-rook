@@ -18,11 +18,12 @@ use super::claude_code::{
 	collect_stderr, earlier_conversation, persist_header, unanswered_user_messages, TurnTranslator,
 };
 use super::{
-	new_message_id, read_agent_rules, read_personal_instructions, session_routing_path, CoderState, FolderEventSink,
-	SessionRuntime,
+	drain_pending_steers, read_agent_rules, read_personal_instructions, session_routing_path, CoderState,
+	FolderEventSink, SessionRuntime,
 };
 use crate::error::CoderError;
 use crate::inference::ImageAttachment;
+use crate::models::SessionModel;
 use crate::runner::host_command::owner_asker;
 use crate::sandbox::Extras;
 use crate::sessions::OpenCodeSession;
@@ -117,7 +118,9 @@ struct Model {
 }
 
 impl Model {
-	async fn of(state: &CoderState, provider_id: &str) -> Result<Model, CoderError> {
+	/// `pick` is the chat's own choice. Without one for this account it is the
+	/// account's model, never that of the account new chats start with.
+	async fn of(state: &CoderState, provider_id: &str, pick: Option<SessionModel>) -> Result<Model, CoderError> {
 		let models = state.models.read().await;
 		let account = models
 			.provider(provider_id)
@@ -129,7 +132,9 @@ impl Model {
 				"OpenCode runs only with a model server on your own computers that needs no key, such as Ollama".into(),
 			));
 		}
-		let name = models.standard();
+		let own = pick.filter(|pick| pick.provider.as_deref() == Some(provider_id));
+		let own = own.map(|pick| pick.model).filter(|model| !model.trim().is_empty());
+		let name = own.unwrap_or_else(|| account.standard_model.clone());
 		if name.trim().is_empty() {
 			return Err(CoderError::Internal("choose a model for OpenCode first".into()));
 		}
@@ -215,7 +220,14 @@ pub(super) async fn run_opencode_turn(
 	cancel: CancellationToken,
 	provider_id: &str,
 ) -> Result<(), CoderError> {
-	let model = Model::of(state, provider_id).await?;
+	if cancel.is_cancelled() {
+		return Err(CoderError::Aborted);
+	}
+	// What was sent while it answered. Left in the queue, it would start this
+	// turn again without end.
+	drain_pending_steers(rt, sink).await;
+	let pick = rt.session.lock().await.header.model_override.clone();
+	let model = Model::of(state, provider_id, pick).await?;
 	let routing_path = session_routing_path(state, rt, folder_path).await;
 	let folder = state
 		.folder_entry_for(routing_path.as_str())
@@ -229,9 +241,11 @@ pub(super) async fn run_opencode_turn(
 			session.header.open_code.clone(),
 		)
 	};
-	if prompt.is_empty() {
-		return Ok(());
-	}
+	// Nothing new: a turn that broke off is tried again.
+	let prompt = match prompt.is_empty() {
+		true => vec![("Go on.".to_owned(), Vec::new())],
+		false => prompt,
+	};
 
 	let place = Place::of(state, &sink.session_id);
 	// With a project's settings, OpenCode ignores its AGENTS.md as well.
@@ -270,9 +284,11 @@ pub(super) async fn run_opencode_turn(
 		turn,
 		saying: Saying::default(),
 		not_run: Vec::new(),
+		rt,
+		unkept: None,
 	};
 	let outcome = open_code
-		.answer(rt, &folder, provider_id, &model, prompt, history, earlier)
+		.answer(&folder, provider_id, &model, prompt, history, earlier)
 		.await;
 	open_code.finish_message(None).await;
 	open_code.turn.finish_assistant().await;
@@ -356,13 +372,16 @@ struct OpenCode<'a> {
 	saying: Saying,
 	/// What the model has to know of calls that OpenCode did not make itself.
 	not_run: Vec<String>,
+	rt: &'a Arc<SessionRuntime>,
+	/// The session, until the chat keeps it for its next turn. That is once
+	/// OpenCode answers: before, it may not have what was said so far.
+	unkept: Option<OpenCodeSession>,
 }
 
 impl OpenCode<'_> {
 	#[allow(clippy::too_many_arguments)]
 	async fn answer(
 		&mut self,
-		rt: &Arc<SessionRuntime>,
 		folder: &WorkspaceFolderEntry,
 		provider_id: &str,
 		model: &Model,
@@ -374,11 +393,10 @@ impl OpenCode<'_> {
 		let goes_on = tokio::time::timeout(START_LIMIT, begun)
 			.await
 			.map_err(|_| CoderError::Internal("OpenCode wasn't ready in time".into()))??;
-		rt.session.lock().await.header.open_code = Some(OpenCodeSession {
+		self.unkept = Some(OpenCodeSession {
 			provider_id: provider_id.to_owned(),
 			session_id: self.session_id.clone(),
 		});
-		persist_header(rt).await;
 
 		let mut blocks = content_blocks(&prompt, model.sees_images);
 		if let (false, Some(history)) = (goes_on, history) {
@@ -505,11 +523,22 @@ impl OpenCode<'_> {
 	/// Shows one piece of the answer in the chat.
 	async fn update(&mut self, update: &Value) {
 		let text = update["content"]["text"].as_str().unwrap_or_default();
-		match update["sessionUpdate"].as_str() {
+		let kind = update["sessionUpdate"].as_str();
+		if matches!(kind, Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call")) {
+			self.keep_session().await;
+		}
+		match kind {
 			Some("agent_message_chunk") => self.hear(update, "text", text).await,
 			Some("agent_thought_chunk") => self.hear(update, "thinking", text).await,
 			Some("tool_call_update") => self.tool(update).await,
 			_ => {}
+		}
+	}
+
+	async fn keep_session(&mut self) {
+		if let Some(session) = self.unkept.take() {
+			self.rt.session.lock().await.header.open_code = Some(session);
+			persist_header(self.rt).await;
 		}
 	}
 
@@ -592,7 +621,14 @@ impl OpenCode<'_> {
 			.into_iter()
 			.flatten()
 			.find(|part| part["type"] == "diff");
-		let Some((path, text)) = change.and_then(|part| Some((part["path"].as_str()?, part["newText"].as_str()?))) else {
+		let parts = change.and_then(|part| {
+			Some((
+				part["path"].as_str()?,
+				part["oldText"].as_str(),
+				part["newText"].as_str()?,
+			))
+		});
+		let Some((path, seen, text)) = parts else {
 			self
 				.not_run
 				.push("A call was not made: it is not one that this app allows.".into());
@@ -602,14 +638,13 @@ impl OpenCode<'_> {
 		if self.state.tools.sandbox_writes_freely(path).await {
 			return Ok(pick("allow_once").unwrap_or(refuse));
 		}
-		let args = json!({ "path": path, "content": text });
 		let written = self
 			.state
 			.tools
-			.write_file(&args, &self.cx, self.cancel, &new_message_id())
+			.write_seen_file(path, seen, text, &self.cx, self.cancel)
 			.await;
 		self.not_run.push(match written {
-			Ok(_) => format!("{path} was changed: the user said yes, and the app wrote it. Do not write it again."),
+			Ok(()) => format!("{path} was changed: the user said yes, and the app wrote it. Do not write it again."),
 			Err(CoderError::Aborted) => return Err(CoderError::Aborted),
 			Err(why) => format!("{path} was not changed: {why}"),
 		});

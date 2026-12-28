@@ -8864,7 +8864,11 @@ mod tests {
 		let hooks_dir = dir.path().join(".git/hooks");
 		std::fs::create_dir_all(&hooks_dir).unwrap();
 		let hook_path = hooks_dir.join("pre-commit");
-		std::fs::write(&hook_path, "#!/bin/sh\nsleep 0.2\n[ -e b.txt ] || echo second > b.txt\n").unwrap();
+		std::fs::write(
+			&hook_path,
+			"#!/bin/sh\nsleep 0.2\n[ -e b.txt ] || echo second > b.txt\n",
+		)
+		.unwrap();
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;

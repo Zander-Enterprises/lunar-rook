@@ -149,7 +149,9 @@ const COPIED_SIGN_INS: [&str; 21] = [
 /// file nobody listed stays closed too. Omarchy's folder is the desktop's own
 /// settings, so only its two sign-in folders are. `configstore` is shared by
 /// many tools, so only Firebase's file in it is.
-const IN_CONFIG: [&str; 82] = [
+const IN_CONFIG: [&str; 83] = [
+	// This app's accounts and where they lead.
+	"moon-ide",
 	"forgejo",
 	"zanmarchy",
 	"omarchy/agent-local",
@@ -252,8 +254,11 @@ const IN_CONFIG: [&str; 82] = [
 /// Below `~/.local/share` and `$XDG_DATA_HOME`. `rook` holds the
 /// conversations, the security records, the quarantine and the settings
 /// Rook gives OpenCode.
-const IN_DATA: [&str; 19] = [
+const IN_DATA: [&str; 20] = [
 	"rook",
+	// This app's: the chats, the notes, and which projects may use a cloud
+	// model. An agent that could write there could give itself that yes.
+	"moon-ide",
 	"keyrings",
 	"kwalletd",
 	"opencode",

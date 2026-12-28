@@ -71,6 +71,9 @@ mod opencode;
 const CLAUDE_CODE_NO_REWIND: &str =
 	"Rewinding isn't available in a Claude Code session: Claude would keep the dropped messages. Start a new session instead.";
 
+const OPEN_CODE_NO_RESUME: &str =
+	"An OpenCode chat can't go on from a single step. Go back to one of your messages instead.";
+
 /// Whether a provider can be used as far as keys go. A Claude Code one
 /// needs none: `claude` holds its own sign-in.
 fn has_credentials(
@@ -593,6 +596,8 @@ struct SessionRuntime {
 	background: Arc<crate::tools::BackgroundProcessRegistry>,
 	/// What the user allowed for the rest of this chat (ADR 0147).
 	host_grants: tokio::sync::watch::Sender<host_command::ChatGrants>,
+	/// The other projects this chat has read from (ADR 0154).
+	shown: cloud::Shown,
 	/// Permission cards waiting for the user. They aren't in the session
 	/// file, so whoever opens the session later is shown them from here.
 	open_cards: std::sync::Mutex<Vec<OpenCard>>,
@@ -615,6 +620,7 @@ impl SessionRuntime {
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(force_host)),
 			background: Arc::new(crate::tools::BackgroundProcessRegistry::default()),
 			host_grants: Default::default(),
+			shown: Default::default(),
 			open_cards: Default::default(),
 		}
 	}
@@ -1240,6 +1246,14 @@ impl CoderState {
 		match self.source_of(path.as_str()).await {
 			Source::Project(project) => self.memory.prompt_section(&project),
 			Source::Elsewhere => String::new(),
+		}
+	}
+
+	/// `cloud::ask_to_show` for the project of the folder at `path`.
+	async fn ask_to_show_folder(&self, path: &str) -> Result<(), CoderError> {
+		match self.source_of(path).await {
+			Source::Project(project) => cloud::ask_to_show(&project),
+			Source::Elsewhere => Ok(()),
 		}
 	}
 
@@ -3826,10 +3840,12 @@ impl CoderHandle {
 				));
 			}
 		}
-		opencode::start_anew(&rt).await;
 		let header = rt.session.lock().await.header.clone();
 		if header.claude_code.is_some() {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
+		}
+		if opencode::provider_of(&self.state, &rt).await.is_some() {
+			return Err(CoderError::Internal(OPEN_CODE_NO_RESUME.into()));
 		}
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
 		let resumed = sessions::truncate_before_assistant_record(&dir, &header, assistant_ordinal).await?;
@@ -7688,6 +7704,8 @@ fn spawn_turn_loop(
 					let resume_now = resume.take();
 					let source = state.source_of(folder_for_turn.as_str()).await;
 					let service = match &delegated {
+						// It takes only a model on the user's own computers.
+						None if open_code.is_some() => None,
 						Some(id) => Some(
 							state
 								.models
@@ -7750,8 +7768,10 @@ fn spawn_turn_loop(
 					let result = crate::models::SESSION_MODEL
 						.scope(
 							session_model,
-							crate::inference::SESSION_REASONING_EFFORT
-								.scope(session_effort, cloud::sending(source.clone(), cloud, turn)),
+							crate::inference::SESSION_REASONING_EFFORT.scope(
+								session_effort,
+								cloud::sending_in_chat(source.clone(), cloud, rt_for_turn.shown.clone(), turn),
+							),
 						)
 						.await;
 					let flushed_files = flush_format_queue(&state, &format_queue).await;
@@ -9036,6 +9056,8 @@ async fn handle_task(
 		// sub-agents run their bash where the parent's runs.
 		rt.force_host_bash.clone(),
 	)?;
+	// Its report comes back into this chat.
+	cloud::ask_to_show(cloud::project_of(&spec.folder.folder))?;
 	spec.host_asker = cx.host_asker();
 	let mut worktree = crate::worktree_tool::parse_optional_worktree_target("task", args.get("worktree"))?;
 	let mut worktree_note = None;
@@ -9802,6 +9824,8 @@ async fn handle_spawn_worker(
 		}
 		None => sink.folder().to_string(),
 	};
+	// What it does is told in this chat.
+	state.ask_to_show_folder(&parent_folder).await?;
 	// Mint the worker — in a worktree (the default) or in place
 	// against the target folder itself (ADR 0070).
 	let handle = CoderHandle { state: state.clone() };
@@ -10101,6 +10125,9 @@ async fn handle_observe_worker(state: &Arc<CoderState>, args: &Value) -> Result<
 	}
 	let parsed: ObserveArgs =
 		serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("observe_worker", err.to_string()))?;
+	if let Some((_, folder)) = state.runtime_for_session(&parsed.worker_id).await {
+		state.ask_to_show_folder(folder.as_str()).await?;
+	}
 	let handle = CoderHandle { state: state.clone() };
 	let Some(snapshot) = handle.observe_session(&parsed.worker_id).await else {
 		return Err(CoderError::invalid_args(
@@ -10340,6 +10367,9 @@ async fn handle_respond_to_worker_prompt(state: &Arc<CoderState>, args: &Value) 
 	ensure_worker_still_attached(state, "respond_to_worker_prompt", &parsed.worker_id).await?;
 	// Find the worker's parked prompt call id. A worker has at most
 	// one pending `ask_user` at a time (the loop blocks on it).
+	if let Some((_, folder)) = state.runtime_for_session(&parsed.worker_id).await {
+		state.ask_to_show_folder(folder.as_str()).await?;
+	}
 	let handle = CoderHandle { state: state.clone() };
 	let Some(snapshot) = handle.observe_session(&parsed.worker_id).await else {
 		return Err(CoderError::invalid_args(

@@ -395,7 +395,116 @@ async fn only_a_server_of_the_users_own_without_a_key_will_do() {
 		std::fs::create_dir_all(&project).unwrap();
 		let coder = coder_for(&project, folder.path(), address).await;
 		coder.state.models.write().await.providers[0].has_api_key = key;
-		let model = Model::of(&coder.state, "open-code").await;
+		let model = Model::of(&coder.state, "open-code", None).await;
 		assert_eq!(model.is_ok(), is_fine, "{address} {key}");
 	}
+}
+
+#[tokio::test]
+async fn a_message_sent_while_it_answers_is_answered_next_and_the_turn_ends() {
+	let answers = vec![
+		calls("shell", json!({ "command": "sleep 2" })),
+		says("First done."),
+		says("Second done."),
+	];
+	let Some(mut scene) = Scene::new(answers).await else {
+		return;
+	};
+	let coder = scene.coder.clone();
+	tokio::spawn(async move {
+		tokio::time::sleep(Duration::from_millis(3500)).await;
+		coder.send("And this too.".into(), Vec::new()).await.unwrap();
+	});
+	let seen = scene.send("Wait a bit.", None).await;
+	assert!(is_complete(&seen), "{seen:?}");
+	let answered = |wanted: &str| {
+		let is_it = |event: &&CoderEvent| matches!(event, CoderEvent::AssistantMessageEnd { text, .. } if text == wanted);
+		seen.iter().filter(is_it).count()
+	};
+	assert_eq!((answered("First done."), answered("Second done.")), (1, 1), "{seen:?}");
+	assert_eq!(scene.asked.lock().unwrap().len(), 3, "asked no more than needed");
+	assert!(scene.last_asked().contains("And this too."));
+}
+
+#[tokio::test]
+async fn a_file_it_could_not_see_is_never_replaced() {
+	// There on every PC, and not shown in the sandbox.
+	let target = "/etc/shells";
+	let Ok(before) = std::fs::read_to_string(target) else {
+		return eprintln!("skipped: no {target} here");
+	};
+	let answers = vec![
+		calls("write", json!({ "path": target, "content": "mine" })),
+		says("I went on."),
+	];
+	let Some(mut scene) = Scene::new(answers).await else {
+		return;
+	};
+	let seen = scene.send("Replace it.", None).await;
+	assert!(is_complete(&seen), "{seen:?}");
+	assert!(scene.last_asked().contains("something else"), "{}", scene.last_asked());
+	assert_eq!(std::fs::read_to_string(target).unwrap(), before);
+}
+
+#[tokio::test]
+async fn it_keeps_its_own_model_when_new_chats_start_with_another_account() {
+	let folder = tempfile::tempdir().unwrap();
+	let project = folder.path().join("project");
+	std::fs::create_dir_all(&project).unwrap();
+	let coder = coder_for(&project, folder.path(), "http://127.0.0.1:1/v1").await;
+	{
+		let mut models = coder.state.models.write().await;
+		models.active_provider = None;
+		models.standard = "someone/elses".into();
+	}
+	let model = Model::of(&coder.state, "open-code", None).await.unwrap();
+	assert_eq!(model.name, "m");
+	let pick = |provider: &str| {
+		Some(SessionModel {
+			provider: Some(provider.into()),
+			model: "picked".into(),
+		})
+	};
+	let picked = Model::of(&coder.state, "open-code", pick("open-code")).await.unwrap();
+	assert_eq!(picked.name, "picked");
+	let elsewhere = Model::of(&coder.state, "open-code", pick("another")).await.unwrap();
+	assert_eq!(elsewhere.name, "m");
+}
+
+#[tokio::test]
+async fn agents_do_not_get_to_the_apps_own_files() {
+	let folder = tempfile::tempdir().unwrap();
+	let project = folder.path().join("project");
+	std::fs::create_dir_all(&project).unwrap();
+	let coder = coder_for(&project, folder.path(), "http://127.0.0.1:1/v1").await;
+	for name in ["memory.json", "cloud-projects.json", "skills/one/SKILL.md"] {
+		let file = folder.path().join(name);
+		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+		std::fs::write(file, "words").unwrap();
+	}
+	std::os::unix::fs::symlink(folder.path(), project.join("link")).unwrap();
+	let entry = coder.state.workspaces.active_folder().await.unwrap();
+	let cx = ToolContext::new(entry, CoderMode::Agent);
+	let read = |path: String| {
+		let (tools, cx) = (&coder.state.tools, &cx);
+		async move {
+			let args = json!({ "path": path });
+			let cancel = CancellationToken::new();
+			tools
+				.dispatch("read_file", &args, cx, &cancel)
+				.await
+				.map_err(|err| err.to_string())
+		}
+	};
+	let own = folder.path().display();
+	for path in [
+		format!("{own}/memory.json"),
+		format!("{own}/cloud-projects.json"),
+		format!("{own}/project/../memory.json"),
+		format!("{own}/project/link/memory.json"),
+	] {
+		let refused = read(path.clone()).await.unwrap_err();
+		assert!(refused.contains("app's own"), "{path}: {refused}");
+	}
+	assert!(read(format!("{own}/skills/one/SKILL.md")).await.is_ok());
 }

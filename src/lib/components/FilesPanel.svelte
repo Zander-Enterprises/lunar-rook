@@ -1,27 +1,10 @@
 <script lang="ts">
-	// The file tree, as an optional panel at the window's right edge.
+	// The active project's file tree: all of it, or what changed.
 	import FileTree from './FileTree.svelte';
 	import { workspace } from '../state.svelte';
-
-	// Esc inside the panel yanks focus back to the active editor —
-	// VSCode's behavior. Skipped while the user is typing in Pierre's
-	// search input (or any other input/textarea) so Esc still serves
-	// its native "clear/close" role there.
-	function onKeyDown(event: KeyboardEvent) {
-		if (event.key !== 'Escape') {
-			return;
-		}
-		const ae = document.activeElement;
-		if (ae instanceof HTMLInputElement || ae instanceof HTMLTextAreaElement) {
-			return;
-		}
-		event.preventDefault();
-		workspace.requestEditorFocus();
-	}
 </script>
 
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="files-panel" data-region="files" tabindex="-1" onkeydown={onKeyDown}>
+<div class="files-panel">
 	{#if workspace.activeFolder}
 		<!-- Re-mount on folder switch. Per-folder tree state
 		     (expansion, scroll position) is intentionally not
@@ -59,7 +42,6 @@
 		overflow: hidden;
 		padding: var(--m-space-2) 0 var(--m-space-1);
 		position: relative;
-		outline: none;
 	}
 	.tree-stack {
 		position: relative;

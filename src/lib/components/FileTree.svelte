@@ -122,6 +122,7 @@
 	height: 28px;
 	line-height: 26px;
 	margin-block: 0;
+	border-color: transparent;
 }
 [data-file-tree-search-input]:focus-visible,
 [data-file-tree-search-input][data-file-tree-search-input-fake-focus='true'] {

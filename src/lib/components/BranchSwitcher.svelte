@@ -467,8 +467,8 @@
 		color: var(--m-fg-muted);
 	}
 	.result.selected {
-		background: var(--m-accent);
-		color: #0d1017;
+		background: var(--m-bg-3);
+		color: var(--m-fg);
 	}
 	.result.current {
 		opacity: 0.7;
@@ -553,18 +553,8 @@
 	   (the bare 3% overlay was effectively invisible). */
 	.agent-action:hover {
 		color: var(--m-accent-strong);
-		background: var(--m-bg-3);
+		background: var(--m-bg-2);
 		border-color: var(--m-accent);
-	}
-	/* On the selected row (accent background, dark text) invert the
-	   hover so it stays legible. */
-	.result.selected .agent-action {
-		color: #0d1017;
-	}
-	.result.selected .agent-action:hover {
-		background: rgba(13, 16, 23, 0.18);
-		border-color: rgba(13, 16, 23, 0.4);
-		color: #0d1017;
 	}
 	.avatar {
 		width: 16px;
@@ -591,10 +581,6 @@
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
 		flex-shrink: 0;
-	}
-	.result.selected .badge {
-		background: rgba(13, 16, 23, 0.2);
-		color: #0d1017;
 	}
 	.empty {
 		padding: 8px 14px;

@@ -1,69 +1,19 @@
-/* Bundled Fantasque Sans Mono — a programming font with built-in
-   coding ligatures (==, !=, =>, ->, …), distributed under the SIL
-   Open Font License 1.1 (see `assets/fonts/fantasque-sans-mono/
-   LICENSE.txt`). Bundling lets the IDE render the same way on every
-   machine instead of falling back to whatever monospace font the
-   host happens to ship. We only carry the four `.woff2` weights —
-   modern WebKit (which Tauri uses) reads woff2 natively, so the
-   .woff / .ttf / .svg fallbacks the upstream `*-decl.css` snippets
-   include aren't needed. `font-display: swap` is irrelevant for
-   files this small served off-disk by Tauri, but it costs nothing
-   and protects against the (rare) case where a slow first paint
-   would otherwise FOIT. */
+/* Bundled Geist and Geist Mono (variable weight, SIL OFL 1.1, see
+   `assets/fonts/geist/LICENSE.txt`), so the IDE renders the same on
+   every machine instead of falling back to the host's fonts. */
 @font-face {
-	font-family: 'Fantasque Sans Mono';
-	src: url('./assets/fonts/fantasque-sans-mono/FantasqueSansMono-Regular.woff2') format('woff2');
-	font-weight: 400;
-	font-style: normal;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'Fantasque Sans Mono';
-	src: url('./assets/fonts/fantasque-sans-mono/FantasqueSansMono-Italic.woff2') format('woff2');
-	font-weight: 400;
-	font-style: italic;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'Fantasque Sans Mono';
-	src: url('./assets/fonts/fantasque-sans-mono/FantasqueSansMono-Bold.woff2') format('woff2');
-	font-weight: 700;
-	font-style: normal;
-	font-display: swap;
-}
-@font-face {
-	font-family: 'Fantasque Sans Mono';
-	src: url('./assets/fonts/fantasque-sans-mono/FantasqueSansMono-BoldItalic.woff2') format('woff2');
-	font-weight: 700;
-	font-style: italic;
-	font-display: swap;
-}
-
-/* Bundled Inter (variable weight, SIL OFL 1.1, see
-   `assets/fonts/inter/LICENSE.txt`) for the same reason as the mono
-   font: without it the UI falls back to whatever `system-ui` is on
-   the host, which on Linux varies from distro to distro. Latin and
-   Latin Extended subsets only; other scripts fall through to the
-   system font. */
-@font-face {
-	font-family: 'Inter';
-	src: url('./assets/fonts/inter/Inter-Variable-latin.woff2') format('woff2');
+	font-family: 'Geist';
+	src: url('./assets/fonts/geist/Geist-Variable.woff2') format('woff2');
 	font-weight: 100 900;
 	font-style: normal;
 	font-display: swap;
-	unicode-range:
-		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC,
-		U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 @font-face {
-	font-family: 'Inter';
-	src: url('./assets/fonts/inter/Inter-Variable-latin-ext.woff2') format('woff2');
+	font-family: 'Geist Mono';
+	src: url('./assets/fonts/geist/GeistMono-Variable.woff2') format('woff2');
 	font-weight: 100 900;
 	font-style: normal;
 	font-display: swap;
-	unicode-range:
-		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020,
-		U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
 }
 
 /* Theme tokens. Override in light mode by toggling the `.light` class on :root. */
@@ -78,32 +28,32 @@
 	color-scheme: dark;
 
 	/* Surfaces */
-	--m-bg: #0d1017;
-	--m-bg-1: #11151f;
-	--m-bg-2: #161c2a;
-	--m-bg-3: #1c2436;
-	--m-bg-overlay: rgba(255, 255, 255, 0.03);
-	--m-border: #232a3d;
-	--m-border-strong: #313a52;
+	--m-bg: #000;
+	--m-bg-1: #000;
+	--m-bg-2: #171717;
+	--m-bg-3: #232323;
+	--m-bg-overlay: rgba(255, 255, 255, 0.04);
+	--m-border: #222;
+	--m-border-strong: #3d3d3d;
 
 	/* Text */
-	--m-fg: #d6dcec;
-	--m-fg-muted: #8a93ab;
-	--m-fg-subtle: #5a6480;
+	--m-fg: #ededed;
+	--m-fg-muted: #a1a1a1;
+	--m-fg-subtle: #7d7d7d;
 
 	/* Accents */
-	--m-accent: #7ea3ff;
-	--m-accent-strong: #a8c0ff;
-	--m-success: #5fd6a3;
-	--m-warning: #f0b86e;
-	--m-danger: #ff7a8a;
+	--m-accent: #fafafa;
+	--m-accent-strong: #d4d4d4;
+	--m-success: #62c073;
+	--m-warning: #f2a700;
+	--m-danger: #ff6166;
 	/* A file's name by git status, in the file tree (fed to it just
 	   below) and wherever else files are listed. */
-	--m-git-added: #00cab1;
-	--m-git-modified: #08c0ef;
-	--m-git-deleted: #ff6762;
+	--m-git-added: #62c073;
+	--m-git-modified: #52a8ff;
+	--m-git-deleted: #ff6166;
 	/* A merged pull request: the one forge state with no twin above. */
-	--m-merged: #b392f0;
+	--m-merged: #bf7af0;
 
 	/* Diff surfaces, one vocabulary for every view that shows a
 	   change: the tint of an inserted / deleted line, the stronger
@@ -123,15 +73,12 @@
 	/* Shape, spacing and type scale. New components take these
 	   instead of literal px; older ones move over as they are
 	   touched. */
-	--m-radius-sm: 4px;
-	--m-radius-md: 7px;
-	--m-radius-lg: 10px;
+	--m-radius-sm: 6px;
+	--m-radius-md: 8px;
+	--m-radius-lg: 12px;
 	--m-radius-pill: 999px;
-	/* Space between the window's panels, and the canvas showing
-	   through it. Derived from `--m-bg` so it follows the workspace
-	   colour scheme. */
-	--m-gap: 6px;
-	--m-canvas: color-mix(in srgb, var(--m-bg) 55%, #000);
+	/* What shows behind the panels, and the status bar's surface. */
+	--m-canvas: var(--m-bg);
 	--m-space-1: 4px;
 	--m-space-2: 8px;
 	--m-space-3: 12px;
@@ -158,7 +105,7 @@
 	--m-wash-selected: color-mix(in srgb, var(--m-fg) 12%, transparent);
 	/* Elevation for anything floating over a panel: menus, popovers,
 	   the jump-to-latest pill. */
-	--m-shadow-pop: 0 8px 24px color-mix(in srgb, #000 32%, transparent);
+	--m-shadow-pop: 0 16px 50px color-mix(in srgb, #000 60%, transparent);
 
 	/* Workspace identity tint (ADR 0047). Alias of `--m-accent` for
 	   surfaces whose job is workspace identity (the active folder's
@@ -167,13 +114,13 @@
 	   at runtime, but the separate name keeps a future "decouple
 	   identity from interactive accent" change to a one-line edit. */
 	--m-ws-accent: var(--m-accent);
-	--m-ws-accent-soft: rgba(126, 163, 255, 0.22);
+	--m-ws-accent-soft: rgba(250, 250, 250, 0.16);
 
 	/* Editor */
 	--m-editor-bg: var(--m-bg);
 	--m-editor-gutter: var(--m-fg-subtle);
-	--m-editor-selection: rgba(126, 163, 255, 0.18);
-	--m-editor-line-active: rgba(255, 255, 255, 0.025);
+	--m-editor-selection: rgba(82, 168, 255, 0.28);
+	--m-editor-line-active: rgba(255, 255, 255, 0.04);
 
 	/* Syntax highlighting tokens. The CodeMirror HighlightStyle is
 	   defined once and resolves these via `var(...)`, so flipping
@@ -182,26 +129,26 @@
 	   / float / bool all hit `--m-syntax-number`) on purpose — the
 	   palette stays readable. The Lezer tag → var mapping lives in
 	   `editor/theme.ts`. */
-	--m-syntax-comment: #6a7490;
-	--m-syntax-doctag: #a48ac9;
-	--m-syntax-keyword: #c792ea;
-	--m-syntax-string: #a3e9a4;
-	--m-syntax-number: #f0b86e;
-	--m-syntax-function: #7ea3ff;
-	--m-syntax-type: #5fd6a3;
-	--m-syntax-property: #a8c0ff;
-	--m-syntax-attribute-value: #a3e9a4;
-	--m-syntax-tag: #ff7a8a;
-	--m-syntax-constant: #f0b86e;
-	--m-syntax-operator: #8a93ab;
-	--m-syntax-regexp: #ffadc7;
-	--m-syntax-meta: #8a93ab;
-	--m-syntax-link: #7ea3ff;
-	--m-syntax-heading: #d6dcec;
-	--m-syntax-invalid: #ff7a8a;
-	--m-syntax-inserted: #5fd6a3;
-	--m-syntax-deleted: #ff7a8a;
-	--m-syntax-changed: #f0b86e;
+	--m-syntax-comment: #8f8f8f;
+	--m-syntax-doctag: #bf7af0;
+	--m-syntax-keyword: #f75f8f;
+	--m-syntax-string: #62c073;
+	--m-syntax-number: #52a8ff;
+	--m-syntax-function: #bf7af0;
+	--m-syntax-type: #0ac7b4;
+	--m-syntax-property: #52a8ff;
+	--m-syntax-attribute-value: #62c073;
+	--m-syntax-tag: #62c073;
+	--m-syntax-constant: #52a8ff;
+	--m-syntax-operator: #a1a1a1;
+	--m-syntax-regexp: #ff990a;
+	--m-syntax-meta: #a1a1a1;
+	--m-syntax-link: #52a8ff;
+	--m-syntax-heading: #ededed;
+	--m-syntax-invalid: #ff6166;
+	--m-syntax-inserted: #62c073;
+	--m-syntax-deleted: #ff6166;
+	--m-syntax-changed: #f2a700;
 
 	/* Pierre Trees tokens. The lib reads `--trees-*-override` CSS vars on the
 	   host element and forwards them into its shadow root. Names per the
@@ -229,25 +176,10 @@
 	--trees-git-modified-color-override: var(--m-git-modified);
 	--trees-git-deleted-color-override: var(--m-git-deleted);
 
-	--m-font-ui: 'Inter', -apple-system, system-ui, 'Segoe UI', Roboto, sans-serif;
-	/* Fantasque Sans Mono is bundled (see the `@font-face` block at
-	   the top of this file), so the first family in the stack is
-	   guaranteed to load. The remaining fallbacks stay as a safety
-	   net for any future host without webfont support. */
-	--m-font-mono:
-		'Fantasque Sans Mono', 'JetBrains Mono', 'Fira Code', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+	--m-font-ui: 'Geist', system-ui, 'Segoe UI', Roboto, sans-serif;
+	--m-font-mono: 'Geist Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
 
-	/* Activate the contextual-alternates OpenType feature globally
-	   so Fantasque Sans Mono's coding ligatures (`==`, `!=`, `=>`,
-	   `->`, `<=`, `>=`, `<-`, `|>`, `<>`, `::`, …) actually render
-	   on every surface that pulls `var(--m-font-mono)`. Without
-	   `calt` enabled, the glyphs sit on separate ems and read as
-	   the individual characters. `font-feature-settings` inherits,
-	   so setting it on `:root` cascades through every descendant
-	   that doesn't override it — Inter and the system-ui fallbacks
-	   define no `calt` substitutions so it's a no-op for the UI
-	   font, which lets us avoid touching every component CSS.
-	   `liga` is on by default in browsers, so we don't list it. */
+	/* Contextual alternates carry the mono font's coding ligatures. */
 	font-feature-settings: 'calt' 1;
 }
 
@@ -259,50 +191,52 @@
 	   generator's defaults. `--m-ws-accent` needs no remap — it
 	   aliases `--m-accent`, which is remapped like everything
 	   else. */
-	--m-bg: var(--m-bg-light, #fafbfd);
-	--m-bg-1: var(--m-bg-1-light, #f1f3f8);
-	--m-bg-2: var(--m-bg-2-light, #e9edf5);
-	--m-bg-3: var(--m-bg-3-light, #dde2ee);
+	--m-bg: var(--m-bg-light, #fff);
+	--m-bg-1: var(--m-bg-1-light, #fafafa);
+	--m-bg-2: var(--m-bg-2-light, #f2f2f2);
+	--m-bg-3: var(--m-bg-3-light, #e8e8e8);
 	--m-bg-overlay: var(--m-bg-overlay-light, rgba(0, 0, 0, 0.04));
-	--m-border: var(--m-border-light, #d6dbe6);
-	--m-border-strong: var(--m-border-strong-light, #b8c0d2);
-	--m-fg: var(--m-fg-light, #16192a);
-	--m-fg-muted: var(--m-fg-muted-light, #5e6885);
-	--m-fg-subtle: var(--m-fg-subtle-light, #8a93ab);
-	--m-accent: var(--m-accent-light, #4360c8);
-	--m-accent-strong: var(--m-accent-strong-light, #2a3fa1);
-	--m-warning: var(--m-warning-light, #b45309);
-	--m-git-added: #16a994;
-	--m-git-modified: #1ca1c7;
-	--m-git-deleted: #ff2e3f;
-	--m-merged: #8250df;
-	--m-canvas: var(--m-bg-3);
+	--m-border: var(--m-border-light, #e5e5e5);
+	--m-border-strong: var(--m-border-strong-light, #c9c9c9);
+	--m-fg: var(--m-fg-light, #171717);
+	--m-fg-muted: var(--m-fg-muted-light, #5c5c5c);
+	--m-fg-subtle: var(--m-fg-subtle-light, #737373);
+	--m-accent: var(--m-accent-light, #171717);
+	--m-accent-strong: var(--m-accent-strong-light, #404040);
+	--m-warning: var(--m-warning-light, #a35200);
+	--m-git-added: #28813d;
+	--m-git-modified: #0068d6;
+	--m-git-deleted: #cb2a2f;
+	--m-merged: #7820bc;
+	--m-canvas: var(--m-bg);
 	--m-shadow-pop: 0 8px 24px color-mix(in srgb, #000 14%, transparent);
-	--m-editor-selection: var(--m-editor-selection-light, rgba(67, 96, 200, 0.15));
-	--m-ws-accent-soft: var(--m-ws-accent-soft-light, rgba(67, 96, 200, 0.16));
+	--m-editor-selection: var(--m-editor-selection-light, rgba(0, 104, 214, 0.18));
+	--m-ws-accent-soft: var(--m-ws-accent-soft-light, rgba(23, 23, 23, 0.12));
 	--m-editor-bg: var(--m-bg);
 	--m-editor-line-active: rgba(0, 0, 0, 0.02);
 
-	--m-syntax-comment: #8a93ab;
-	--m-syntax-doctag: #8b44e6;
-	--m-syntax-keyword: #7c3aed;
-	--m-syntax-string: #1f7a3a;
-	--m-syntax-number: #a8470c;
-	--m-syntax-function: #2a3fa1;
-	--m-syntax-type: #0b6b56;
-	--m-syntax-property: #4360c8;
-	--m-syntax-attribute-value: #1f7a3a;
-	--m-syntax-tag: #a3204e;
-	--m-syntax-constant: #a8470c;
-	--m-syntax-operator: #5e6885;
-	--m-syntax-regexp: #c7254e;
-	--m-syntax-meta: #5e6885;
-	--m-syntax-link: #2a3fa1;
-	--m-syntax-heading: #16192a;
-	--m-syntax-invalid: #a3204e;
-	--m-syntax-inserted: #0b6b56;
-	--m-syntax-deleted: #a3204e;
-	--m-syntax-changed: #a8470c;
+	--m-syntax-comment: #666;
+	--m-syntax-doctag: #7820bc;
+	--m-syntax-keyword: #bd2864;
+	--m-syntax-string: #28813d;
+	--m-syntax-number: #0068d6;
+	--m-syntax-function: #7820bc;
+	--m-syntax-type: #067a6e;
+	--m-syntax-property: #0068d6;
+	--m-syntax-attribute-value: #28813d;
+	--m-syntax-tag: #28813d;
+	--m-syntax-constant: #0068d6;
+	--m-syntax-operator: #5c5c5c;
+	--m-syntax-regexp: #a35200;
+	--m-syntax-meta: #5c5c5c;
+	--m-syntax-link: #0068d6;
+	--m-syntax-heading: #171717;
+	--m-syntax-invalid: #cb2a2f;
+	--m-syntax-inserted: #28813d;
+	--m-syntax-deleted: #cb2a2f;
+	--m-syntax-changed: #a35200;
+	--m-success: #28813d;
+	--m-danger: #cb2a2f;
 }
 
 * {
@@ -501,7 +435,7 @@ button:focus-visible {
 	border-color: color-mix(in srgb, var(--m-accent) 40%, var(--m-border));
 }
 .markdown-body a {
-	color: var(--m-accent);
+	color: var(--m-syntax-link);
 	text-decoration: none;
 }
 .markdown-body a:hover {

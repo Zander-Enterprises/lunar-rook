@@ -152,7 +152,7 @@
 	.error {
 		margin: 0;
 		font-size: 12px;
-		color: var(--m-fg-danger, #ff6b6b);
+		color: var(--m-danger);
 	}
 	.actions {
 		display: flex;
@@ -183,7 +183,7 @@
 	}
 	.primary {
 		background: var(--m-accent);
-		color: #0d1017;
+		color: var(--m-bg);
 		font-weight: 600;
 	}
 	.primary:hover:not(:disabled) {

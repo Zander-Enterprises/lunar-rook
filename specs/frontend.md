@@ -15,7 +15,7 @@ STATUS: partial — Phase 0 ships file tree + single editor + tabs scaffolding.
 
 ```
 src/
-├── App.svelte                  Root layout: sidebar | coder | editor area | files (optional) | status bar
+├── App.svelte                  Root layout: sidebar (files, git) | editor over terminal | coder (chat, sessions) | status bar
 ├── main.ts                     Mount + global setup
 ├── styles.css                  CSS variables (theme tokens) + a small reset
 ├── lib/
@@ -165,7 +165,7 @@ Opened by the user from **Open Browser Tab…** in the command palette (the pale
   - Groups are kept per workspace. If the call fails (the coder isn't signed in, say) the list says so and stays as it was; nothing is retried until asked.
 - **Filter** matches every typed word against title, repository, author, branch and `#number`.
 - **Watching** lists the watched authors; add a login or `name[bot]`, remove with the chip's ×. The list is per workspace.
-- The sidebar's Inbox button carries three counts: unread, waiting for review, and open from watched authors (snoozed items excluded).
+- The sidebar's Inbox button counts what is unread, waiting for review (amber when there is any), and open from watched authors (snoozed items excluded); its tooltip splits the three.
 - **Pinned.** Once open, the tab is the first tab of every folder's left strip until it is closed: it stays put while other tabs scroll, cannot be dragged, survives "Close others" / "Close all", and comes back at the next launch. Switching folders while looking at it keeps it in view. Closing it closes it everywhere.
 
 ### Pull request tab
@@ -218,11 +218,11 @@ Git blame is shaped the same way: a `ViewPlugin` that reads per-line blame from 
 
 The sidebar's project bars keep the workspace's folder order, which is saved with it. Drag a project's bar onto another to move it there (above or below, by which half it's dropped on), or right-click it for **Move up** / **Move down**. A project's worktree rows stay under it and don't move on their own. A session whose worktree no longer has a row (merged and removed) shows its running / waiting / finished glyph on its project's row instead. The same menu's **Close all worktrees** discards every worktree of the project at once, keeping their branches: one confirm, and a second listing the worktrees whose uncommitted changes would be lost. A worktree row's right-click offers **Close worktree** and the same **Close all worktrees**.
 
-The project list takes what it needs up to 40% of the sidebar, then scrolls, keeping the active project in view; the divider under it resizes that share (double-click resets). The "Recent commits" header collapses its list. Both choices are per-machine preferences, so many bound folders never squeeze out the session list.
+The project list takes what it needs up to 35% of the sidebar, then scrolls, keeping the active project in view. The "Recent commits" header collapses its list, a per-machine preference.
 
 ## File tree
 
-The tree lives in the optional files panel at the far right of the window, closed by default ([ADR 0114](decisions/0114-sessions-in-the-sidebar.md)). `Ctrl+0`, the status bar's `files` entry, `Files: Show / Hide Panel` and turning on the source-control changes-only filter open it; the open state persists (`AppState.files_panel_visible`).
+The tree is the sidebar's `Files` tab, open by default ([ADR 0136](decisions/0136-editor-in-the-middle.md)); its `Git` tab shows only what changed, under the commit form. `Ctrl+0` focuses the tree; the status bar's `sidebar` entry and `Sidebar: Show / Hide` toggle the panel.
 
 `@pierre/trees` `FileTree` class is instantiated in `FileTree.svelte`'s `onMount`. Mounted into a div via `tree.render({ containerWrapper })`. Selection and double-click are wired to `workspace.openFile(path)`. The component cleans up via `tree.cleanUp()` in `onDestroy`.
 
@@ -252,7 +252,7 @@ The user picks one of three modes in the status-bar theme picker — **System**,
 
 ### Workspace colour scheme
 
-Each workspace's badge colour (`WorkspaceMeta.color`, else the hash-derived hue) drives a full per-workspace colour scheme so multiple open windows are distinguishable at a glance — see [ADR 0047](decisions/0047-workspace-chrome-tint.md). At hydrate, JS derives the whole `--m-*` surface/border/text/accent token set from the colour's hue and writes it on `:root` (dark values on the plain names, light on `*-light` twins; `:root.light` re-points the plain names at the twins, so theme flips stay pure CSS). Surfaces get the hue at low saturation, text stays neutral, and `--m-accent` carries the hue at full voice so every existing accent consumer follows for free. Warning re-pins to amber unless the workspace hue is amber itself. Syntax highlighting (`--m-syntax-*`) and ANSI terminal colours are deliberately untouched.
+Surfaces and text are neutral in both palettes, and so is the accent, until the user picks a colour for the workspace (`WorkspaceMeta.color`). A picked colour's hue then drives `--m-accent*` only, so several open windows can be told apart — see [ADR 0134](decisions/0134-neutral-palette-and-any-provider.md) and [ADR 0047](decisions/0047-workspace-chrome-tint.md) for the stylesheet mechanism. Links use `--m-syntax-link`, since a neutral accent cannot mark one.
 
 ## Window state
 
@@ -267,7 +267,7 @@ Cm6 default keymap + a small layer of app-level shortcuts wired in `App.svelte`:
 - `Cmd/Ctrl+Shift+P` / `Cmd/Ctrl+K` — command palette; it also lists the active project's chat sessions matching the query, by title or transcript (a terminal keeps `Ctrl+K` for its command prompt)
 - `Cmd/Ctrl+L` — show / hide the coder panel (or attach the selection to its composer)
 - `Cmd/Ctrl+Shift+G` — GitHub inbox
-- `Cmd/Ctrl+0` — open the files panel and focus the tree
-- `F6` / `Shift+F6` — cycle focus: sidebar (sessions search), editor panes, bottom panel, files panel when open, status bar
+- `Cmd/Ctrl+0` — open the sidebar and focus the file tree
+- `F6` / `Shift+F6` — cycle focus: sidebar, editor panes, bottom panel, coder, status bar
 
 Linux uses `Ctrl`; macOS `Cmd`. We test for `navigator.platform`.

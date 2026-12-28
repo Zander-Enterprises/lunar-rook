@@ -1,7 +1,7 @@
 <script lang="ts">
 	// The way into the GitHub inbox (ADR 0112), at the top of the
 	// sidebar: the inbox is where a working session starts, so its
-	// counts are always in view.
+	// count is always in view.
 	import { inbox } from '../inbox.svelte';
 	import { workspace } from '../state.svelte';
 	import { INBOX_PATH } from '../util/inboxPath';
@@ -9,84 +9,54 @@
 
 	const active = $derived(workspace.activePath === INBOX_PATH);
 	const counts = $derived(inbox.counts);
+	const total = $derived(counts.unread + counts.review + counts.watched);
+	const summary = $derived(
+		`GitHub inbox (Ctrl+Shift+G): ${counts.unread} unread, ${counts.review} waiting for your review, ${counts.watched} open from watched authors`,
+	);
 </script>
 
 <button
 	type="button"
 	class="inbox-button"
 	class:active
-	title="GitHub inbox (Ctrl+Shift+G)"
+	title={summary}
+	aria-label={summary}
 	onclick={() => workspace.openInboxTab()}
 >
 	<InboxIcon size={15} />
-	<span class="label">Inbox</span>
-	<span class="badges">
-		{#if counts.unread > 0}
-			<span class="badge unread" title="{counts.unread} unread">{counts.unread}</span>
-		{/if}
-		{#if counts.review > 0}
-			<span class="badge review" title="{counts.review} waiting for your review">{counts.review}</span>
-		{/if}
-		{#if counts.watched > 0}
-			<span class="badge watched" title="{counts.watched} open from watched authors">{counts.watched}</span>
-		{/if}
-	</span>
+	{#if total > 0}
+		<span class="badge" class:review={counts.review > 0}>{total}</span>
+	{/if}
 </button>
 
 <style>
 	.inbox-button {
-		display: flex;
+		display: inline-flex;
 		align-items: center;
-		gap: var(--m-space-2);
-		margin: var(--m-space-2);
-		padding: 0 var(--m-space-3);
-		height: 34px;
-		flex-shrink: 0;
-		border: 1px solid var(--m-border);
+		justify-content: center;
+		gap: 6px;
+		min-width: 28px;
+		height: 28px;
+		padding: 0 6px;
+		border: 0;
 		border-radius: var(--m-radius-md);
-		background: var(--m-bg-2);
-		color: var(--m-fg);
-		font: inherit;
-		font-size: var(--m-text-md);
-		font-weight: 600;
-		text-align: left;
+		background: transparent;
+		color: var(--m-fg-muted);
 		cursor: pointer;
 	}
 	.inbox-button:hover {
-		border-color: var(--m-border-strong);
-		background: var(--m-bg-3);
+		color: var(--m-fg);
 	}
 	.inbox-button.active {
-		border-color: var(--m-accent);
-	}
-	.label {
-		flex: 1;
-	}
-	.badges {
-		display: inline-flex;
-		gap: var(--m-space-1);
+		background: var(--m-bg-3);
+		color: var(--m-fg);
 	}
 	.badge {
-		--badge-color: var(--m-fg-muted);
-		min-width: 20px;
-		padding: 0 6px;
-		height: 18px;
-		border-radius: var(--m-radius-pill);
-		background: color-mix(in srgb, var(--badge-color) 18%, transparent);
-		color: var(--badge-color);
 		font-size: var(--m-text-xs);
 		font-weight: 600;
-		line-height: 18px;
-		text-align: center;
 		font-variant-numeric: tabular-nums;
 	}
-	.unread {
-		--badge-color: var(--m-accent);
-	}
 	.review {
-		--badge-color: var(--m-warning);
-	}
-	.watched {
-		--badge-color: var(--m-merged);
+		color: var(--m-warning);
 	}
 </style>

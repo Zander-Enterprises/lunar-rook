@@ -734,6 +734,10 @@ export class CoderPanelState {
 	 *  launch starts with it open. */
 	panelVisible = $state(true);
 
+	/** What the coder column shows. Opening a session, or anything that
+	 *  asks for the composer, brings the chat forward. */
+	sideTab = $state<'chat' | 'sessions'>('chat');
+
 	setPanelVisible(visible: boolean): void {
 		this.panelVisible = visible;
 	}
@@ -820,6 +824,8 @@ export class CoderPanelState {
 			this.modelsError = formatError(err);
 			throw err;
 		}
+		// `signedIn` depends on the active provider, which may have changed.
+		await this.refreshStatus();
 	}
 
 	/** Reasoning-effort choices for the model the next turn uses:
@@ -1188,6 +1194,7 @@ export class CoderPanelState {
 		try {
 			await ipc.coder.saveProvider(config);
 			await this.loadModelSettings();
+			await this.refreshStatus();
 			this.modelsError = null;
 		} catch (err) {
 			this.modelsError = formatError(err);
@@ -1201,6 +1208,7 @@ export class CoderPanelState {
 			await ipc.coder.deleteProvider(id);
 			this.forgetProviderModels(id);
 			await this.loadModelSettings();
+			await this.refreshStatus();
 			this.modelsError = null;
 		} catch (err) {
 			this.modelsError = formatError(err);
@@ -1215,6 +1223,7 @@ export class CoderPanelState {
 		try {
 			await ipc.coder.setProviderApiKey(id, key);
 			await this.loadModelSettings();
+			await this.refreshStatus();
 			this.modelsError = null;
 		} catch (err) {
 			this.modelsError = formatError(err);
@@ -1227,6 +1236,7 @@ export class CoderPanelState {
 		try {
 			await ipc.coder.clearProviderApiKey(id);
 			await this.loadModelSettings();
+			await this.refreshStatus();
 			this.modelsError = null;
 		} catch (err) {
 			this.modelsError = formatError(err);
@@ -1245,6 +1255,7 @@ export class CoderPanelState {
 	async chatgptFinishLogin(id: string, code: ChatGptDeviceCode): Promise<ChatGptAccount> {
 		const account = await ipc.coder.chatgptFinishLogin(id, code);
 		await this.loadModelSettings();
+		await this.refreshStatus();
 		return account;
 	}
 
@@ -1755,6 +1766,11 @@ export class CoderPanelState {
 	 *  keeps the side-effect inside Svelte's reactive graph. */
 	composerFocusTick = $state(0);
 
+	requestComposerFocus(): void {
+		this.sideTab = 'chat';
+		this.composerFocusTick += 1;
+	}
+
 	/** The composer's textarea node, bound by `CoderPanel.svelte`
 	 *  on mount. Exposed here so methods that mutate the draft
 	 *  (Ctrl+L attaches a token at the caret position; chip ×
@@ -1882,7 +1898,7 @@ export class CoderPanelState {
 			];
 		}
 		this.#insertTokenAtCaret(token);
-		this.composerFocusTick = this.composerFocusTick + 1;
+		this.requestComposerFocus();
 	}
 
 	/** Open the panel + attach a terminal scrollback selection to
@@ -1931,7 +1947,7 @@ export class CoderPanelState {
 			];
 		}
 		this.#insertTokenAtCaret(token);
-		this.composerFocusTick = this.composerFocusTick + 1;
+		this.requestComposerFocus();
 	}
 
 	/** Mint the next `@terminal:<label>` token that doesn't collide
@@ -2014,7 +2030,7 @@ export class CoderPanelState {
 		const ask = firstLine.length > 0 ? `Fix${tag}: ${firstLine}` : `Fix this${tag}`;
 		const newDraft = `${ask} ${token}`;
 		this.draft = this.draft.length === 0 ? newDraft : `${newDraft}\n\n${this.draft}`;
-		this.composerFocusTick = this.composerFocusTick + 1;
+		this.requestComposerFocus();
 	}
 
 	/** Resolve an `@`-mention pick into a textarea splice. Pointer-
@@ -2030,7 +2046,7 @@ export class CoderPanelState {
 	 *  alone and the user can edit / delete it as plain text. */
 	addAttachmentFromMention(args: { path: string; rangeStart: number; rangeEnd: number }): void {
 		this.#replaceRangeWithToken(args.rangeStart, args.rangeEnd, `@${args.path}`);
-		this.composerFocusTick = this.composerFocusTick + 1;
+		this.requestComposerFocus();
 	}
 
 	/** Replace `[start, end)` in the textarea with `token` plus a
@@ -2119,7 +2135,7 @@ export class CoderPanelState {
 				sizeBytes: blob.size,
 			},
 		];
-		this.composerFocusTick = this.composerFocusTick + 1;
+		this.requestComposerFocus();
 		return { ok: true };
 	}
 
@@ -2305,6 +2321,7 @@ export class CoderPanelState {
 		// not whichever folder is current by then.
 		const folderKey = this.activeFolderPath ?? NO_FOLDER_KEY;
 		const folder = this.current;
+		this.sideTab = 'chat';
 		folder.visibleSessionId = id;
 		folder.view = 'session';
 		// The user is now following this session — clear the
@@ -2380,6 +2397,7 @@ export class CoderPanelState {
 	 *  transcript view, and zero its bucket. Shared by [`newSession`]
 	 *  and the worktree-session flow ([`adoptCreatedSession`]). */
 	private installCreatedSession(summary: CoderSessionSummary): void {
+		this.sideTab = 'chat';
 		const folder = this.current;
 		folder.visibleSessionId = summary.id;
 		folder.view = 'session';
@@ -3645,7 +3663,7 @@ export class CoderPanelState {
 		if (restoredImages.length > 0) {
 			this.attachments = [...this.attachments, ...restoredImages];
 		}
-		this.composerFocusTick = this.composerFocusTick + 1;
+		this.requestComposerFocus();
 		return true;
 	}
 

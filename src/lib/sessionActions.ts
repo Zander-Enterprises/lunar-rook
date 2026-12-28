@@ -112,7 +112,7 @@ export async function openSessionTraceOnHub(sessionId: string, copy: boolean): P
  *  picked or started from anywhere is one keystroke from a prompt. */
 export function revealComposer(): void {
 	coder.setPanelVisible(true);
-	coder.composerFocusTick += 1;
+	coder.requestComposerFocus();
 }
 
 export async function startNewSession(): Promise<void> {

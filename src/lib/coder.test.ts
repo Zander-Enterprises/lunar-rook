@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
 	CoderPanelState,
@@ -6,7 +6,8 @@ import {
 	stripBackendContext,
 	type TerminalAttachment,
 } from './coder.svelte';
-import type { CoderSessionSummary } from './protocol';
+import { ipc } from './ipc';
+import type { CoderModelSettings, CoderSessionSummary, CoderStatus } from './protocol';
 
 const PARENT = '/repo';
 const WORKTREE = '/repo/.worktrees/agent-abc';
@@ -217,5 +218,41 @@ describe('stripBackendContext', () => {
 
 	it('leaves other prompts alone', () => {
 		expect(stripBackendContext('plain')).toBe('plain');
+	});
+});
+
+describe('signedIn after a provider change (ADR 0134)', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it('unlocks the panel once a non-Hugging-Face provider is saved', async () => {
+		const settings: CoderModelSettings = {
+			standard_model: '',
+			cheap_model: '',
+			bill_to: '',
+			active_provider: 'local',
+			providers: [],
+			context_window_overrides: {},
+			rotation: [],
+			resolved_standard_model: '',
+		};
+		const status: CoderStatus = {
+			signed_in: true,
+			identity: null,
+			busy: false,
+			bash_target: null,
+			force_host_override: false,
+		};
+		vi.spyOn(ipc.coder, 'setModelSettings').mockResolvedValue(undefined);
+		vi.spyOn(ipc.coder, 'getModelSettings').mockResolvedValue(settings);
+		vi.spyOn(ipc.coder, 'status').mockResolvedValue(status);
+		const coder = new CoderPanelState();
+		expect(coder.signedIn).toBe(false);
+
+		await coder.saveModelSettings(settings);
+
+		expect(coder.signedIn).toBe(true);
+		expect(coder.identity).toBeNull();
 	});
 });

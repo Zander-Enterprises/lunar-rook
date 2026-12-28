@@ -3030,7 +3030,9 @@
 				<button type="button" class="stop" title="Stop turn (Esc)" onclick={() => coder.abort()}>stop</button>
 			{/if}
 
-			{#if coder.signedIn}
+			<!-- Trace sync uploads to a Hugging Face bucket, so it needs
+				 that account whichever provider answers. -->
+			{#if coder.identity}
 				<button
 					type="button"
 					class="icon"
@@ -3043,25 +3045,23 @@
 				>
 					<CloudSyncIcon />
 				</button>
-				<button
-					type="button"
-					class="icon"
-					title="Model settings"
-					aria-label="Model settings"
-					onclick={() => (modelSettingsOpen = true)}
-				>
-					<SettingsIcon />
-				</button>
 			{/if}
+			<button
+				type="button"
+				class="icon"
+				title="Model settings"
+				aria-label="Model settings"
+				onclick={() => (modelSettingsOpen = true)}
+			>
+				<SettingsIcon />
+			</button>
 		</div>
 	</header>
 
 	{#if !coder.signedIn}
 		<div class="empty">
-			<p class="empty-lede">Sign in with Hugging Face to use the AI coder.</p>
-			<button type="button" class="primary" onclick={() => coder.startDeviceFlow()} disabled={coder.startingFlow}>
-				{coder.startingFlow ? 'Requesting code…' : 'Sign in with Hugging Face'}
-			</button>
+			<p class="empty-lede">Connect a model provider, or a model running on this machine, to use the AI coder.</p>
+			<button type="button" class="primary" onclick={() => (modelSettingsOpen = true)}>Choose a provider</button>
 			{#if coder.signInError && coder.deviceCode === null}
 				<p class="error">{coder.signInError}</p>
 			{/if}
@@ -3570,26 +3570,29 @@
 					>
 						Later
 					</button>
-					<button
-						type="button"
-						class="voice"
-						class:recording={voiceState === 'recording'}
-						disabled={voiceState === 'transcribing'}
-						title={voiceState === 'recording'
-							? 'Stop and transcribe into the composer (Esc to discard)'
-							: voiceState === 'transcribing'
-								? 'Transcribing…'
-								: 'Dictate into the composer'}
-						aria-pressed={voiceState === 'recording'}
-						onclick={() => void toggleVoice()}
-					>
-						<MicIcon size={12} />
-						{#if voiceState === 'recording'}
-							Listening…
-						{:else if voiceState === 'transcribing'}
-							Transcribing…
-						{/if}
-					</button>
+					<!-- Transcription runs on the Hugging Face account. -->
+					{#if coder.identity}
+						<button
+							type="button"
+							class="voice"
+							class:recording={voiceState === 'recording'}
+							disabled={voiceState === 'transcribing'}
+							title={voiceState === 'recording'
+								? 'Stop and transcribe into the composer (Esc to discard)'
+								: voiceState === 'transcribing'
+									? 'Transcribing…'
+									: 'Dictate into the composer'}
+							aria-pressed={voiceState === 'recording'}
+							onclick={() => void toggleVoice()}
+						>
+							<MicIcon size={12} />
+							{#if voiceState === 'recording'}
+								Listening…
+							{:else if voiceState === 'transcribing'}
+								Transcribing…
+							{/if}
+						</button>
+					{/if}
 					{#if showReasoningPick}
 						<span class="reasoning-pick">
 							<button
@@ -6104,21 +6107,18 @@
 		grid-row: 5;
 		grid-column: 1 / -1;
 	}
-	/* The prompt and its action row share one rounded box; the border
-	   is the box's, so focus lights the whole control. */
+	/* The prompt and its action row share one filled box; its edge shows
+	   only with the focus. */
 	.composer-box {
 		display: flex;
 		flex-direction: column;
 		background: var(--m-bg-2);
-		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-lg);
+		border: 1px solid transparent;
+		border-radius: 16px;
 		transition: border-color 120ms ease;
 	}
-	.composer-box:hover {
-		border-color: var(--m-border-strong);
-	}
 	.composer-box:focus-within {
-		border-color: var(--m-accent);
+		border-color: var(--m-border-strong);
 	}
 	/* Same fade as under the header, for the transcript's lower edge. */
 	.composer::before {

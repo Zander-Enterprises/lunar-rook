@@ -271,6 +271,7 @@ pub fn run() {
 				.find(|m| m.id == workspace_id)
 				.and_then(|m| m.color.clone());
 			if let Some(window) = app.get_webview_window("main") {
+				hide_title_bar_under_hyprland(&window);
 				window_icon::apply_workspace_icon(
 					&window,
 					&workspace_id,
@@ -653,6 +654,18 @@ pub fn run() {
 				});
 			}
 		});
+}
+
+/// Hyprland moves, resizes and closes windows itself and draws no title
+/// bars, so GTK's own is only lost height there. Runs after the
+/// window-state plugin, which would restore the title bar.
+fn hide_title_bar_under_hyprland(window: &tauri::WebviewWindow) {
+	if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+		return;
+	}
+	if let Err(err) = window.set_decorations(false) {
+		tracing::warn!(error = %err, "could not hide the title bar");
+	}
 }
 
 /// Parse `--workspace <slug>` from the process's CLI args.

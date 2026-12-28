@@ -599,6 +599,8 @@ export type GitBranchInfo = {
 export type GitCommitResult = {
 	shortSha: string;
 	summary: string;
+	/** What the user should know although the commit was made. */
+	warning?: string | null;
 };
 
 /**

@@ -31,6 +31,16 @@ describe('Git checklist', () => {
 		expect(picked('D')).toBe('a\nb\nc\nD\n');
 		expect(picked('b')).toBe('a\nc\n');
 	});
+	it('leaves out after a commit what was left out before it', () => {
+		const r = reviewLines('a\nb\n', 'A\nB\n')!;
+		const selection = new GitSelection();
+		selection.set(['secrets'], false);
+		selection.change('some', r, [r.rows[0]!, r.rows[2]!], false);
+		const picks = selection.picks(['secrets', 'some', 'whole']);
+		expect(picks.map((pick) => pick.path)).toEqual(['some', 'whole']);
+		selection.committed(picks);
+		expect(selection.picks(['secrets', 'some', 'whole']).map((pick) => pick.path)).toEqual(['whole']);
+	});
 	it('separates distant changes and keeps context out of the selection', () => {
 		const middle = 'same\n'.repeat(10);
 		const r = reviewLines('one\n' + middle + 'two', '1\n' + middle + '2')!;

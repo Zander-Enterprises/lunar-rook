@@ -567,6 +567,10 @@ pub struct GitCommitResult {
 	/// for display. Same string the user typed (modulo trailing
 	/// whitespace), so callers don't have to round-trip it.
 	pub summary: String,
+	/// What the user should know although the commit was made.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[ts(optional, type = "string | null")]
+	pub warning: Option<String>,
 }
 
 /// One entry in the recent-commit list the SCM panel renders below the

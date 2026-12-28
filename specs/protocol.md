@@ -39,8 +39,9 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 
 - `fs_git_review_text({ folder, path }) -> { base, working }` returns a changed file as the last commit has it and as Git would store it now.
 - `fs_git_staged_apart({ folder, picks }) -> string[]` lists the picked files whose staged version a commit would drop. `replaceStaged` below is the user's yes to that.
-- `fs_git_commit_selected({ folder, message, amend, picks, replaceStaged }) -> GitCommitResult` commits only checked paths. Each `GitPick` has a relative path and either a null partial or the reviewed base, working and selected text. Null base or working text means the corresponding file is absent.
+- `fs_git_commit_selected({ folder, message, amend, picks, replaceStaged }) -> GitCommitResult` commits only checked paths. Its `warning` says what went wrong after the commit was made. Each `GitPick` has a relative path and either a null partial or the reviewed base, working and selected text. Null base or working text means the corresponding file is absent.
 - `fs_git_selected_patch({ folder, picks }) -> string` returns up to 64 kB of the proposed diff. `coder_suggest_commit_message` accepts the same picks, or null for a full working-tree suggestion.
+- `fs_git_commit_on_new_branch({ branch, message, picks }) -> GitCommitResult` does the same on a new branch, after the user was asked about staged versions. Without picks it takes every change.
 - `fs_git_undo_commit({ folder, branch, sha })` checks the named branch and short HEAD before undoing a local single-parent commit.
 
 ### `pr.*` (ADR 0113)

@@ -575,9 +575,10 @@ pub async fn fs_git_commit_on_new_branch(
 	app: &AppCore,
 	branch: String,
 	message: String,
+	picks: Option<Vec<GitPick>>,
 ) -> Result<GitCommitResult, MoonError> {
 	let entry = app.workspaces.require_active_folder().await?;
-	entry.host.git_commit_on_new_branch(&branch, &message).await
+	entry.host.git_commit_on_new_branch(&branch, &message, picks).await
 }
 
 /// Create a linked git worktree at `path` on a fresh branch off the
@@ -830,7 +831,7 @@ crate::commands! {
 	fs_git_staged_apart([app] folder: String, picks: Vec<GitPick>),
 	fs_git_commit_selected([app] folder: String, message: String, amend: bool, picks: Vec<GitPick>, replace_staged: bool),
 	fs_git_commit([app] message: String, amend: bool),
-	fs_git_commit_on_new_branch([app] branch: String, message: String),
+	fs_git_commit_on_new_branch([app] branch: String, message: String, picks: Option<Vec<GitPick>>),
 	fs_git_worktree_add([app] path: String, branch: String),
 	fs_git_worktree_list([app]),
 	fs_git_worktree_remove([app] path: String, force: bool),

@@ -240,8 +240,8 @@ export const ipc = {
 		gitCommitSelected: (folder: string, message: string, amend: boolean, picks: GitPick[], replaceStaged: boolean) =>
 			call<GitCommitResult>('fs_git_commit_selected', { folder, message, amend, picks, replaceStaged }),
 		gitCommit: (message: string, amend: boolean) => call<GitCommitResult>('fs_git_commit', { message, amend }),
-		gitCommitOnNewBranch: (branch: string, message: string) =>
-			call<GitCommitResult>('fs_git_commit_on_new_branch', { branch, message }),
+		gitCommitOnNewBranch: (branch: string, message: string, picks: GitPick[] | null) =>
+			call<GitCommitResult>('fs_git_commit_on_new_branch', { branch, message, picks }),
 		gitWorktreeAdd: (path: string, branch: string) => call<GitWorktree>('fs_git_worktree_add', { path, branch }),
 		gitWorktreeList: () => call<GitWorktree[]>('fs_git_worktree_list'),
 		gitWorktreeRemove: (path: string, force: boolean) => call<void>('fs_git_worktree_remove', { path, force }),

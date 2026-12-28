@@ -474,7 +474,12 @@ pub trait WorkspaceHost: Send + Sync {
 	/// created one so the user's HEAD position is what they expect;
 	/// best-effort, errors are logged but not surfaced (the original
 	/// commit failure is the actionable one).
-	async fn git_commit_on_new_branch(&self, branch: &str, message: &str) -> MoonResult<GitCommitResult>;
+	async fn git_commit_on_new_branch(
+		&self,
+		branch: &str,
+		message: &str,
+		picks: Option<Vec<GitPick>>,
+	) -> MoonResult<GitCommitResult>;
 
 	/// Create a linked worktree at `path` (`git worktree add`). Backs
 	/// worktree-backed coder sessions (ADR 0028): an isolated session
@@ -2151,7 +2156,12 @@ impl WorkspaceHost for LocalHost {
 		.map_err(|e| MoonError::Internal(format!("git_local_branches join error: {e}")))?
 	}
 
-	async fn git_commit_on_new_branch(&self, branch: &str, message: &str) -> MoonResult<GitCommitResult> {
+	async fn git_commit_on_new_branch(
+		&self,
+		branch: &str,
+		message: &str,
+		picks: Option<Vec<GitPick>>,
+	) -> MoonResult<GitCommitResult> {
 		let guard = self.git_lock("git_commit_on_new_branch").await;
 		let target = self.shell_target().await;
 		let root = self.root.clone();
@@ -2159,7 +2169,7 @@ impl WorkspaceHost for LocalHost {
 		let message = message.to_owned();
 		tokio::task::spawn_blocking(move || {
 			let _guard = guard;
-			run_git_commit_on_new_branch(&root, &branch, &message, &target)
+			run_git_commit_on_new_branch(&root, &branch, &message, &target, picks.as_deref())
 		})
 		.await
 		.map_err(|e| MoonError::Internal(format!("git_commit_on_new_branch join error: {e}")))?
@@ -2439,7 +2449,7 @@ impl WorkspaceHost for LocalHost {
 				// conflict; the user resolves in a terminal) rather
 				// than stranding the checkout. Best-effort: a failed
 				// abort still surfaces the original merge error.
-				if root.join(".git").join("MERGE_HEAD").exists() {
+				if git_dir(&root).join("MERGE_HEAD").exists() {
 					let _ = run_git_simple(&root, &["merge", "--abort"], "git merge --abort");
 				}
 			}
@@ -3240,7 +3250,11 @@ fn run_git_commit(root: &Utf8Path, message: &str, amend: bool, target: &ShellTar
 		message.lines().next().unwrap_or("").trim().to_owned()
 	};
 
-	Ok(GitCommitResult { short_sha, summary })
+	Ok(GitCommitResult {
+		short_sha,
+		summary,
+		warning: None,
+	})
 }
 
 /// Snapshot the current index as a free-floating stash commit
@@ -3372,6 +3386,7 @@ fn run_git_commit_on_new_branch(
 	branch: &str,
 	message: &str,
 	target: &ShellTarget,
+	picks: Option<&[GitPick]>,
 ) -> MoonResult<GitCommitResult> {
 	if branch.is_empty() {
 		return Err(MoonError::invalid("branch name is empty"));
@@ -3425,7 +3440,11 @@ fn run_git_commit_on_new_branch(
 		)));
 	}
 
-	let commit_result = run_git_commit(root, message, false, target);
+	let commit_result = match picks {
+		// The user was asked about staged versions before.
+		Some(picks) => selection::commit(root, target, message, false, picks, true),
+		None => run_git_commit(root, message, false, target),
+	};
 	match commit_result {
 		Ok(result) => Ok(result),
 		Err(err) => {
@@ -4229,6 +4248,22 @@ fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()>
 	Ok(())
 }
 
+/// Where Git keeps the state of the checkout at `root`. Mostly its `.git`, which
+/// is a file in a linked worktree, and further up for a folder in a repository.
+fn git_dir(root: &Utf8Path) -> Utf8PathBuf {
+	let usual = root.join(".git");
+	if usual.is_dir() {
+		return usual;
+	}
+	let asked = crate::git::command()
+		.arg("-C")
+		.arg(root.as_std_path())
+		.args(["rev-parse", "--absolute-git-dir"])
+		.output();
+	let found = asked.ok().filter(|out| out.status.success());
+	found.map_or(usual, |out| String::from_utf8_lossy(&out.stdout).trim_end().into())
+}
+
 /// Read the working tree's in-flight merge state. Pure I/O:
 ///
 /// 1. `.git/MERGE_HEAD` existence drives `in_progress`. When it
@@ -4255,7 +4290,8 @@ fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()>
 /// a concurrent `git merge --abort` racing the read — by the
 /// next refresh tick the consistent post-abort state lands.
 fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
-	let merge_head_path = root.join(".git").join("MERGE_HEAD");
+	let git_dir = git_dir(root);
+	let merge_head_path = git_dir.join("MERGE_HEAD");
 	let merge_head_raw = match std::fs::read_to_string(merge_head_path.as_std_path()) {
 		Ok(s) => s,
 		Err(_) => return GitMergeState::default(),
@@ -4306,7 +4342,7 @@ fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
 			)
 		});
 
-	let merge_msg_path = root.join(".git").join("MERGE_MSG");
+	let merge_msg_path = git_dir.join("MERGE_MSG");
 	let default_message = std::fs::read_to_string(merge_msg_path.as_std_path())
 		.ok()
 		.map(|s| s.trim_end_matches('\n').to_owned())
@@ -8424,7 +8460,7 @@ mod tests {
 
 		std::fs::write(dir.path().join("CHANGES.md"), "wip\n").unwrap();
 		let result = host(&dir)
-			.git_commit_on_new_branch("feature/wip", "Add CHANGES.md")
+			.git_commit_on_new_branch("feature/wip", "Add CHANGES.md", None)
 			.await
 			.unwrap();
 		assert!(!result.short_sha.is_empty());
@@ -8856,7 +8892,7 @@ mod tests {
 		// Spaces are illegal in git ref names; we should fail before
 		// touching the index.
 		let err = host(&dir)
-			.git_commit_on_new_branch("not a branch", "msg")
+			.git_commit_on_new_branch("not a branch", "msg", None)
 			.await
 			.unwrap_err();
 		assert!(matches!(err, MoonError::InvalidArgument(_)), "got {err:?}");
@@ -8944,7 +8980,7 @@ mod tests {
 		// "nothing to commit" and the host should roll the fresh
 		// branch back so HEAD lands on `main` again.
 		let err = host(&dir)
-			.git_commit_on_new_branch("feature/nope", "msg")
+			.git_commit_on_new_branch("feature/nope", "msg", None)
 			.await
 			.unwrap_err();
 		let detail = format!("{err:?}");
@@ -9066,7 +9102,7 @@ mod tests {
 			std::fs::set_permissions(&hook_path, perms).unwrap();
 		}
 
-		let result = host(&dir).git_commit_on_new_branch("feature/safety", "msg").await;
+		let result = host(&dir).git_commit_on_new_branch("feature/safety", "msg", None).await;
 		assert!(result.is_err(), "commit should have failed: {result:?}");
 
 		assert!(dir.path().join("seed.txt").exists());

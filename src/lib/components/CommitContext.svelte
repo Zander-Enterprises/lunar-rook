@@ -1,5 +1,6 @@
 <script lang="ts">
 	// What the next commit holds, above the chat, and attaching it to a message.
+	import { screen } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import { coder } from '../coder.svelte';
 	import { ipc } from '../ipc';
@@ -34,7 +35,7 @@
 	}
 </script>
 
-{#if workspace.scmFilterOn && workspace.sidePanelVisible && workspace.canSelectChanges && paths.length}
+{#if screen.current === 'editor' && workspace.scmFilterOn && workspace.sidePanelVisible && workspace.canSelectChanges && paths.length}
 	<details>
 		<summary>Next commit · {included.length} of {paths.length} files</summary>
 		<div>

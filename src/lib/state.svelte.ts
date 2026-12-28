@@ -1,3 +1,4 @@
+import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
 import { GitSelection } from './gitSelection.svelte';
 import { fileUrl, subscribe } from './transport';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -321,13 +322,19 @@ function pinInbox(state: FolderState): void {
 	}
 }
 
-/** An agent or another program may have staged a version of a file that is
- *  neither committed nor on disk any more. */
-function confirmStagedLoss(paths: string[]): Promise<boolean> {
-	return confirm(
-		`Staged and then changed again:\n\n${paths.join('\n')}\n\nCommitting drops the staged version and uses the file as it is now.`,
+/** Whether committing `picks` drops staged versions that are neither committed
+ *  nor on disk any more, as an agent can leave them. `null` when the user
+ *  wants to keep those. */
+async function mayReplaceStaged(folder: string, picks: GitPick[]): Promise<boolean | null> {
+	const apart = await ipc.fs.gitStagedApart(folder, picks);
+	if (apart.length === 0) {
+		return false;
+	}
+	const isFine = await confirm(
+		`Staged and then changed again:\n\n${apart.join('\n')}\n\nCommitting drops the staged version and uses the file as it is now.`,
 		{ title: 'Drop the staged version?', kind: 'warning' },
 	);
+	return isFine ? true : null;
 }
 
 class FolderState {
@@ -1919,6 +1926,8 @@ class WorkspaceState {
 			// remote.
 			this.gitExistingPrUrl = null;
 			this.gitExistingPrUrlBranch = null;
+			// The other project's changes, which could be ticked here.
+			this.gitStatusEntries = [];
 		}
 		const tAdoptBlame = performance.now();
 		this.workspace = snapshot.folders.length === 0 ? null : snapshot;
@@ -3303,15 +3312,15 @@ class WorkspaceState {
 			const branch = this.gitBranch.name;
 			const canUndo = !amend && !!this.gitBranch.headShortSha;
 			const picks = selection.picks(this.scmFilterPaths);
-			const apart = await ipc.fs.gitStagedApart(folder, picks);
-			if (apart.length > 0 && !(await confirmStagedLoss(apart))) {
+			const replacesStaged = await mayReplaceStaged(folder, picks);
+			if (replacesStaged === null) {
 				return false;
 			}
-			const result = await ipc.fs.gitCommitSelected(folder, trimmed, amend, picks, apart.length > 0);
+			const result = await ipc.fs.gitCommitSelected(folder, trimmed, amend, picks, replacesStaged);
 			selection.lastCommit = canUndo && branch ? { branch, sha: result.shortSha, message: trimmed } : null;
-			selection.clear();
+			selection.committed(picks);
 			const verb = amend ? 'Amended' : 'Committed';
-			this.flash(`${verb} ${result.shortSha}: ${result.summary}`);
+			this.flash(result.warning ?? `${verb} ${result.shortSha}: ${result.summary}`);
 			await this.refreshGitBranch();
 			void this.refreshActiveFolder();
 			// Tie the visible coder session to the branch this commit
@@ -3367,8 +3376,20 @@ class WorkspaceState {
 			return false;
 		}
 		try {
-			const result = await ipc.fs.gitCommitOnNewBranch(trimmedBranch, trimmedMessage);
-			this.flash(`Committed ${result.shortSha} on ${trimmedBranch}: ${result.summary}`);
+			const selection = this.gitSelection;
+			const folder = this.activeFolderPath;
+			if (!folder || !this.canSelectChanges) {
+				this.flash('Switch to HEAD to commit selected changes.');
+				return false;
+			}
+			const picks = selection.picks(this.scmFilterPaths);
+			if ((await mayReplaceStaged(folder, picks)) === null) {
+				return false;
+			}
+			const result = await ipc.fs.gitCommitOnNewBranch(trimmedBranch, trimmedMessage, picks);
+			selection.lastCommit = null;
+			selection.committed(picks);
+			this.flash(result.warning ?? `Committed ${result.shortSha} on ${trimmedBranch}: ${result.summary}`);
 			await this.refreshGitBranch();
 			void this.refreshActiveFolder();
 			// Same as `commitChanges`: tie the visible session to the

@@ -144,11 +144,18 @@
 	const selection = $derived(workspace.gitSelection);
 	const selected = $derived(paths.filter((path) => selection.get(path) !== null));
 	const allSelected = $derived(paths.length > 0 && paths.every((path) => selection.get(path) === undefined));
-	const visible = $derived(
-		workspace.gitStatusEntries.filter(
-			(e) => e.status !== 'ignored' && e.path.toLowerCase().includes(filter.toLowerCase()),
-		),
-	);
+	const visible = $derived.by(() => {
+		const wanted = filter.toLowerCase();
+		// Git names a path twice that was unstaged and is still there.
+		const seen = new Set<string>();
+		return workspace.gitStatusEntries.filter((entry) => {
+			if (entry.status === 'ignored' || seen.has(entry.path) || !entry.path.toLowerCase().includes(wanted)) {
+				return false;
+			}
+			seen.add(entry.path);
+			return true;
+		});
+	});
 	const commits = $derived(
 		workspace.gitCommits.filter((c) =>
 			(c.subject + ' ' + c.author + ' ' + c.sha).toLowerCase().includes(filter.toLowerCase()),
@@ -182,6 +189,9 @@
 			await workspace.refreshActiveFolder();
 		} catch (error) {
 			workspace.flash(formatError(error));
+			// The commit can be undone and only its staged files left behind.
+			void workspace.refreshGitBranch();
+			void workspace.refreshActiveFolder();
 		} finally {
 			busy = false;
 		}
@@ -227,7 +237,11 @@
 	// amend HEAD into a new branch with the same gesture). The
 	// "branch toggle" pill is also disabled while busy.
 	const canCommitNewBranch = $derived(
-		selectable && allSelected && !busy && workspace.commitDraft.trim().length > 0 && newBranchName.trim().length > 0,
+		selectable &&
+			selected.length > 0 &&
+			!busy &&
+			workspace.commitDraft.trim().length > 0 &&
+			newBranchName.trim().length > 0,
 	);
 
 	// Single gate for the unified commit button. In branch mode it
@@ -244,7 +258,7 @@
 			return 'Commit merge';
 		}
 		if (newBranchOpen) {
-			return allSelected ? 'Commit to new branch' : 'Select all for new branch';
+			return 'Commit to new branch';
 		}
 		if (amend) {
 			return 'Amend';
@@ -1503,10 +1517,10 @@
 	}
 	.filter {
 		min-width: 0;
-		border: 1px solid var(--m-border-strong);
+		border: 0;
 		border-radius: 6px;
 		padding: 7px;
-		background: var(--m-bg);
+		background: var(--m-bg-2);
 		color: var(--m-fg);
 		font: inherit;
 		font-size: var(--m-text-sm);

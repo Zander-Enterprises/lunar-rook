@@ -15,4 +15,8 @@ shortSha: string,
  * for display. Same string the user typed (modulo trailing
  * whitespace), so callers don't have to round-trip it.
  */
-summary: string, };
+summary: string, 
+/**
+ * What the user should know although the commit was made.
+ */
+warning?: string | null, };

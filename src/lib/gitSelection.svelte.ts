@@ -85,8 +85,19 @@ export class GitSelection {
 		}
 		this.overrides = next;
 	}
-	clear() {
-		this.overrides = new Map();
+	/** After a commit of `picks`. What was left out stays left out, also the
+	 *  rest of a file of which only some lines went in: a commit or an amend
+	 *  right after must not take it along. */
+	committed(picks: readonly GitPick[]) {
+		const next = new Map(this.overrides);
+		for (const { path, partial } of picks) {
+			if (partial === null) {
+				next.delete(path);
+			} else {
+				next.set(path, null);
+			}
+		}
+		this.overrides = next;
 	}
 	change(path: string, review: Review, lines: Line[], include: boolean) {
 		const prev = this.get(path);

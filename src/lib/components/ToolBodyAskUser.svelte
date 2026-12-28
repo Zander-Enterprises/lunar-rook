@@ -251,23 +251,27 @@
 						</button>
 					{/each}
 				</div>
-				<!-- Multi-line so a custom answer can hold a paragraph.
+				<!-- Typed words are a no to a command or a write, so there is no
+				     place to type them. -->
+				{#if !permission}
+					<!-- Multi-line so a custom answer can hold a paragraph.
 				     Keymap matches the composer: Enter submits, Shift+Enter
 				     inserts a newline (the default textarea behaviour we
 				     let through by only handling the unmodified Enter). -->
-				<textarea
-					class="ask-custom"
-					rows="1"
-					placeholder="Or type a custom answer… (Shift+Enter for a new line)"
-					bind:value={textByQuestion[q.id]}
-					disabled={submitting || submitted}
-					onkeydown={(e) => {
-						if (e.key === 'Enter' && !e.shiftKey) {
-							e.preventDefault();
-							void submit();
-						}
-					}}
-				></textarea>
+					<textarea
+						class="ask-custom"
+						rows="1"
+						placeholder="Or type a custom answer… (Shift+Enter for a new line)"
+						bind:value={textByQuestion[q.id]}
+						disabled={submitting || submitted}
+						onkeydown={(e) => {
+							if (e.key === 'Enter' && !e.shiftKey) {
+								e.preventDefault();
+								void submit();
+							}
+						}}
+					></textarea>
+				{/if}
 			</div>
 		{/each}
 		<!-- Multi-question / multi-select prompts can't auto-submit

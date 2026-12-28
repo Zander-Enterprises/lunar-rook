@@ -1970,6 +1970,7 @@ export type CoderEvent =
 	| { kind: 'session_list_changed' }
 	| { kind: 'workspace_folders_changed' }
 	| { kind: 'folder_summary_ready'; folder: string; description: string }
+	| { kind: 'remembered'; saved: string | null; refused: string | null }
 	| {
 			kind: 'subagent_spawned';
 			tool_call_id: string;
@@ -2315,6 +2316,10 @@ export type OfferedSkill = {
 	other_files: number;
 	is_added: boolean;
 };
+
+/** A note the user asked to have remembered (ADR 0155), for one project or
+ *  for all. Mirrors `moon_protocol::coder_memory::MemoryNote`. */
+export type MemoryNote = { id: string; text: string; project: string | null };
 
 /** A kind of work an agent hands off (ADR 0150). Mirrors
  *  `moon_protocol::coder_models::ModelJob`. */

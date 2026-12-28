@@ -1922,6 +1922,9 @@ export class CoderPanelState {
 	 *  snapshot needs re-adopting. `null` until registered. */
 	#onWorkspaceFoldersChanged: (() => Promise<void>) | null = null;
 
+	/** Shows a short message in the window. `null` until registered. */
+	#onNotice: ((message: string) => void) | null = null;
+
 	/** Guard against the recursive loop: opening a worktree session
 	 *  fires `#onWorktreeSessionOpen` → `state.setActiveFolder` →
 	 *  `coder.setActiveFolder` → `#selectSessionForActiveFolder` →
@@ -2875,6 +2878,10 @@ export class CoderPanelState {
 	 *  snapshot after a coordinator bound or unbound a folder. */
 	registerWorkspaceFoldersChangedCallback(cb: () => Promise<void>): void {
 		this.#onWorkspaceFoldersChanged = cb;
+	}
+
+	registerNoticeCallback(cb: (message: string) => void): void {
+		this.#onNotice = cb;
 	}
 
 	/** Pick the session to show for the active folder's worktree
@@ -3915,6 +3922,11 @@ export class CoderPanelState {
 		// not folder-scoped: the workspace snapshot is what changed.
 		if (envelope.event.kind === 'workspace_folders_changed') {
 			void this.#onWorkspaceFoldersChanged?.();
+			return;
+		}
+		if (envelope.event.kind === 'remembered') {
+			const { saved, refused } = envelope.event;
+			this.#onNotice?.(saved === null ? `Not remembered. ${refused ?? ''}` : `Remembered: ${saved}`);
 			return;
 		}
 		// Workspace/global model settings or providers changed (from

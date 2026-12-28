@@ -3,13 +3,13 @@
 
 use std::future::Future;
 use std::net::IpAddr;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::path::PathBuf;
 
 use moon_protocol::workspace::FolderOrigin;
 use serde::{Deserialize, Serialize};
 
 use crate::error::CoderError;
+use crate::kept_list::KeptList;
 
 /// Where the text of a request comes from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,19 +90,16 @@ struct Allowed {
 	made: Option<u64>,
 }
 
-/// The list of them. Every window of the app reads the same file.
+/// The list of them.
 #[derive(Clone)]
 pub struct CloudProjects {
-	file: PathBuf,
-	/// One change at a time.
-	changing: Arc<Mutex<()>>,
+	allowed: KeptList,
 }
 
 impl CloudProjects {
 	pub fn new(file: PathBuf) -> Self {
 		Self {
-			file,
-			changing: Arc::default(),
+			allowed: KeptList::new(file),
 		}
 	}
 
@@ -147,26 +144,14 @@ impl CloudProjects {
 
 	/// A list that can't be read allows nothing.
 	fn read(&self) -> Vec<Allowed> {
-		let text = std::fs::read(&self.file).unwrap_or_default();
-		serde_json::from_slice(&text).unwrap_or_default()
+		self.allowed.read()
 	}
 
 	fn change(&self, how: impl FnOnce(&mut Vec<Allowed>)) -> Result<(), CoderError> {
-		let _one_at_a_time = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
-		let mut list = self.read();
-		how(&mut list);
 		self
-			.write(&list)
+			.allowed
+			.change(how)
 			.map_err(|err| CoderError::Internal(format!("couldn't save which projects may use cloud models: {err}")))
-	}
-
-	/// Replaces the file whole, so that no one reads half of it.
-	fn write(&self, list: &[Allowed]) -> std::io::Result<()> {
-		let folder = self.file.parent().unwrap_or(Path::new("."));
-		std::fs::create_dir_all(folder)?;
-		let next = self.file.with_extension(format!("{}.tmp", std::process::id()));
-		std::fs::write(&next, serde_json::to_vec_pretty(list)?)?;
-		std::fs::rename(&next, &self.file)
 	}
 }
 
@@ -230,9 +215,10 @@ mod tests {
 		let scene = Scene::new();
 		let project = scene.project("one");
 		scene.cloud.allow(&project).unwrap();
-		let other_window = CloudProjects::new(scene.cloud.file.clone());
+		let file = scene.folder.path().join("data/cloud-projects.json");
+		let other_window = CloudProjects::new(file.clone());
 		assert!(other_window.allows(&project));
-		std::fs::write(&scene.cloud.file, "[{").unwrap();
+		std::fs::write(&file, "[{").unwrap();
 		assert!(!other_window.allows(&project));
 	}
 

@@ -10,6 +10,7 @@ use moon_core::app_state as app_state_store;
 use moon_core::session as core_session;
 use moon_protocol::coder_hub::{CoderHubBucket, HubNamespace, HubUploadAllSummary};
 use moon_protocol::coder_mcp::{McpServerConfig, McpServerStatus};
+use moon_protocol::coder_memory::MemoryNote;
 use moon_protocol::coder_models::{
 	ChatGptAccount, ChatGptDeviceCode, CoderModelSettings, CoderProviderConfig, CoderProviderLock, OpenRouterCredits,
 	ProviderModelSummary, ProviderProbeResult, RouterModel,
@@ -1645,6 +1646,15 @@ pub async fn coder_remove_skill(app: &AppCore, name: String) -> Result<Vec<Skill
 	app.coder.remove_skill(&name).map_err(MoonError::from)
 }
 
+/// What the user asked to have remembered (ADR 0155).
+pub async fn coder_list_notes(app: &AppCore) -> Result<Vec<MemoryNote>, MoonError> {
+	Ok(app.coder.notes())
+}
+
+pub async fn coder_forget_note(app: &AppCore, id: String) -> Result<Vec<MemoryNote>, MoonError> {
+	app.coder.forget_note(&id).map_err(MoonError::from)
+}
+
 /// The projects whose text may go to cloud models (ADR 0154).
 pub async fn coder_cloud_projects(app: &AppCore) -> Result<Vec<String>, MoonError> {
 	Ok(app.coder.cloud_projects())
@@ -1877,6 +1887,8 @@ crate::commands! {
 	coder_look_for_skills([app] link: String),
 	coder_add_skills([app] paths: Vec<String>),
 	coder_remove_skill([app] name: String),
+	coder_list_notes([app]),
+	coder_forget_note([app] id: String),
 	coder_cloud_projects([app]),
 	coder_forget_cloud_project([app] project: String),
 	coder_get_workspace_instructions([app]),

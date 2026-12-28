@@ -5,6 +5,8 @@
 
 use std::sync::Arc;
 
+use tokio::sync::watch;
+
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -21,7 +23,54 @@ pub(crate) const CARD_PREFIX: &str = "host-command:";
 /// The id of the one question on the card, and of its two answers.
 const QUESTION: &str = "run";
 const YES: &str = "yes";
+const YES_FOR_CHAT: &str = "chat";
 const NO: &str = "no";
+
+/// What the owner allowed for the rest of one chat (ADR 0147). Kept in
+/// memory with the chat, so it ends when the app closes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ChatGrants {
+	commands: bool,
+	writes: bool,
+}
+
+impl ChatGrants {
+	fn covers(self, kind: Kind) -> bool {
+		match kind {
+			Kind::Command => self.commands,
+			Kind::Write => self.writes,
+			Kind::AgentFile => false,
+		}
+	}
+
+	fn add(&mut self, kind: Kind) {
+		match kind {
+			Kind::Command => self.commands = true,
+			Kind::Write => self.writes = true,
+			Kind::AgentFile => {}
+		}
+	}
+}
+
+/// What is asked about, without the command or path itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+	Command,
+	Write,
+	/// Always asked: an agent that may change its own instructions could
+	/// lift its other limits.
+	AgentFile,
+}
+
+impl From<HostQuestion<'_>> for Kind {
+	fn from(question: HostQuestion<'_>) -> Self {
+		match question {
+			HostQuestion::Command(_) => Kind::Command,
+			HostQuestion::Write(_) => Kind::Write,
+			HostQuestion::AgentFile(_) => Kind::AgentFile,
+		}
+	}
+}
 
 /// `true` when a parked prompt is a host-command card.
 pub(crate) fn is_host_command_card(call_id: &str) -> bool {
@@ -52,6 +101,11 @@ impl AskHostCommand for OwnerAsker {
 		question: HostQuestion<'_>,
 		cancel: &CancellationToken,
 	) -> Result<bool, CoderError> {
+		let kind = Kind::from(question);
+		let mut grants = self.rt.host_grants.subscribe();
+		if grants.borrow().covers(kind) {
+			return Ok(true);
+		}
 		let card_id = format!("{CARD_PREFIX}{tool_call_id}");
 		let args = card(tool, question);
 		self.sink.send(CoderEvent::ToolCall {
@@ -67,73 +121,130 @@ impl AskHostCommand for OwnerAsker {
 			() = cancel.cancelled() => {
 				// Take the parked sender away, so a late answer finds nothing.
 				self.rt.prompts.resolve(&card_id, PromptOutcome::Skipped).await;
-				self.settle(&card_id, false);
+				self.settle(&card_id, None);
 				return Err(CoderError::Aborted);
 			}
 			outcome = answer => outcome.ok(),
+			// Allowed for the chat on another card, while this one waited.
+			() = granted(&mut grants, kind) => {
+				self.rt.prompts.resolve(&card_id, PromptOutcome::Skipped).await;
+				self.settle(&card_id, Some(YES_FOR_CHAT));
+				return Ok(true);
+			}
 		};
-		let yes = owner_said_yes(outcome.as_ref());
-		self.settle(&card_id, yes);
-		Ok(yes)
+		let answer = owners_answer(outcome.as_ref(), kind);
+		if answer == Answer::YesForChat {
+			self.rt.host_grants.send_modify(|grants| grants.add(kind));
+		}
+		self.settle(&card_id, shown_answer(outcome.as_ref(), answer));
+		Ok(answer != Answer::No)
 	}
 }
 
 impl OwnerAsker {
-	/// Closes the card in the panel with what was decided.
-	fn settle(&self, card_id: &str, yes: bool) {
+	/// Closes the card in the panel, showing the answer taken; `None` when
+	/// nobody answered it.
+	fn settle(&self, card_id: &str, picked: Option<&str>) {
 		self.sink.send(CoderEvent::ToolResult {
 			id: card_id.to_owned(),
-			result: json!({ "status": if yes { "answered" } else { "skipped" }, "ran": yes }),
+			result: settled(picked),
 			is_error: false,
 			duration_ms: None,
 		});
 	}
 }
 
-/// The card: one question, the whole command or path, and two answers.
+/// The answer to show on a settled card. An unclear one counted as a no, so
+/// that is what it shows.
+fn shown_answer(outcome: Option<&PromptOutcome>, answer: Answer) -> Option<&'static str> {
+	match (answer, outcome) {
+		(Answer::Yes, _) => Some(YES),
+		(Answer::YesForChat, _) => Some(YES_FOR_CHAT),
+		(Answer::No, Some(PromptOutcome::Answered(_))) => Some(NO),
+		(Answer::No, _) => None,
+	}
+}
+
+/// A settled card's result, in the shape `ask_user`'s own cards have.
+fn settled(picked: Option<&str>) -> Value {
+	match picked {
+		Some(id) => json!({
+			"status": "answered",
+			"answers": [{ "question_id": QUESTION, "selected": [id], "free_text": "" }],
+		}),
+		None => json!({ "status": "skipped" }),
+	}
+}
+
+/// Waits until the chat's grants cover `kind`.
+async fn granted(grants: &mut watch::Receiver<ChatGrants>, kind: Kind) {
+	if grants.wait_for(|grants| grants.covers(kind)).await.is_err() {
+		// The chat is gone; its cards are settled elsewhere.
+		std::future::pending::<()>().await;
+	}
+}
+
+/// The card: one question, the whole command or path, and the answers.
 fn card(tool: &str, question: HostQuestion<'_>) -> Value {
-	let (asked, yes, no) = match question {
+	let (asked, yes, for_chat, no) = match question {
 		HostQuestion::Command(command) => (
 			format!("Run this on your PC, outside the workspace container? ({tool})\n\n{command}"),
 			"Run it",
+			Some("Allow every command for this chat"),
 			"Don't run it",
 		),
 		HostQuestion::Write(path) => (
 			format!("Write this file on your PC, outside the project? ({tool})\n\n{path}"),
 			"Write it",
+			Some("Allow writing outside the project for this chat"),
 			"Don't write it",
 		),
 		HostQuestion::AgentFile(path) => (
 			format!("Let the agent change this file? Agents take their instructions or settings from it. ({tool})\n\n{path}"),
 			"Change it",
+			None,
 			"Don't change it",
 		),
 	};
+	let mut options = vec![json!({ "id": YES, "label": yes })];
+	options.extend(for_chat.map(|label| json!({ "id": YES_FOR_CHAT, "label": label })));
+	options.push(json!({ "id": NO, "label": no }));
 	json!({
 		"questions": [{
 			"id": QUESTION,
 			"question": asked,
-			"options": [
-				{ "id": YES, "label": yes },
-				{ "id": NO, "label": no },
-			],
+			"options": options,
 		}],
 	})
 }
 
-/// Only one answer is a yes: the card's own question, answered with "yes"
-/// alone and nothing typed. A skipped card, a lost one, both boxes ticked or
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+	No,
+	Yes,
+	YesForChat,
+}
+
+/// A yes is the card's own question, answered with one of its yeses alone
+/// and nothing typed. A skipped card, a lost one, several boxes ticked or
 /// any typed text are a no, since none of them is plainly a yes to this
-/// command.
-fn owner_said_yes(outcome: Option<&PromptOutcome>) -> bool {
+/// question.
+fn owners_answer(outcome: Option<&PromptOutcome>, kind: Kind) -> Answer {
 	let Some(PromptOutcome::Answered(PromptResponse { answers })) = outcome else {
-		return false;
+		return Answer::No;
 	};
 	let [answer] = answers.as_slice() else {
-		return false;
+		return Answer::No;
 	};
-	let picked_yes_alone = answer.selected.len() == 1 && answer.selected[0] == YES;
-	answer.question_id == QUESTION && picked_yes_alone && answer.free_text.trim().is_empty()
+	if answer.question_id != QUESTION || !answer.free_text.trim().is_empty() {
+		return Answer::No;
+	}
+	match answer.selected.as_slice() {
+		[picked] if picked == YES => Answer::Yes,
+		// Not offered for an agent file, so not taken for one either.
+		[picked] if picked == YES_FOR_CHAT && kind != Kind::AgentFile => Answer::YesForChat,
+		_ => Answer::No,
+	}
 }
 
 #[cfg(test)]
@@ -151,10 +262,122 @@ mod tests {
 		})
 	}
 
+	fn owner_said_yes(outcome: Option<&PromptOutcome>) -> bool {
+		owners_answer(outcome, Kind::Command) != Answer::No
+	}
+
+	fn answer_to(outcome: &PromptOutcome) -> Answer {
+		owners_answer(Some(outcome), Kind::Command)
+	}
+
+	#[test]
+	fn a_yes_for_the_chat_covers_only_what_was_asked() {
+		let for_chat = answered(QUESTION, &[YES_FOR_CHAT], "");
+		assert_eq!(answer_to(&for_chat), Answer::YesForChat);
+		assert_eq!(owners_answer(Some(&for_chat), Kind::AgentFile), Answer::No);
+		assert_eq!(
+			answer_to(&answered(QUESTION, &[YES_FOR_CHAT, NO], "")),
+			Answer::No,
+			"both picked"
+		);
+		assert_eq!(
+			answer_to(&answered(QUESTION, &[YES_FOR_CHAT], "just this once")),
+			Answer::No,
+			"typed text"
+		);
+
+		let mut grants = ChatGrants::default();
+		assert!(!grants.covers(Kind::Command) && !grants.covers(Kind::Write));
+		grants.add(Kind::Command);
+		assert!(grants.covers(Kind::Command) && !grants.covers(Kind::Write));
+		grants.add(Kind::Write);
+		grants.add(Kind::AgentFile);
+		assert!(grants.covers(Kind::Write) && !grants.covers(Kind::AgentFile));
+	}
+
+	#[test]
+	fn a_settled_card_shows_the_answer_that_counted() {
+		let shown = |outcome: Option<&PromptOutcome>| shown_answer(outcome, owners_answer(outcome, Kind::Command));
+		assert_eq!(shown(Some(&answered(QUESTION, &[YES], ""))), Some(YES));
+		assert_eq!(shown(Some(&answered(QUESTION, &[NO], ""))), Some(NO));
+		assert_eq!(shown(Some(&answered(QUESTION, &[YES], "wait"))), Some(NO));
+		assert_eq!(shown(Some(&PromptOutcome::Skipped)), None);
+		assert_eq!(settled(Some(NO)).pointer("/answers/0/selected/0"), Some(&json!(NO)));
+	}
+
+	#[tokio::test]
+	async fn a_card_that_waits_goes_with_a_later_yes_for_the_chat() {
+		let (sender, mut waiting) = watch::channel(ChatGrants::default());
+		let mut writes = sender.subscribe();
+		sender.send_modify(|grants| grants.add(Kind::Command));
+		granted(&mut waiting, Kind::Command).await;
+		let moment = std::time::Duration::from_millis(50);
+		let other = tokio::time::timeout(moment, granted(&mut writes, Kind::Write)).await;
+		assert!(other.is_err(), "a yes to commands is none to writes");
+	}
+
+	/// The real asker, in a real session: the card, the answer, and what a
+	/// yes for the chat changes for the next question.
+	#[tokio::test]
+	async fn a_yes_for_the_chat_is_asked_for_once() {
+		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+		let folder_dir = tempfile::TempDir::new().unwrap();
+		let folder = camino::Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let registry = Arc::new(moon_core::WorkspaceRegistry::new("test-workspace".into()));
+		registry.add_folder(folder.clone()).await.unwrap();
+		registry.set_active_folder(folder.as_str()).await.unwrap();
+		let data_dir = tempfile::TempDir::new().unwrap();
+		let data = |name: &str| camino::Utf8PathBuf::from_path_buf(data_dir.path().join(name)).unwrap();
+		let coder = super::super::CoderHandle::new(
+			registry,
+			data("workspaces"),
+			data("coder-sessions"),
+			data("folder-summaries"),
+			super::super::CoderModels::default(),
+			Arc::new(moon_terminal::TerminalRegistry::default()),
+		)
+		.unwrap();
+		let (rt, id, _) = coder.state.active_visible_runtime().await.unwrap();
+		let sink = FolderEventSink::new(coder.state.events.clone(), folder.to_string(), id.as_str());
+		let asker = OwnerAsker {
+			state: coder.state.clone(),
+			rt: rt.clone(),
+			sink,
+		};
+		let cancel = CancellationToken::new();
+		let answer = |call: &'static str, picked: &'static str| {
+			let rt = rt.clone();
+			async move {
+				let card = format!("{CARD_PREFIX}{call}");
+				while !rt.prompts.holds(&card).await {
+					tokio::task::yield_now().await;
+				}
+				rt.prompts.resolve(&card, answered(QUESTION, &[picked], "")).await;
+			}
+		};
+
+		let command = HostQuestion::Command("make");
+		let (no, ()) = tokio::join!(asker.ask("bash", "c1", command, &cancel), answer("c1", NO));
+		assert!(!no.unwrap());
+		// Two cards at once: a yes for the chat on one settles the other.
+		let (waiting, for_chat, ()) = tokio::join!(
+			asker.ask("bash", "c2", command, &cancel),
+			asker.ask("bash", "c3", command, &cancel),
+			answer("c3", YES_FOR_CHAT)
+		);
+		assert!(waiting.unwrap() && for_chat.unwrap());
+		assert!(!rt.prompts.has_pending().await);
+		// From now on commands go ahead without a card; a write still asks.
+		assert!(asker.ask("bash", "c4", command, &cancel).await.unwrap());
+		let write = HostQuestion::Write("/elsewhere/a.txt");
+		let (no, ()) = tokio::join!(asker.ask("write_file", "c5", write, &cancel), answer("c5", NO));
+		assert!(!no.unwrap());
+	}
+
 	#[test]
 	fn a_plain_yes_is_a_yes() {
-		assert!(owner_said_yes(Some(&answered(QUESTION, &[YES], ""))));
-		assert!(owner_said_yes(Some(&answered(QUESTION, &[YES], "  "))));
+		assert_eq!(answer_to(&answered(QUESTION, &[YES], "")), Answer::Yes);
+		assert_eq!(answer_to(&answered(QUESTION, &[YES], "  ")), Answer::Yes);
 	}
 
 	// Each case differs from the plain yes in one thing only, so each
@@ -187,20 +410,14 @@ mod tests {
 	}
 
 	#[test]
-	fn the_card_shows_the_whole_command_and_two_answers() {
+	fn the_card_shows_the_whole_command_and_its_answers() {
 		let command = "x".repeat(5000);
 		let card = card("bash", HostQuestion::Command(&command));
 		let question = card.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
 		assert!(question.contains(&command));
 		assert_eq!(card.pointer("/questions/0/options/0/id"), Some(&json!(YES)));
-		assert_eq!(card.pointer("/questions/0/options/1/id"), Some(&json!(NO)));
-		assert_eq!(
-			card
-				.pointer("/questions/0/options")
-				.and_then(Value::as_array)
-				.map(Vec::len),
-			Some(2)
-		);
+		assert_eq!(card.pointer("/questions/0/options/1/id"), Some(&json!(YES_FOR_CHAT)));
+		assert_eq!(card.pointer("/questions/0/options/2/id"), Some(&json!(NO)));
 	}
 
 	#[test]
@@ -210,7 +427,7 @@ mod tests {
 		assert!(question.contains("/home/someone/notes/a.txt"));
 		assert!(question.starts_with("Write this file"));
 		assert_eq!(card.pointer("/questions/0/options/0/id"), Some(&json!(YES)));
-		assert_eq!(card.pointer("/questions/0/options/1/id"), Some(&json!(NO)));
+		assert_eq!(card.pointer("/questions/0/options/1/id"), Some(&json!(YES_FOR_CHAT)));
 	}
 
 	#[test]
@@ -220,6 +437,11 @@ mod tests {
 		assert!(question.contains("/p/AGENTS.md"));
 		assert!(question.contains("instructions or settings"));
 		assert_eq!(card.pointer("/questions/0/options/0/id"), Some(&json!(YES)));
+		assert_eq!(
+			card.pointer("/questions/0/options/1/id"),
+			Some(&json!(NO)),
+			"asked every time"
+		);
 	}
 
 	#[test]

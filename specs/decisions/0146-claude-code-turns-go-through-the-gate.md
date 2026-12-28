@@ -28,7 +28,7 @@ The owner decided on 2026-12-28 that these turns must go through the gate before
 
 The answer goes back in Claude Code's terms: `allow` with the input unchanged, or `deny` with the gate's words, which tell the model not to try another way.
 
-**No "for this session" for these tools.** The gate has no "always allow" (ADR 0142), so the option is not offered for a command or an edit. Grants stored from before are still passed on the command line, but an ask rule comes before them.
+**No "for this session" for these tools.** The gate has no "always allow" (ADR 0142), so the option is not offered for a command or an edit. Grants stored from before are still passed on the command line, but an ask rule comes before them. The gate's own yes for a chat came later ([ADR 0147](0147-allow-for-this-chat.md)) and covers these turns.
 
 **Only the owner answers a permission.** Every permission card of a Claude Code turn, the gate's and Claude Code's own for its other tools, now has an id that `respond_to_worker_prompt` refuses. Claude's own question tool (`AskUserQuestion`) stays answerable by a coordinator: it is a question, not a permission.
 

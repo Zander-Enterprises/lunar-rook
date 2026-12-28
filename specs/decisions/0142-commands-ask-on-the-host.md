@@ -43,7 +43,7 @@ A target that is not exactly the container's name counts as the host, so a new k
 - **Detached `bash`** asks once, when it starts. What it does later is not asked about.
 - **Browser and web tools** have no rule.
 - **Claude Code turns did not go through the gate when this was written.** They run the installed `claude` program on the host with its own tools (`runner/claude_code.rs`, [ADR 0135](0135-claude-plan-through-installed-claude-code.md)). [ADR 0146](0146-claude-code-turns-go-through-the-gate.md) closes that for commands and file edits.
-- **No "always allow".** Every host command asks, which is noisy without a container. Whether some yes should last longer is the owner's decision.
+- **No "always allow"** at first. [ADR 0147](0147-allow-for-this-chat.md) added a yes for the rest of a chat.
 - **The card looks like any other question.** It reuses the `ask_user` card, so it has no warning colour and nothing that marks it as a safety question.
 - **Not tested end to end.** The rule, what counts as a yes, and the three tools are tested. The asker itself (event, parked prompt, cancel) and the `respond_to_worker_prompt` refusal have no test, because they need a mounted session; nobody has clicked the card in a running app.
 

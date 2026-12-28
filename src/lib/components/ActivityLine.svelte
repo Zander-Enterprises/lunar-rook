@@ -15,6 +15,11 @@
 				folder: agent.targetFolder.split('/').at(-1) ?? '',
 				rows: coder.subagentTranscripts.get(agent.id)?.rows ?? [],
 			})),
+			sessions: coder.runningWorkers.map((worker) => ({
+				toolCallId: worker.toolCallId,
+				name: coder.sessionTitle(worker.id) ?? 'session',
+				waiting: coder.isSessionAwaitingInputAnywhere(worker.id),
+			})),
 			commands: coder.activeProcesses.map((process) => process.cmd),
 		}),
 	);

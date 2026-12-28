@@ -178,6 +178,8 @@ async fn adopt_providers_from_disk(coder: &CoderHandle, ctx: &SettingsContext) -
 /// and the companion's provider card.
 pub async fn get_model_settings(coder: &CoderHandle, ctx: &SettingsContext) -> Result<CoderModelSettings, MoonError> {
 	let model_list = adopt_providers_from_disk(coder, ctx).await;
+	// Another window may have changed it.
+	coder.set_model_list(model_list.clone()).await;
 	let models = coder.current_models().await;
 	let provider_lock = workspace_provider_lock(ctx).await;
 	// Resolve before the fields move out of `models` below.
@@ -251,6 +253,9 @@ pub async fn set_model_settings(
 	coder.set_subagent_model(subagent_model.clone()).await;
 	if let Some(jobs) = &settings.job_models {
 		coder.set_job_models(jobs.clone()).await;
+	}
+	if let Some(list) = &settings.model_list {
+		coder.set_model_list(list.clone()).await;
 	}
 
 	write_workspace_provider_lock(ctx, provider_lock.clone()).await?;

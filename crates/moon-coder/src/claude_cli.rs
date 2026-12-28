@@ -39,9 +39,11 @@ const DROPPED_ENV: [&str; 4] = [
 
 static STATUS: Mutex<Option<HashMap<String, (Instant, bool)>>> = Mutex::new(None);
 
-/// The models to choose from on a Claude plan. First the names Claude Code
-/// resolves to its current versions, then single versions, for who wants to
-/// stay on one. Claude Code has no list to ask for.
+/// The names Claude Code resolves to its current versions.
+pub(crate) const NEWEST: [&str; 4] = ["fable", "opus", "sonnet", "haiku"];
+
+/// The models to choose from on a Claude plan. First the newest, then single
+/// versions, for who wants to stay on one. Claude Code has no list to ask for.
 pub(crate) fn models() -> Vec<ProviderModelSummary> {
 	[
 		("fable", None),

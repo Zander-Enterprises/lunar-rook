@@ -159,6 +159,9 @@ pub struct CoderModels {
 	pub subagent_model: Option<SubagentModelPick>,
 	/// The models for each kind of work handed off (ADR 0150).
 	pub job_models: Vec<JobModels>,
+	/// The models the user chooses from (ADR 0139); empty until they
+	/// make the list theirs. An agent starts sessions with these only.
+	pub model_list: Arc<Vec<SubagentModelPick>>,
 }
 
 impl Default for CoderModels {
@@ -177,6 +180,7 @@ impl Default for CoderModels {
 			reasoning_effort: None,
 			subagent_model: None,
 			job_models: Vec::new(),
+			model_list: Arc::new(Vec::new()),
 		}
 	}
 }
@@ -464,7 +468,7 @@ impl CoderModels {
 			let account = self.providers.iter().find(|account| account.id == *id)?;
 			let can_answer = match account.kind {
 				ProviderKind::ClaudeCode => claude_code,
-				_ => account.has_api_key || crate::runner::is_local_base_url(&account.base_url),
+				_ => crate::offered_models::is_ready(account),
 			};
 			can_answer.then(|| SessionModel {
 				provider: Some(id.clone()),

@@ -3573,6 +3573,17 @@ export class CoderPanelState {
 		return [...this.subagentSummaries.values()].filter((s) => s.worker && this.isSessionRunningAnywhere(s.id));
 	}
 
+	/** A session's title, whichever folder it lives in. */
+	sessionTitle(sessionId: string): string | null {
+		for (const folder of this.byFolder.values()) {
+			const title = folder.sessions?.find((session) => session.id === sessionId)?.title;
+			if (title) {
+				return title;
+			}
+		}
+		return this.#sessionAnywhere(sessionId)?.activeSession?.title || null;
+	}
+
 	/** Like `FolderState.isSessionRunning`, across every folder: a
 	 *  coordinator's workers live in other folders and worktrees. */
 	isSessionRunningAnywhere(sessionId: string): boolean {

@@ -1221,6 +1221,14 @@ impl CoderState {
 		no_folder_root().await
 	}
 
+	/// Where the text of a chat in the folder at `path` comes from.
+	async fn source_of(&self, path: &str) -> Source {
+		match self.folder_entry_for(path).await {
+			Some(entry) => Source::Project(cloud::project_of(&entry.folder).to_owned()),
+			None => Source::Project(path.to_owned()),
+		}
+	}
+
 	/// The registry's `folder_for_path`, plus the scratch root: a
 	/// fresh, unregistered entry whose host is a plain
 	/// [`moon_core::LocalHost`] rooted at home. Built on demand
@@ -1230,14 +1238,6 @@ impl CoderState {
 	/// (its root is never in the container's applied mount set) and
 	/// its writes never hit format-on-save (home has no project
 	/// config).
-	/// Where the text of a chat in the folder at `path` comes from.
-	async fn source_of(&self, path: &str) -> Source {
-		match self.folder_entry_for(path).await {
-			Some(entry) => Source::Project(cloud::project_of(&entry.folder).to_owned()),
-			None => Source::Project(path.to_owned()),
-		}
-	}
-
 	async fn folder_entry_for(&self, path: &str) -> Option<Arc<WorkspaceFolderEntry>> {
 		if let Some(entry) = self.workspaces.folder_for_path(path).await {
 			return Some(entry);

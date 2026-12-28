@@ -105,7 +105,7 @@ impl<'a> Locks<'a> {
 	/// folder `project`.
 	fn lock_repository(&mut self, real: &Path, shown: &Path, project: &Path, folder: &Path) -> io::Result<()> {
 		let settings = Settings::read(&real.join("config"));
-		for path in &settings.hooks {
+		if let Some(path) = &settings.hooks {
 			let path = resolved(project, path);
 			self.lock_named(&path, project, folder, |path| fs::create_dir_all(path))?;
 		}

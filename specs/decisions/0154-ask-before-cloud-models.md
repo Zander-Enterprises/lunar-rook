@@ -13,12 +13,13 @@ The owner decided on 2026-12-27, for the old Rook: project text goes to a cloud 
 - **A cloud model is one that doesn't run on a computer of the user's own.** Their own are this PC, addresses of a home network, and those of a Tailscale network. The address decides, not the account's name. An address that can't be read counts as cloud.
 - **One place enforces it.** Every request says which project its text comes from (`cloud::sending`), and `InferenceClient` refuses a cloud model without that project's yes. A request that doesn't say is refused too, so a forgotten caller sends nothing. Claude Code's turns, which don't pass there, have the same check.
 - **Background work never asks.** Titles, commit messages, project summaries and sub-agents go ahead with a yes and are refused without one.
-- **Other projects stay out.** In a chat with a cloud model, the file tools refuse files of an open project without a yes, and its summary is left out of the instructions.
+- **Other projects stay out.** In a chat with a cloud model, the file tools refuse files of an open project without a yes, and its summary is left out of the instructions. A chat on the user's own model may read them. If such a chat then changes to a cloud model, a card asks for each project it read from, since its earlier messages go along.
 - **The yes is for the folder that was there.** It is kept in `cloud-projects.json` beside the chats, with the time the folder was made, so another folder at the same path is asked about again.
 
 ## Limits
 
 - **Commands and searches can read other projects.** The sandbox lets an agent's command read files outside the project, and Claude Code has tools of its own. Only the app's own file tools hold other projects back.
+- **Which other projects a chat has read is forgotten when the app closes.** What an agent read with a command is never known, nor what a worker of the chat reported from a third project unless the agent looked at that worker.
 - **Not every file system knows when a folder was made.** There the path alone counts.
 - **An own computer may pass the text on.** A server on this PC that forwards to a cloud model is not noticed.
 - **The inbox and the terminal's command helper** send what a website lists or what the user typed. With a project open, the helper also sends its branch names, and so needs the project's yes. The inbox asks for none.

@@ -54,7 +54,7 @@
 	let coderEl: HTMLElement | undefined = $state();
 	let bottomEl: HTMLElement | undefined = $state();
 
-	const onChat = $derived(screen.current === 'chat');
+	const onChat = $derived(screen.isChat);
 
 	/** How wide a side panel may get before what's in the middle is too
 	 *  narrow. */

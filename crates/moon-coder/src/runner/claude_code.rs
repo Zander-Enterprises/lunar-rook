@@ -458,7 +458,7 @@ pub(super) async fn run_claude_code_turn(
 	outcome
 }
 
-async fn persist_header(rt: &Arc<SessionRuntime>) {
+pub(super) async fn persist_header(rt: &Arc<SessionRuntime>) {
 	let (dir, header) = {
 		let session = rt.session.lock().await;
 		(session.session_dir.clone(), session.header.clone())
@@ -474,7 +474,7 @@ async fn persist_header(rt: &Arc<SessionRuntime>) {
 /// The user messages after the last assistant or tool message: what
 /// Claude Code hasn't seen yet. A retry after a failed turn re-sends
 /// the same ones.
-fn unanswered_user_messages(messages: &[ChatMessage]) -> Vec<(String, Vec<ImageAttachment>)> {
+pub(super) fn unanswered_user_messages(messages: &[ChatMessage]) -> Vec<(String, Vec<ImageAttachment>)> {
 	let mut out = Vec::new();
 	for message in messages.iter().rev() {
 		match message {
@@ -569,7 +569,7 @@ fn user_line((text, images): &(String, Vec<ImageAttachment>)) -> Value {
 
 /// The conversation before the unanswered messages, when it happened
 /// on another provider: Claude Code's new session knows none of it.
-fn earlier_conversation(messages: &[ChatMessage]) -> Option<String> {
+pub(super) fn earlier_conversation(messages: &[ChatMessage]) -> Option<String> {
 	let answered = messages.len() - messages.iter().rev().take_while(|m| !is_reply(m)).count();
 	let lines: Vec<String> = messages[..answered]
 		.iter()
@@ -880,7 +880,7 @@ async fn write_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Re
 }
 
 /// Keeps the last few kilobytes of stderr for error messages.
-fn collect_stderr(stderr: Option<tokio::process::ChildStderr>) -> Arc<std::sync::Mutex<String>> {
+pub(super) fn collect_stderr(stderr: Option<tokio::process::ChildStderr>) -> Arc<std::sync::Mutex<String>> {
 	let tail = Arc::new(std::sync::Mutex::new(String::new()));
 	let Some(mut stderr) = stderr else {
 		return tail;
@@ -907,7 +907,7 @@ fn collect_stderr(stderr: Option<tokio::process::ChildStderr>) -> Arc<std::sync:
 }
 
 /// Claude Code's stream, translated into moon-ide events and records.
-struct TurnTranslator {
+pub(super) struct TurnTranslator {
 	state: Arc<CoderState>,
 	rt: Arc<SessionRuntime>,
 	sink: FolderEventSink,
@@ -915,7 +915,7 @@ struct TurnTranslator {
 	results: usize,
 	/// Claude Code announced its session (`system/init`).
 	started_session: bool,
-	model: String,
+	pub(super) model: String,
 	/// The assistant message being built, keyed by Claude's message
 	/// id: Claude Code sends one `assistant` line per content block.
 	current: Option<AssistantRow>,
@@ -938,7 +938,12 @@ struct AssistantRow {
 }
 
 impl TurnTranslator {
-	fn new(state: Arc<CoderState>, rt: Arc<SessionRuntime>, sink: FolderEventSink, provider_id: String) -> Self {
+	pub(super) fn new(
+		state: Arc<CoderState>,
+		rt: Arc<SessionRuntime>,
+		sink: FolderEventSink,
+		provider_id: String,
+	) -> Self {
 		Self {
 			state,
 			rt,
@@ -1011,7 +1016,12 @@ impl TurnTranslator {
 		})
 	}
 
-	fn stream_event(&mut self, event: &Value) {
+	/// Whether the tool call `id` is shown and has no result yet.
+	pub(super) fn knows_call(&self, id: &str) -> bool {
+		self.tool_started.contains_key(id)
+	}
+
+	pub(super) fn stream_event(&mut self, event: &Value) {
 		if event.get("type").and_then(Value::as_str) != Some("content_block_delta") {
 			return;
 		}
@@ -1050,7 +1060,7 @@ impl TurnTranslator {
 		}
 	}
 
-	async fn assistant(&mut self, message: &Value) {
+	pub(super) async fn assistant(&mut self, message: &Value) {
 		let claude_id = message.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
 		if let Some(model) = message.get("model").and_then(Value::as_str) {
 			if !model.starts_with('<') {
@@ -1128,7 +1138,7 @@ impl TurnTranslator {
 
 	/// Closes the assistant message in progress: final event, record,
 	/// and its place in the in-memory transcript.
-	async fn finish_assistant(&mut self) {
+	pub(super) async fn finish_assistant(&mut self) {
 		let Some(row) = self.current.take() else {
 			return;
 		};
@@ -1171,7 +1181,7 @@ impl TurnTranslator {
 		});
 	}
 
-	async fn tool_results(&mut self, message: &Value) {
+	pub(super) async fn tool_results(&mut self, message: &Value) {
 		let Some(blocks) = message.get("content").and_then(Value::as_array) else {
 			return;
 		};
@@ -1247,7 +1257,7 @@ impl TurnTranslator {
 		Err(CoderError::Internal(text))
 	}
 
-	async fn usage(&mut self, usage: &Value, model_usage: Option<&Value>) {
+	pub(super) async fn usage(&mut self, usage: &Value, model_usage: Option<&Value>) {
 		let n = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0) as u32;
 		let cache_read = n("cache_read_input_tokens");
 		let cache_creation = n("cache_creation_input_tokens");

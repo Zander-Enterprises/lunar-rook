@@ -1164,6 +1164,9 @@ export class CoderPanelState {
 		await Promise.all(missing.map((p) => this.loadProviderModels(p.id)));
 	}
 
+	/** The account form another screen wants the chat to open. */
+	settingsWanted = $state<ProviderKind | null>(null);
+
 	/** The models to choose from (ADR 0139). */
 	get offeredModels(): ListedModel[] {
 		const settings = this.modelSettings;

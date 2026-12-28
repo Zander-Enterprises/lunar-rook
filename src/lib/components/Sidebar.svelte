@@ -15,7 +15,7 @@
 	let { onPickFolder }: Props = $props();
 
 	let projectsPane: HTMLDivElement | undefined = $state();
-	const onChat = $derived(screen.current === 'chat');
+	const onChat = $derived(screen.isChat);
 	const changeCount = $derived(workspace.scmFilterPaths.length);
 
 	// Keep the active project in view when it changes from elsewhere

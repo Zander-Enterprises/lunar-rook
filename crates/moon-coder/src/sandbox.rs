@@ -22,6 +22,14 @@ pub(crate) struct WorkspaceSandbox {
 	shown: Arc<Vec<PathBuf>>,
 }
 
+/// What a program of the app's own gets besides what every command does.
+#[derive(Default)]
+pub(crate) struct Extras<'a> {
+	pub readable: &'a [&'a Path],
+	pub writable: &'a [&'a Path],
+	pub env: &'a [(&'a str, &'a Path)],
+}
+
 impl WorkspaceSandbox {
 	/// One that shows `folder`, which holds what agents are told to use.
 	pub fn showing(folder: PathBuf) -> WorkspaceSandbox {
@@ -60,7 +68,18 @@ impl WorkspaceSandbox {
 		bound: &[Arc<WorkspaceFolderEntry>],
 		program: &[&str],
 	) -> Option<std::io::Result<Command>> {
-		self.with_job(folder, bound, program, |sandbox, job| sandbox.command(job))
+		self.command_with(folder, bound, program, &Extras::default())
+	}
+
+	/// The same with more shown to it.
+	pub fn command_with(
+		&self,
+		folder: &WorkspaceFolderEntry,
+		bound: &[Arc<WorkspaceFolderEntry>],
+		program: &[&str],
+		extras: &Extras<'_>,
+	) -> Option<std::io::Result<Command>> {
+		self.with_job(folder, bound, program, extras, |sandbox, job| sandbox.command(job))
 	}
 
 	/// The same as a line of shell, for Claude Code to start.
@@ -70,7 +89,9 @@ impl WorkspaceSandbox {
 		bound: &[Arc<WorkspaceFolderEntry>],
 		program: &[&str],
 	) -> Option<std::io::Result<String>> {
-		self.with_job(folder, bound, program, |sandbox, job| sandbox.shell_line(job))
+		self.with_job(folder, bound, program, &Extras::default(), |sandbox, job| {
+			sandbox.shell_line(job)
+		})
 	}
 
 	fn with_job<T>(
@@ -78,6 +99,7 @@ impl WorkspaceSandbox {
 		folder: &WorkspaceFolderEntry,
 		bound: &[Arc<WorkspaceFolderEntry>],
 		program: &[&str],
+		extras: &Extras<'_>,
 		run: impl FnOnce(&Sandbox, &Job<'_>) -> T,
 	) -> Option<T> {
 		if !self.takes(folder) {
@@ -92,10 +114,13 @@ impl WorkspaceSandbox {
 			}
 		}
 		let locked: Vec<&str> = moon_gate::agent_files().collect();
-		let readable: Vec<&Path> = self.shown.iter().map(PathBuf::as_path).collect();
+		let shown = self.shown.iter().map(PathBuf::as_path);
+		let readable: Vec<&Path> = shown.chain(extras.readable.iter().copied()).collect();
 		let job = Job {
 			folders: &folders,
 			readable: &readable,
+			writable: extras.writable,
+			env: extras.env,
 			locked: &locked,
 			cwd,
 			program,

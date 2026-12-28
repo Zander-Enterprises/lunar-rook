@@ -112,9 +112,25 @@ pub(super) async fn allow_cloud(
 	let Source::Project(project) = source else {
 		return Ok(());
 	};
-	if cloud.allows(project) {
-		return Ok(());
+	// The other projects it has read from go along with every request.
+	let shown = rt.shown.list();
+	let missing = std::iter::once(project)
+		.chain(&shown)
+		.filter(|project| !cloud.allows(project));
+	for project in missing {
+		ask_for_cloud(state, rt, sink, project, service, cancel).await?;
 	}
+	Ok(())
+}
+
+async fn ask_for_cloud(
+	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
+	project: &str,
+	service: &str,
+	cancel: &CancellationToken,
+) -> Result<(), CoderError> {
 	let question = HostQuestion::Cloud { project, service };
 	let asker = OwnerAsker {
 		state: state.clone(),
@@ -124,7 +140,7 @@ pub(super) async fn allow_cloud(
 	if !asker.ask("cloud", "cloud", question, cancel).await? {
 		return Err(CoderError::CloudNotAllowed);
 	}
-	cloud.allow(project)
+	state.inference.cloud().allow(project)
 }
 
 struct OwnerAsker {

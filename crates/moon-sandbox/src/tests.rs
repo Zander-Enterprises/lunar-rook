@@ -40,6 +40,8 @@ impl Scene {
 		let job = Job {
 			folders: &[folder],
 			readable: &[],
+			writable: &[],
+			env: &[],
 			locked: &["AGENTS.md"],
 			cwd: folder,
 			program: &["bash", "-c", line],
@@ -93,6 +95,8 @@ fn a_readable_folder_can_be_read_and_not_changed() {
 		let job = Job {
 			folders: &[&scene.project],
 			readable: &[&shown, &scene.home.join("missing")],
+			writable: &[],
+			env: &[],
 			locked: &[],
 			cwd: &scene.project,
 			program: &["bash", "-c", line],
@@ -202,6 +206,8 @@ fn a_worktree_inside_its_project_can_be_worked_in() {
 				let job = Job {
 					folders,
 					readable: &[],
+					writable: &[],
+					env: &[],
 					locked: &[".agents"],
 					cwd: &tree,
 					program: &["bash", "-c", line],
@@ -245,6 +251,8 @@ fn the_shell_line_runs_the_same_sandbox() {
 	let job = Job {
 		folders: &[&scene.project],
 		readable: &[],
+		writable: &[],
+		env: &[],
 		locked: &[],
 		cwd: &scene.project,
 		program: &["bash", "-c", "echo \"it's $(pwd)\"; cat ~/.ssh/id"],

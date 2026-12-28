@@ -1,17 +1,27 @@
 import { EditorState } from '@codemirror/state';
-import { syntaxTree } from '@codemirror/language';
+import { ensureSyntaxTree } from '@codemirror/language';
 import { describe, expect, it } from 'vitest';
 
 import { __test, languageFor } from './language';
 
 const { WORKFLOW_PATH_RE, githubActionsYaml } = __test;
 
+// The editor reads a file for a few milliseconds and goes on later, so on a
+// busy computer its own tree may still be cut short.
+function wholeTree(state: EditorState) {
+	const tree = ensureSyntaxTree(state, state.doc.length, 10_000);
+	if (tree === null) {
+		throw new Error('the sample was not parsed in time');
+	}
+	return tree;
+}
+
 // Parse the shared Zig sample and return its syntax tree plus the
 // sample text, so tests can resolve nodes at given offsets.
 async function parseZig() {
 	const { zigLanguage } = await import('codemirror-lang-zig');
 	const state = EditorState.create({ doc: ZIG_SAMPLE, extensions: [zigLanguage] });
-	return { tree: syntaxTree(state), source: ZIG_SAMPLE };
+	return { tree: wholeTree(state), source: ZIG_SAMPLE };
 }
 
 // Resolve the `classHighlighter` classes for the innermost node at
@@ -50,9 +60,7 @@ const ZIG_SAMPLE = [
 async function parseWorkflow(source: string) {
 	const support = await githubActionsYaml();
 	const state = EditorState.create({ doc: source, extensions: [support] });
-	// `syntaxTree` is the (possibly partial) tree; for a small document
-	// it's complete synchronously after `create` dispatches.
-	return { tree: syntaxTree(state), source };
+	return { tree: wholeTree(state), source };
 }
 
 // Resolve the innermost node at `pos` *including* overlay-mounted
@@ -60,7 +68,7 @@ async function parseWorkflow(source: string) {
 // host node). Returns the node name so a test can assert, e.g., that a
 // `$VAR` inside a `run:` block lands in the shell grammar as
 // `variableName.definition` rather than the YAML `Literal`.
-function nodeAt(tree: ReturnType<typeof syntaxTree>, source: string, needle: string): string {
+function nodeAt(tree: ReturnType<typeof wholeTree>, source: string, needle: string): string {
 	const pos = source.indexOf(needle);
 	if (pos < 0) {
 		throw new Error(`needle "${needle}" not found in source`);

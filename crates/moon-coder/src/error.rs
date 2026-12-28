@@ -94,6 +94,11 @@ pub enum CoderError {
 	#[error("nothing was sent: this project's text may go to a cloud model only after your yes. Send a message in one of its chats and answer the card, or choose a model on a computer of your own")]
 	CloudNotAllowed,
 
+	/// The account new chats start with changed while a chat without a choice
+	/// of its own was answering.
+	#[error("nothing more was sent: the model changed to a cloud one while the agent worked. Send your message again")]
+	ModelBecameCloud,
+
 	/// Another project's file was about to be shown to a cloud model.
 	#[error("the user hasn't allowed {project} for cloud models, so nothing from it can be read here. They allow it by answering the card in a chat of that project")]
 	OtherProjectNotAllowed { project: String },

@@ -4,7 +4,7 @@
 // To add one: name it here, give it a button in `NavBar.svelte`, and say
 // what it shows in `App.svelte` and `Sidebar.svelte`.
 
-const SCREENS = ['editor', 'chat', 'notes'] as const;
+const SCREENS = ['editor', 'chat', 'opencode', 'notes'] as const;
 export type ScreenId = (typeof SCREENS)[number];
 
 const KEY = 'moon-screen';
@@ -20,6 +20,11 @@ export class Screen {
 
 	get current(): ScreenId {
 		return this.#current;
+	}
+
+	/** A chat has the middle to itself. */
+	get isChat(): boolean {
+		return this.#current === 'chat' || this.#current === 'opencode';
 	}
 
 	show(id: ScreenId): void {

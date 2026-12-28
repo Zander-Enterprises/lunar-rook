@@ -364,6 +364,9 @@ pub enum ProviderKind {
 	/// key; `base_url` holds the command to run. The model is Claude
 	/// Code's own choice unless one is set.
 	ClaudeCode,
+	/// A model server of the user's own, with OpenCode running the whole
+	/// turn in the app's sandbox (ADR 0156). `base_url` is the server's.
+	OpenCode,
 }
 
 /// A started Codex device-code sign-in for a `chat_gpt` provider.

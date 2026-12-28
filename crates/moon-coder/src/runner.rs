@@ -64,11 +64,15 @@ use serde_json::json;
 
 mod claude_code;
 mod claude_tools;
+mod opencode;
 
 /// Rewinding truncates moon-ide's transcript, which Claude Code's own
 /// session wouldn't follow (ADR 0135).
 const CLAUDE_CODE_NO_REWIND: &str =
 	"Rewinding isn't available in a Claude Code session: Claude would keep the dropped messages. Start a new session instead.";
+
+const OPEN_CODE_NO_RESUME: &str =
+	"An OpenCode chat can't go on from a single step. Go back to one of your messages instead.";
 
 /// Whether a provider can be used as far as keys go. A Claude Code one
 /// needs none: `claude` holds its own sign-in.
@@ -592,6 +596,8 @@ struct SessionRuntime {
 	background: Arc<crate::tools::BackgroundProcessRegistry>,
 	/// What the user allowed for the rest of this chat (ADR 0147).
 	host_grants: tokio::sync::watch::Sender<host_command::ChatGrants>,
+	/// The other projects this chat has read from (ADR 0154).
+	shown: cloud::Shown,
 	/// Permission cards waiting for the user. They aren't in the session
 	/// file, so whoever opens the session later is shown them from here.
 	open_cards: std::sync::Mutex<Vec<OpenCard>>,
@@ -614,6 +620,7 @@ impl SessionRuntime {
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(force_host)),
 			background: Arc::new(crate::tools::BackgroundProcessRegistry::default()),
 			host_grants: Default::default(),
+			shown: Default::default(),
 			open_cards: Default::default(),
 		}
 	}
@@ -1109,6 +1116,7 @@ impl Session {
 				model_override: None,
 				notes: Vec::new(),
 				claude_code: None,
+				open_code: None,
 				archived: false,
 			},
 			session_dir: None,
@@ -1136,6 +1144,7 @@ impl Session {
 			worktree_branch: self.header.worktree_branch.clone(),
 			committed_branch: self.header.committed_branch.clone(),
 			orchestrator_session_id: self.header.orchestrator_session_id.clone(),
+			open_code: self.header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: self.header.archived,
@@ -1228,6 +1237,21 @@ impl CoderState {
 		match self.source_of(path.as_str()).await {
 			Source::Project(project) => self.memory.prompt_section(&project),
 			Source::Elsewhere => String::new(),
+		}
+	}
+
+	/// Tells a chat's new runtime which other projects the `old` one had read.
+	async fn carry_over_shown(&self, old: &SessionRuntime, session_id: &str) {
+		if let Some((new, _)) = self.runtime_for_session(session_id).await {
+			old.shown.list().iter().for_each(|project| new.shown.add(project));
+		}
+	}
+
+	/// `cloud::ask_to_show` for the project of the folder at `path`.
+	async fn ask_to_show_folder(&self, path: &str) -> Result<(), CoderError> {
+		match self.source_of(path).await {
+			Source::Project(project) => cloud::ask_to_show(&project),
+			Source::Elsewhere => Ok(()),
 		}
 	}
 
@@ -3218,6 +3242,7 @@ impl CoderHandle {
 			};
 			target.is_some_and(|p| p.kind == moon_protocol::coder_models::ProviderKind::ClaudeCode)
 		};
+		rt.session.lock().await.header.open_code = None;
 		if !to_claude {
 			// Its own transcript won't know what comes next. Going back
 			// starts a new one there, handed this conversation as text.
@@ -3589,6 +3614,7 @@ impl CoderHandle {
 				));
 			}
 		}
+		opencode::start_anew(&rt).await;
 		let header = rt.session.lock().await.header.clone();
 		if header.claude_code.is_some() {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
@@ -3604,7 +3630,8 @@ impl CoderHandle {
 			let (fs, _) = self.state.active_folder_session().await?;
 			fs.runtimes.write().await.remove(&session_id);
 		}
-		self.open_session(session_id).await?;
+		self.open_session(session_id.clone()).await?;
+		self.state.carry_over_shown(&rt, &session_id).await;
 
 		Ok(RevertedMessage {
 			text: reverted.dropped_text,
@@ -3638,6 +3665,7 @@ impl CoderHandle {
 				));
 			}
 		}
+		opencode::start_anew(&rt).await;
 		let header = rt.session.lock().await.header.clone();
 		if header.claude_code.is_some() {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
@@ -3655,6 +3683,7 @@ impl CoderHandle {
 		self
 			.open_session_impl(Some(folder_path.as_str()), session_id.to_owned(), false, None)
 			.await?;
+		self.state.carry_over_shown(&rt, session_id).await;
 
 		Ok(RevertedMessage {
 			text: reverted.dropped_text,
@@ -3823,6 +3852,9 @@ impl CoderHandle {
 		let header = rt.session.lock().await.header.clone();
 		if header.claude_code.is_some() {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
+		}
+		if opencode::provider_of(&self.state, &rt).await.is_some() {
+			return Err(CoderError::Internal(OPEN_CODE_NO_RESUME.into()));
 		}
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
 		let resumed = sessions::truncate_before_assistant_record(&dir, &header, assistant_ordinal).await?;
@@ -4478,6 +4510,7 @@ impl CoderHandle {
 			worktree_branch: header.worktree_branch,
 			committed_branch: header.committed_branch,
 			orchestrator_session_id: header.orchestrator_session_id,
+			open_code: header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
@@ -4541,6 +4574,7 @@ impl CoderHandle {
 			worktree_branch: header.worktree_branch,
 			committed_branch: header.committed_branch,
 			orchestrator_session_id: header.orchestrator_session_id,
+			open_code: header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
@@ -4841,6 +4875,7 @@ impl CoderHandle {
 			worktree_branch: header.worktree_branch.clone(),
 			committed_branch: header.committed_branch.clone(),
 			orchestrator_session_id: header.orchestrator_session_id.clone(),
+			open_code: header.open_code.is_some(),
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
@@ -5275,6 +5310,7 @@ impl CoderHandle {
 		// Reap any MCP server instances (headless browsers) the
 		// session owned.
 		self.state.tools.mcp().drop_session_connections(&id).await;
+		opencode::forget(&self.state.coder_sessions_dir, &id);
 		// Drop the runtime entry (and cancel its in-flight turn,
 		// if any). Other sessions in the same folder keep running.
 		let removed = fs.runtimes.write().await.remove(&id);
@@ -5875,6 +5911,7 @@ impl CoderHandle {
 			detach: false,
 			folder: target_entry,
 			force_host_bash,
+			shown: Default::default(),
 			host_asker: crate::tools::HostAsker::default(),
 		};
 		// Events land in the parent session's UI bucket, same as
@@ -7666,13 +7703,19 @@ fn spawn_turn_loop(
 					};
 					// A session on a Claude plan runs its turn in the
 					// `claude` CLI instead (ADR 0135).
-					let delegated = claude_code::delegated_provider(&state, &rt_for_turn).await;
+					let open_code = opencode::provider_of(&state, &rt_for_turn).await;
+					let delegated = match &open_code {
+						Some(_) => None,
+						None => claude_code::delegated_provider(&state, &rt_for_turn).await,
+					};
 					// Only the first run_turn call gets the resume tool
 					// calls; subsequent loop iterations (steer drains
 					// after an abort) start fresh.
 					let resume_now = resume.take();
 					let source = state.source_of(folder_for_turn.as_str()).await;
 					let service = match &delegated {
+						// It takes only a model on the user's own computers.
+						None if open_code.is_some() => None,
 						Some(id) => Some(
 							state
 								.models
@@ -7692,6 +7735,18 @@ fn spawn_turn_loop(
 					let turn = async {
 						if let Some(service) = &service {
 							host_command::allow_cloud(&state, &rt_for_turn, &sink_for_turn, &source, service, &cancel_outer).await?;
+						}
+						if let Some(provider_id) = &open_code {
+							let stop = cancel_outer.clone();
+							return opencode::run_opencode_turn(
+								&state,
+								&rt_for_turn,
+								&folder_for_turn,
+								&sink_for_turn,
+								stop,
+								provider_id,
+							)
+							.await;
 						}
 						match &delegated {
 							Some(provider_id) => {
@@ -7723,8 +7778,10 @@ fn spawn_turn_loop(
 					let result = crate::models::SESSION_MODEL
 						.scope(
 							session_model,
-							crate::inference::SESSION_REASONING_EFFORT
-								.scope(session_effort, cloud::sending(source.clone(), cloud, turn)),
+							crate::inference::SESSION_REASONING_EFFORT.scope(
+								session_effort,
+								cloud::sending_in_chat(source.clone(), cloud, rt_for_turn.shown.clone(), turn),
+							),
 						)
 						.await;
 					let flushed_files = flush_format_queue(&state, &format_queue).await;
@@ -9009,6 +9066,9 @@ async fn handle_task(
 		// sub-agents run their bash where the parent's runs.
 		rt.force_host_bash.clone(),
 	)?;
+	// Its report comes back into this chat.
+	cloud::ask_to_show(cloud::project_of(&spec.folder.folder))?;
+	spec.shown = rt.shown.clone();
 	spec.host_asker = cx.host_asker();
 	let mut worktree = crate::worktree_tool::parse_optional_worktree_target("task", args.get("worktree"))?;
 	let mut worktree_note = None;
@@ -9775,6 +9835,8 @@ async fn handle_spawn_worker(
 		}
 		None => sink.folder().to_string(),
 	};
+	// What it does is told in this chat.
+	state.ask_to_show_folder(&parent_folder).await?;
 	// Mint the worker — in a worktree (the default) or in place
 	// against the target folder itself (ADR 0070).
 	let handle = CoderHandle { state: state.clone() };
@@ -10074,6 +10136,12 @@ async fn handle_observe_worker(state: &Arc<CoderState>, args: &Value) -> Result<
 	}
 	let parsed: ObserveArgs =
 		serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("observe_worker", err.to_string()))?;
+	if let Some((worker, folder)) = state.runtime_for_session(&parsed.worker_id).await {
+		state.ask_to_show_folder(folder.as_str()).await?;
+		for project in worker.shown.list() {
+			cloud::ask_to_show(&project)?;
+		}
+	}
 	let handle = CoderHandle { state: state.clone() };
 	let Some(snapshot) = handle.observe_session(&parsed.worker_id).await else {
 		return Err(CoderError::invalid_args(
@@ -10313,6 +10381,12 @@ async fn handle_respond_to_worker_prompt(state: &Arc<CoderState>, args: &Value) 
 	ensure_worker_still_attached(state, "respond_to_worker_prompt", &parsed.worker_id).await?;
 	// Find the worker's parked prompt call id. A worker has at most
 	// one pending `ask_user` at a time (the loop blocks on it).
+	if let Some((worker, folder)) = state.runtime_for_session(&parsed.worker_id).await {
+		state.ask_to_show_folder(folder.as_str()).await?;
+		for project in worker.shown.list() {
+			cloud::ask_to_show(&project)?;
+		}
+	}
 	let handle = CoderHandle { state: state.clone() };
 	let Some(snapshot) = handle.observe_session(&parsed.worker_id).await else {
 		return Err(CoderError::invalid_args(
@@ -12505,7 +12579,9 @@ fn spawn_auto_rename(state: Arc<CoderState>, rt: Arc<SessionRuntime>, sink: Fold
 		let cheap_model = state.models.read().await.cheap().to_owned();
 		let cancel = CancellationToken::new();
 		let title = state.inference.chat_completion(&cheap_model, &messages, &[], &cancel);
-		let response = match state.inference.sending(source, title).await {
+		let cloud = Some(state.inference.cloud().clone());
+		let title = cloud::sending_in_chat(source, cloud, rt.shown.clone(), title);
+		let response = match title.await {
 			Ok(resp) => resp,
 			Err(err) => {
 				tracing::info!(error = %err, "auto-rename: cheap-model call failed; keeping fallback title");
@@ -13683,24 +13759,17 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
 	bytes
 }
 
-/// `true` iff `base_url`'s host is loopback or `.local`. Used to
+/// Whether `base_url` is on a computer of the user's own. Used to
 /// decide whether a user provider without an API key should still
 /// count as "signed in" — local llama.cpp / Ollama / vLLM
 /// instances are routinely run without auth, and forcing the user
 /// to "configure a key" before the panel would let them send a
-/// message would be the wrong UX. Non-local hosts (OpenRouter,
-/// anything reachable from the network) still require a key.
-///
-/// The check is conservative: we extract the host between the
-/// scheme and the first path / port separator and only accept
-/// `localhost`, `127.0.0.1`, `::1`, or a `.local` mDNS suffix.
-/// Anything else — including `0.0.0.0` (which a misconfigured
-/// server might bind to) — gets treated as remote.
+/// message would be the wrong UX. Any other host still requires a key.
 pub(crate) fn is_local_base_url(base_url: &str) -> bool {
-	let after_scheme = base_url.split_once("://").map(|(_, rest)| rest).unwrap_or(base_url);
-	let host_end = after_scheme.find(['/', ':', '?', '#']).unwrap_or(after_scheme.len());
-	let host = &after_scheme[..host_end];
-	matches!(host, "localhost" | "127.0.0.1" | "::1") || host.ends_with(".local")
+	if base_url.contains("://") {
+		return cloud::is_own_computer(base_url);
+	}
+	cloud::is_own_computer(&format!("http://{base_url}"))
 }
 
 pub(crate) fn estimate_completion_tokens(response: &AssistantResponse) -> u32 {
@@ -14943,6 +15012,7 @@ mod tests {
 			model_override: None,
 			notes: Vec::new(),
 			claude_code: None,
+			open_code: None,
 			archived: false,
 		}
 	}
@@ -16518,6 +16588,7 @@ mod tests {
 			model_override: None,
 			notes: Vec::new(),
 			claude_code: None,
+			open_code: None,
 			archived: false,
 		};
 		for i in 0..4usize {

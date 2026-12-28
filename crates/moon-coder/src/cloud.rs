@@ -1,9 +1,11 @@
 //! Which projects' text may go to a model that isn't on a computer of the
 //! user's own. Only their yes on a card allows one (ADR 0154).
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use moon_protocol::workspace::FolderOrigin;
 use serde::{Deserialize, Serialize};
@@ -25,6 +27,32 @@ struct Sending {
 	from: Source,
 	/// Set while the model is a cloud one: other projects are held back too.
 	cloud: Option<CloudProjects>,
+	shown: Shown,
+}
+
+/// The other projects a chat has read from. Its later requests repeat that, so
+/// a cloud model needs a yes for each of them as well.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Shown(Arc<Mutex<BTreeSet<String>>>);
+
+impl Shown {
+	pub(crate) fn list(&self) -> Vec<String> {
+		self
+			.0
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.iter()
+			.cloned()
+			.collect()
+	}
+
+	pub(crate) fn add(&self, project: &str) {
+		self
+			.0
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.insert(project.to_owned());
+	}
 }
 
 tokio::task_local! {
@@ -34,7 +62,33 @@ tokio::task_local! {
 /// Runs `work`, whose requests to a model hold text from `from`. A request made
 /// outside of this never reaches a cloud model.
 pub(crate) async fn sending<T>(from: Source, cloud: Option<CloudProjects>, work: impl Future<Output = T>) -> T {
-	SENDING.scope(Sending { from, cloud }, work).await
+	sending_in_chat(from, cloud, Shown::default(), work).await
+}
+
+/// The same for a chat, which keeps what it was `shown` from turn to turn.
+pub(crate) async fn sending_in_chat<T>(
+	from: Source,
+	cloud: Option<CloudProjects>,
+	shown: Shown,
+	work: impl Future<Output = T>,
+) -> T {
+	SENDING.scope(Sending { from, cloud, shown }, work).await
+}
+
+/// Lets the running work read from `project`, and remembers that. Refuses one
+/// that its cloud model may not get.
+pub(crate) fn ask_to_show(project: &str) -> Result<(), CoderError> {
+	if !may_show(project) {
+		return Err(CoderError::OtherProjectNotAllowed {
+			project: project.to_owned(),
+		});
+	}
+	let _ = SENDING.try_with(|sending| {
+		if sending.from != Source::Project(project.to_owned()) {
+			sending.shown.add(project);
+		}
+	});
+	Ok(())
 }
 
 /// Whether the running work may show `project` to its model: always to one on
@@ -136,9 +190,18 @@ impl CloudProjects {
 			Source::Project(project) => self.allows(project),
 			Source::Elsewhere => true,
 		});
-		match is_allowed {
-			Ok(true) => Ok(()),
-			_ => Err(CoderError::CloudNotAllowed),
+		if !matches!(is_allowed, Ok(true)) {
+			return Err(CoderError::CloudNotAllowed);
+		}
+		// What a turn holds was put together for the model it began with.
+		let began_local = SENDING.try_with(|sending| sending.cloud.is_none() && sending.from != Source::Elsewhere);
+		if matches!(began_local, Ok(true)) {
+			return Err(CoderError::ModelBecameCloud);
+		}
+		let shown = SENDING.try_with(|sending| sending.shown.list()).unwrap_or_default();
+		match shown.into_iter().find(|project| !self.allows(project)) {
+			Some(project) => Err(CoderError::OtherProjectNotAllowed { project }),
+			None => Ok(()),
 		}
 	}
 
@@ -184,7 +247,7 @@ mod tests {
 		}
 
 		async fn check_from(&self, from: Source) -> bool {
-			sending(from, None, async { self.cloud.check().is_ok() }).await
+			sending(from, Some(self.cloud.clone()), async { self.cloud.check().is_ok() }).await
 		}
 	}
 
@@ -247,6 +310,34 @@ mod tests {
 		let to_cloud = sending(from.clone(), Some(scene.cloud.clone()), async { shown() }).await;
 		assert_eq!(to_cloud, [true, true, false]);
 		assert_eq!(sending(from, None, async { shown() }).await, [true, true, true]);
+	}
+
+	#[tokio::test]
+	async fn what_a_local_model_was_shown_needs_a_yes_before_a_cloud_one_gets_it() {
+		let scene = Scene::new();
+		let (own, other) = (scene.project("own"), scene.project("other"));
+		scene.cloud.allow(&own).unwrap();
+		let shown = Shown::default();
+		let from = Source::Project(own.clone());
+		sending_in_chat(from.clone(), None, shown.clone(), async {
+			ask_to_show(&own).unwrap();
+			ask_to_show(&other).unwrap();
+			// The model changed in the middle of the turn.
+			assert!(matches!(scene.cloud.check(), Err(CoderError::ModelBecameCloud)));
+		})
+		.await;
+		assert_eq!(shown.list(), std::slice::from_ref(&other));
+		let next_turn = || {
+			sending_in_chat(from.clone(), Some(scene.cloud.clone()), shown.clone(), async {
+				scene.cloud.check()
+			})
+		};
+		assert!(matches!(
+			next_turn().await,
+			Err(CoderError::OtherProjectNotAllowed { .. })
+		));
+		scene.cloud.allow(&other).unwrap();
+		assert!(next_turn().await.is_ok());
 	}
 
 	#[test]

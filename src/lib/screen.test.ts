@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Screen } from './screen.svelte';
 
 describe('Screen', () => {
 	let stored: Map<string, string>;
@@ -15,17 +16,15 @@ describe('Screen', () => {
 		vi.unstubAllGlobals();
 	});
 
-	it('opens on the editor, and on the last screen after that', async () => {
-		const { Screen } = await import('./screen.svelte');
+	it('opens on the editor, and on the last screen after that', () => {
 		const first = new Screen();
 		expect(first.current).toBe('editor');
 		first.show('chat');
 		expect(new Screen().current).toBe('chat');
 	});
 
-	it('ignores a stored screen it does not know', async () => {
+	it('ignores a stored screen it does not know', () => {
 		stored.set('moon-screen', 'gone');
-		const { Screen } = await import('./screen.svelte');
 		expect(new Screen().current).toBe('editor');
 	});
 });

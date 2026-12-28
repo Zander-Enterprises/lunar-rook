@@ -412,7 +412,7 @@ async fn answer_control_request(
 	if request.get("subtype").and_then(Value::as_str) != Some("can_use_tool") {
 		return json!({
 			"type": "control_response",
-			"response": { "subtype": "error", "request_id": request_id, "error": "not supported by moon-ide" },
+			"response": { "subtype": "error", "request_id": request_id, "error": "not supported by Rook IDE" },
 		});
 	}
 	let card = permission_card(&request);

@@ -1,4 +1,6 @@
-# moon-ide
+# Rook IDE
+
+Rook IDE is part of lunar-rook. The code, binaries and data folders keep the name `moon-ide` ([ADR 0138](specs/decisions/0138-shown-as-rook-ide.md)).
 
 A team-specialized IDE built from scratch by assembling best-in-class components behind a Rust core that runs identically on the host or inside the workspace's container.
 

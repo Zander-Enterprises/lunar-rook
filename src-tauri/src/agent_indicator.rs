@@ -215,8 +215,8 @@ impl AgentIndicator {
 		let rgba = generate_workspace_icon(&self.workspace_id, color, icon_status);
 		let image = tauri::image::Image::new(&rgba, ICON_SIZE, ICON_SIZE);
 		let tooltip = match verb {
-			Some(verb) => format!("moon-ide — {}: {verb}", self.workspace_id),
-			None => format!("moon-ide — {}", self.workspace_id),
+			Some(verb) => format!("{} — {}: {verb}", crate::SHOWN_NAME, self.workspace_id),
+			None => format!("{} — {}", crate::SHOWN_NAME, self.workspace_id),
 		};
 		let mut tray = self.tray.lock().expect("agent indicator tray poisoned");
 		if let Some(existing) = tray.as_ref() {

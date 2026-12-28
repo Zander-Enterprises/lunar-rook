@@ -196,7 +196,7 @@ async fn proxy_request(
 	};
 	result.unwrap_or_else(|err| {
 		let body = format!(
-			"moon-ide preview proxy: could not reach {}:{} - {err}\n\nIs the server running and listening on that port?",
+			"Rook IDE preview proxy: could not reach {}:{} - {err}\n\nIs the server running and listening on that port?",
 			dial.host, dial.port,
 		);
 		let mut resp = Response::new(full(Bytes::from(body)));

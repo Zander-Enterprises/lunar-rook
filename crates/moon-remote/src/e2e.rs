@@ -184,7 +184,7 @@ pub fn host_label() -> String {
 	hostname::get()
 		.ok()
 		.and_then(|h| h.into_string().ok())
-		.unwrap_or_else(|| "moon-ide".to_string())
+		.unwrap_or_else(|| "Rook IDE".to_string())
 }
 
 fn now_ms() -> i64 {

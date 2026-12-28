@@ -272,7 +272,7 @@
 	const slackManifest = $derived(
 		[
 			'display_information:',
-			'  name: moon-ide (read-only)',
+			'  name: Rook IDE (read-only)',
 			'oauth_config:',
 			'  scopes:',
 			'    user:',
@@ -1532,7 +1532,7 @@
 					{:else if providerDraft.kind === 'claude_code'}
 						<p class="hint">
 							Uses your Claude Pro or Max plan through the Claude Code installed on this computer, with the sign-in it
-							already has. moon-ide never sees that sign-in. If it isn't signed in yet, run <code>claude</code> in a terminal
+							already has. Rook IDE never sees that sign-in. If it isn't signed in yet, run <code>claude</code> in a terminal
 							first. Claude asks here before it does anything your Claude Code settings don't already allow.
 						</p>
 					{:else}
@@ -1784,7 +1784,7 @@
 								{/each}
 							</select>
 							<span class="hint">
-								Sent as <code>X-HF-Bill-To</code>. Personal = your own HF account. Orgs you've authorized moon-ide for
+								Sent as <code>X-HF-Bill-To</code>. Personal = your own HF account. Orgs you've authorized Rook IDE for
 								show up here; ones that can't pay are disabled. If an org you expect is missing, sign out and back in
 								and tick it at the OAuth consent screen.
 							</span>

@@ -33,7 +33,7 @@ pub fn advertise(ip: Ipv4Addr, port: u16) -> anyhow::Result<MdnsAdvert> {
 	// the instance name is cosmetic (shows up in service browsers).
 	let service = ServiceInfo::new(
 		"_https._tcp.local.",
-		"moon-ide companion",
+		"Rook IDE companion",
 		MDNS_HOSTNAME,
 		ip.to_string().as_str(),
 		port,

@@ -53,6 +53,9 @@ use tokio::net::UnixListener;
 /// bundle ID then — see AGENTS.md "no premature migrations".
 const BUNDLE_IDENTIFIER: &str = "moon-ide";
 
+/// The name people see. Internal names stay `moon-ide` (ADR 0138).
+pub(crate) const SHOWN_NAME: &str = "Rook IDE";
+
 pub fn run() {
 	// Install the ring crypto provider as the process default before
 	// anything builds a rustls config. Feature unification gives this
@@ -519,7 +522,7 @@ pub fn run() {
 							cred.bridge_url,
 							String::new(), // no code — the stored token authenticates
 							cred.ide_id,
-							"moon-ide".into(),
+							SHOWN_NAME.into(),
 							workspaces,
 							rpc,
 						);
@@ -1262,5 +1265,27 @@ async fn restore_session(state: &AppState, workspace_id: &str) {
 		);
 		let active_root = snap.active_folder.as_ref().map(std::path::PathBuf::from);
 		core.fs_watcher.set_root(active_root);
+	}
+}
+
+#[cfg(test)]
+mod shown_name_tests {
+	use super::SHOWN_NAME;
+
+	// The shown name is written in files that cannot share a constant.
+	#[test]
+	fn config_page_and_companion_manifest_agree() {
+		let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri config");
+		assert_eq!(config["app"]["windows"][0]["title"], SHOWN_NAME);
+
+		let page = include_str!("../../index.html");
+		assert!(page.contains(&format!("<title>{SHOWN_NAME}</title>")));
+
+		let manifest: serde_json::Value =
+			serde_json::from_str(include_str!("../../companion/public/manifest.webmanifest")).expect("manifest");
+		assert_eq!(manifest["short_name"], SHOWN_NAME);
+		assert_eq!(manifest["name"], format!("{SHOWN_NAME} companion"));
+
+		assert!(include_str!("../linux/app.desktop").contains(&format!("\nName={SHOWN_NAME}\n")));
 	}
 }

@@ -2,6 +2,7 @@
 //! `coder:event` channel.
 
 use camino::Utf8PathBuf;
+use moon_coder::shipped_models::ShippedModels;
 use moon_coder::{
 	AttachWorkerOutcome, CoderHandle, CoderStatus, DeviceCode, DisconnectWorkerOutcome, FleetMember, HfIdentity,
 	ImageAttachment, PromptResponse, RerunToolOutcome, RevertedMessage, SessionSummary, UnqueuedSteer, WorkerLinkState,
@@ -1330,7 +1331,9 @@ pub async fn coder_save_provider(app: &AppCore, config: CoderProviderConfig) -> 
 		if let Some(existing) = s.coder.providers.iter_mut().find(|p| p.id == cfg.id) {
 			*existing = cfg;
 		} else {
+			let known = s.coder.providers.clone();
 			s.coder.providers.push(cfg);
+			ShippedModels::shipped().fill_new(&mut s.coder.providers, &known);
 		}
 		(s.coder.providers.clone(), s.coder.active_provider.clone())
 	})
@@ -1379,9 +1382,12 @@ pub async fn coder_delete_provider(app: &AppCore, id: String) -> Result<(), Moon
 			s.coder.subagent_model = None;
 		}
 		s.coder.model_list.retain(|pick| !is_deleted(pick));
-		for job in &mut s.coder.job_models {
+		// A job left without a model by this follows the defaults again.
+		s.coder.job_models.retain_mut(|job| {
+			let had_models = !job.models.is_empty();
 			job.models.retain(|pick| !is_deleted(pick));
-		}
+			!had_models || !job.models.is_empty()
+		});
 		for provider in &mut s.coder.providers {
 			if points_at_deleted(&provider.subagent_model) {
 				provider.subagent_model = None;

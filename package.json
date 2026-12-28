@@ -15,6 +15,7 @@
 		"stage:bridge:exe": "node scripts/stage-bridge.mjs exe-adjacent",
 		"stage:notes": "node scripts/stage-notes.mjs",
 		"install:app": "node scripts/install-app.mjs",
+		"save:defaults": "node scripts/save-defaults.mjs",
 		"dev:companion": "vite --config companion/vite.config.ts",
 		"preview": "vite preview",
 		"tauri": "tauri",

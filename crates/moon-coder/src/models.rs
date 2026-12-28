@@ -41,6 +41,7 @@ use moon_protocol::coder_models::{
 use tokio::sync::RwLock;
 
 use crate::defaults::{context_window_for, DEFAULT_CHEAP_MODEL, DEFAULT_STANDARD_MODEL};
+use crate::shipped_models::ShippedModels;
 
 /// A session's own provider and standard model, overriding the
 /// workspace's (`provider: None` = the HF route; an empty `model` =
@@ -162,6 +163,9 @@ pub struct CoderModels {
 	/// The models the user chooses from (ADR 0139); empty until they
 	/// make the list theirs. An agent starts sessions with these only.
 	pub model_list: Arc<Vec<SubagentModelPick>>,
+	/// What holds where the user chose nothing (ADR 0152). None unless the
+	/// app sets them, so tests don't depend on what ships.
+	pub shipped: Arc<ShippedModels>,
 }
 
 impl Default for CoderModels {
@@ -181,6 +185,7 @@ impl Default for CoderModels {
 			subagent_model: None,
 			job_models: Vec::new(),
 			model_list: Arc::new(Vec::new()),
+			shipped: Arc::default(),
 		}
 	}
 }
@@ -454,13 +459,14 @@ impl CoderModels {
 		}
 	}
 
-	/// The model the user prefers for `job`: the first on their list for it
-	/// whose account can answer. `claude_code` says whether a Claude plan will
+	/// The model the user prefers for `job`: the first on their list for it,
+	/// or on the list that ships while they have none, whose account can answer. `claude_code` says whether a Claude plan will
 	/// do, which runs whole sessions but no `task` sub-agent. `None` when
 	/// nothing fits, and the caller goes on as without a job.
 	pub fn model_for_job(&self, job: ModelJob, claude_code: bool) -> Option<SessionModel> {
-		let listed = self.job_models.iter().find(|listed| listed.job == job)?;
-		listed.models.iter().find_map(|pick| {
+		let shipped = self.shipped.on(&self.providers).job_models;
+		let mut listed = self.job_models.iter().chain(&shipped);
+		listed.find(|listed| listed.job == job)?.models.iter().find_map(|pick| {
 			let model = pick.model.trim().to_owned();
 			let CoderProviderLock::User { id } = &pick.provider else {
 				return Some(SessionModel { provider: None, model });
@@ -1006,6 +1012,39 @@ mod tests {
 		assert_eq!(chosen(ModelJob::ThreeD, false), found("chatgpt", "astra"));
 		assert_eq!(chosen(ModelJob::Images, false), None);
 		assert_eq!(chosen(ModelJob::Research, true), None);
+	}
+
+	#[test]
+	fn a_job_the_user_left_alone_goes_to_the_model_that_ships() {
+		let account = |id: &str, kind: ProviderKind| CoderProviderConfig {
+			id: id.into(),
+			label: id.into(),
+			kind,
+			base_url: String::new(),
+			standard_model: String::new(),
+			cheap_model: String::new(),
+			payload_cap_mb: None,
+			subagent_model: None,
+			has_api_key: true,
+		};
+		let mut models = CoderModels {
+			providers: vec![
+				account("c", ProviderKind::ClaudeCode),
+				account("gpt", ProviderKind::ChatGpt),
+			],
+			shipped: crate::shipped_models::tests::defaults(),
+			..CoderModels::default()
+		};
+		let chosen = |models: &CoderModels, job| models.model_for_job(job, true).map(|model| model.model);
+		assert_eq!(chosen(&models, ModelJob::Coding).as_deref(), Some("sonnet"));
+		assert_eq!(chosen(&models, ModelJob::Images), None);
+		// A job the user emptied has no model, and the others keep theirs.
+		models.job_models = vec![JobModels {
+			job: ModelJob::Coding,
+			models: vec![],
+		}];
+		assert_eq!(chosen(&models, ModelJob::Coding), None);
+		assert_eq!(chosen(&models, ModelJob::ThreeD).as_deref(), Some("gpt-6-astra"));
 	}
 
 	#[tokio::test]

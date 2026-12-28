@@ -1223,15 +1223,6 @@ impl CoderState {
 		no_folder_root().await
 	}
 
-	/// The registry's `folder_for_path`, plus the scratch root: a
-	/// fresh, unregistered entry whose host is a plain
-	/// [`moon_core::LocalHost`] rooted at home. Built on demand
-	/// (never cached) so the shell-resolver / log-sink wiring a
-	/// registry-added folder gets is irrelevant here — a scratch
-	/// session's bash never routes to the workspace shell container
-	/// (its root is never in the container's applied mount set) and
-	/// its writes never hit format-on-save (home has no project
-	/// config).
 	/// What an agent in the folder at `path` is told of the user's notes.
 	async fn notes_for(&self, path: &Utf8Path) -> String {
 		match self.source_of(path.as_str()).await {
@@ -1248,6 +1239,15 @@ impl CoderState {
 		}
 	}
 
+	/// The registry's `folder_for_path`, plus the scratch root: a
+	/// fresh, unregistered entry whose host is a plain
+	/// [`moon_core::LocalHost`] rooted at home. Built on demand
+	/// (never cached) so the shell-resolver / log-sink wiring a
+	/// registry-added folder gets is irrelevant here — a scratch
+	/// session's bash never routes to the workspace shell container
+	/// (its root is never in the container's applied mount set) and
+	/// its writes never hit format-on-save (home has no project
+	/// config).
 	async fn folder_entry_for(&self, path: &str) -> Option<Arc<WorkspaceFolderEntry>> {
 		if let Some(entry) = self.workspaces.folder_for_path(path).await {
 			return Some(entry);

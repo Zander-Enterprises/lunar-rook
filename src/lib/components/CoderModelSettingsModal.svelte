@@ -364,6 +364,11 @@
 			color: var(--m-fg);
 			font: inherit;
 		}
+		form.inline input {
+			flex: 1;
+			width: auto;
+			min-width: 0;
+		}
 		.web-key-row input {
 			flex: 1;
 		}

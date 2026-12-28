@@ -87,9 +87,14 @@ subagent_model?: SubagentModelPick | null,
 model_list?: Array<SubagentModelPick> | null, 
 /**
  * The models for each kind of work handed off (ADR 0150). Read and
- * written as `model_list` is.
+ * written as `model_list` is. A job that isn't there follows
+ * `defaults`; one there without models has none.
  */
 job_models?: Array<JobModels> | null, 
+/**
+ * Read-only: what ships with the app, for these accounts.
+ */
+defaults?: ModelDefaults | null, 
 /**
  * Effective standard-model slug the next round-trip will use,
  * after the runner's fallback chain (active provider's pick →

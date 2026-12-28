@@ -107,26 +107,27 @@ function currentModels(provider: CoderProviderConfig, rows: readonly ProviderMod
 	return provider.kind === 'claude_code' ? slugs.filter((slug) => /^[a-z]+$/.test(slug)) : slugs;
 }
 
-/** The models chosen for a kind of work, the preferred one first. */
+/** The models for a kind of work, the preferred one first: the user's own,
+ *  or while they left it alone the ones that ship. */
 export function modelsForJob(settings: CoderModelSettings, job: ModelJob): ModelRef[] {
-	const listed = (settings.job_models ?? []).find((other) => other.job === job);
-	return (listed?.models ?? []).map(fromPick);
+	const listed = [...(settings.job_models ?? []), ...(settings.defaults?.job_models ?? [])];
+	return (listed.find((other) => other.job === job)?.models ?? []).map(fromPick);
 }
 
-/** `settings` with these models for a kind of work. */
+/** `settings` with these models for a kind of work, or with none for it. */
 export function withModelsForJob(
 	settings: CoderModelSettings,
 	job: ModelJob,
 	refs: readonly ModelRef[],
 ): CoderModelSettings {
 	const others = (settings.job_models ?? []).filter((other) => other.job !== job);
-	const own = refs.length === 0 ? [] : [{ job, models: refs.map(toPick) }];
-	return { ...settings, job_models: [...others, ...own] };
+	return { ...settings, job_models: [...others, { job, models: refs.map(toPick) }] };
 }
 
-/** The list to choose from: the user's own, or while they have none,
- *  every model of the accounts that list only a few, and the chosen
- *  model of the others. The default is always on it. */
+/** The list to choose from: the user's own, or while they have none, the
+ *  models that ship for their accounts. For an account without any: all
+ *  it has if it lists only a few, else its chosen one. The default is
+ *  always on it. */
 export function offeredModels(settings: CoderModelSettings, catalogs: Catalogs, hfSignedIn: boolean): ListedModel[] {
 	const chosen = (settings.model_list ?? []).map(fromPick);
 	const refs = chosen.length > 0 ? chosen : automaticModels(settings, catalogs, hfSignedIn);
@@ -157,8 +158,12 @@ function withDefault(settings: CoderModelSettings, refs: ModelRef[]): ModelRef[]
 }
 
 function automaticModels(settings: CoderModelSettings, catalogs: Catalogs, hfSignedIn: boolean): ModelRef[] {
-	const refs: ModelRef[] = [];
+	const refs = (settings.defaults?.model_list ?? []).map(fromPick);
+	const covered = new Set(refs.map((ref) => shownAccount(settings, ref.account)));
 	for (const provider of distinctAccounts(settings)) {
+		if (covered.has(provider.id)) {
+			continue;
+		}
 		const rows = catalogs[provider.id] ?? [];
 		const slugs =
 			rows.length > 0 && rows.length <= SHORT_CATALOG ? currentModels(provider, rows) : [provider.standard_model];

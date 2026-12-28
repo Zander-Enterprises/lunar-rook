@@ -61,13 +61,33 @@ describe('models for a job', () => {
 		expect(modelsForJob(both, 'images')).toEqual([]);
 	});
 
-	it('drops a job without models', () => {
-		const chosen = withModelsForJob(settings(), '3d', [astra]);
-		expect(withModelsForJob(chosen, '3d', []).job_models).toEqual([]);
+	it('follows what ships until the user changes the job, also to nothing', () => {
+		const defaults = {
+			name: 'Test Defaults',
+			model_list: [],
+			job_models: [
+				{ job: '3d' as const, models: [toPick(astra)] },
+				{ job: 'coding' as const, models: [toPick(opus)] },
+			],
+		};
+		const untouched = settings({ defaults });
+		expect(modelsForJob(untouched, '3d')).toEqual([astra]);
+		const emptied = withModelsForJob(untouched, '3d', []);
+		expect(modelsForJob(emptied, '3d')).toEqual([]);
+		expect(modelsForJob(emptied, 'coding')).toEqual([opus]);
+		expect(modelsForJob({ ...emptied, job_models: [] }, '3d')).toEqual([astra]);
 	});
 });
 
 describe('offeredModels', () => {
+	it('starts with the models that ship, and fills in accounts they leave out', () => {
+		const other = provider('o', { standard_model: 'theirs' });
+		const defaults = { name: 'D', model_list: [toPick({ account: 'c1', model: 'sonnet' })], job_models: [] };
+		const automatic = settings({ providers: [claude, other], defaults });
+		const catalog = { c1: rows('opus', 'sonnet') };
+		expect(offeredModels(automatic, catalog, false).map((m) => m.model)).toEqual(['sonnet', 'theirs']);
+	});
+
 	it('offers single Claude versions only once they are added', () => {
 		const catalog = { c1: rows('opus', 'claude-opus-5-6') };
 		const automatic = settings({ providers: [claude] });

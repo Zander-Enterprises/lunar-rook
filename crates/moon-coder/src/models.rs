@@ -156,6 +156,9 @@ pub struct CoderModels {
 	/// [`CoderProviderConfig::subagent_model`]). `None` means
 	/// sub-agents inherit the parent session's route.
 	pub subagent_model: Option<SubagentModelPick>,
+	/// The models the user chooses from (ADR 0139); empty until they
+	/// make the list theirs. An agent starts sessions with these only.
+	pub model_list: Arc<Vec<SubagentModelPick>>,
 }
 
 impl Default for CoderModels {
@@ -173,6 +176,7 @@ impl Default for CoderModels {
 			rotation: Arc::new(Vec::new()),
 			reasoning_effort: None,
 			subagent_model: None,
+			model_list: Arc::new(Vec::new()),
 		}
 	}
 }

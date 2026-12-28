@@ -1,0 +1,113 @@
+//! Rook's own tools for a chat that runs in Claude Code (ADR 0149): starting
+//! sessions beside it, with any of the user's models, and managing them.
+//!
+//! Claude Code calls them as an MCP server that lives in this process: its
+//! messages arrive as control requests on the turn's own pipe, so there is
+//! no port and no program to start.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::{dispatch_worker_tool, new_message_id, CoderState, FolderEventSink};
+use crate::coordinator::{worker_tool_definitions, WORKERS_PROMPT_SECTION};
+
+/// The server's name; Claude sees its tools as `mcp__rook__<name>`.
+const SERVER: &str = "rook";
+const TOOL_PREFIX: &str = "mcp__rook__";
+
+/// What Claude always has in view. It finds the others when it needs them,
+/// so that a chat that never starts a session doesn't pay for all of them.
+const IN_VIEW: [&str; 4] = ["spawn_worker", "list_workers", "observe_worker", "steer_worker"];
+
+/// Arguments that give `claude` the tools.
+pub(super) fn args() -> [String; 2] {
+	let config = json!({ "mcpServers": { SERVER: { "type": "sdk", "name": SERVER, "alwaysLoad": true } } });
+	["--mcp-config".to_owned(), config.to_string()]
+}
+
+/// What Claude is told about them.
+pub(super) fn prompt() -> String {
+	format!(
+		"You are running inside Rook IDE, a desktop app the user is looking at. Its tools for sessions are named `{TOOL_PREFIX}<name>` here, so `spawn_worker` below is `{TOOL_PREFIX}spawn_worker`; `task` is your own tool for sub-agents. A worker is a full session in the app, shown under this one.\n\n{WORKERS_PROMPT_SECTION}"
+	)
+}
+
+/// The tool's name in this app, when `name` is one of these.
+pub(super) fn own_name(name: &str) -> Option<&str> {
+	name.strip_prefix(TOOL_PREFIX)
+}
+
+/// Answers one message of Claude Code's to the server. `None` when it is
+/// for another server.
+pub(super) async fn answer(state: &Arc<CoderState>, sink: &FolderEventSink, request: &Value) -> Option<Value> {
+	if request.get("server_name").and_then(Value::as_str) != Some(SERVER) {
+		return None;
+	}
+	let message = request.get("message")?;
+	let id = message.get("id").cloned().unwrap_or(json!(0));
+	let result = match message.get("method").and_then(Value::as_str).unwrap_or_default() {
+		"initialize" => json!({
+			"protocolVersion": message.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
+			"capabilities": { "tools": {} },
+			"serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
+		}),
+		"tools/list" => {
+			let offered = state.models.read().await.offered();
+			json!({ "tools": worker_tool_definitions(&offered).iter().map(listed).collect::<Vec<_>>() })
+		}
+		"tools/call" => call(state, sink, message.get("params").unwrap_or(&Value::Null)).await,
+		"ping" => json!({}),
+		// Notifications want no answer, but the request they came in does.
+		method if method.starts_with("notifications/") => json!({}),
+		method => {
+			let error = json!({ "code": -32601, "message": format!("`{method}` is not supported") });
+			return Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+		}
+	};
+	Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn listed(tool: &crate::inference::ToolDefinition) -> Value {
+	json!({
+		"name": tool.function.name,
+		"description": tool.function.description,
+		"inputSchema": tool.function.parameters,
+		"_meta": { "anthropic/alwaysLoad": IN_VIEW.contains(&tool.function.name.as_str()) },
+	})
+}
+
+async fn call(state: &Arc<CoderState>, sink: &FolderEventSink, params: &Value) -> Value {
+	let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+	let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+	// Ties the session's card to the call the user sees in the chat.
+	let call_id = params
+		.pointer("/_meta/claudecode~1toolUseId")
+		.and_then(Value::as_str)
+		.map_or_else(new_message_id, str::to_owned);
+	let (text, is_error) = match dispatch_worker_tool(state, sink, name, &call_id, &args).await {
+		Some(Ok(value)) => (value.to_string(), false),
+		Some(Err(err)) => (err.to_string(), true),
+		None => (format!("there is no tool `{name}`"), true),
+	};
+	json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn claude_is_given_the_server_and_told_its_names() {
+		let [flag, config] = args();
+		assert_eq!(flag, "--mcp-config");
+		let config: Value = serde_json::from_str(&config).unwrap();
+		assert_eq!(config.pointer("/mcpServers/rook/type"), Some(&json!("sdk")));
+		assert!(prompt().contains("mcp__rook__spawn_worker") && prompt().contains("`model`"));
+		assert_eq!(own_name("mcp__rook__spawn_worker"), Some("spawn_worker"));
+		assert_eq!(own_name("mcp__other__spawn_worker"), None);
+		for name in IN_VIEW {
+			assert!(crate::coordinator::is_worker_tool(name), "{name}");
+		}
+	}
+}

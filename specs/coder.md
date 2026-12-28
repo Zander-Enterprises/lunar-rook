@@ -2104,6 +2104,11 @@ nothing to wake it.
   every running sub-agent and `notify` process (plain detached
   processes keep running). A coordinator's `abort_worker` does both;
   deleting the parent session stops everything.
+- **Sessions started from a chat.** Any chat can start a worker on any
+  model the user chooses from, and so can a chat that runs in Claude Code
+  ([ADR 0149](decisions/0149-sessions-from-any-chat.md)). Its card shows
+  the name, the model, and whether it works or needs an answer; the
+  sessions list has it under the chat.
 - **Activity line.** Under the transcript, one line shows what the chat
   is doing and for how long: thinking, writing, the running tool, or
   waiting for the user. It stays while only a sub-agent or a detached

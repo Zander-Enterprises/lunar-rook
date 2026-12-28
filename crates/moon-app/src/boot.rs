@@ -43,6 +43,7 @@ pub fn coder_models(state: &AppStatePayload, lock: Option<&CoderProviderLock>) -
 		rotation: Arc::new(state.coder.rotation.clone()),
 		reasoning_effort: state.coder.reasoning_effort.clone(),
 		subagent_model: state.coder.subagent_model.clone(),
+		model_list: Arc::new(state.coder.model_list.clone()),
 		..moon_coder::CoderModels::default()
 	}
 }

@@ -4,7 +4,7 @@
 	import type { Attachment } from 'svelte/attachments';
 	import { confirm } from '@tauri-apps/plugin-dialog';
 	import { readImage } from '@tauri-apps/plugin-clipboard-manager';
-	import { coder, compactionProgressLabel, type CoderRow } from '../coder.svelte';
+	import { coder, compactionProgressLabel, type CoderRow, type SubagentSummary } from '../coder.svelte';
 	import { groupToolRows, type TranscriptItem } from '../toolGroups';
 	import {
 		goToSessionBranch,
@@ -38,6 +38,7 @@
 	import ToolBodyOpenBrowser from './ToolBodyOpenBrowser.svelte';
 	import ToolBodyOpenTerminal from './ToolBodyOpenTerminal.svelte';
 	import { parseBackgroundResult, type BackgroundResultMessage } from '../backgroundResult';
+	import { noticeSummary, parseWorkerNotice } from '../workerNotice';
 	import { hintFor, isHuggingFaceHost, parseHttpError } from '../coderError';
 	import ToolBodyWebSearch from './ToolBodyWebSearch.svelte';
 	import ToolBodyWriteFile from './ToolBodyWriteFile.svelte';
@@ -2291,6 +2292,20 @@
 		return `${trimmed.slice(0, nl).trimEnd()} …`;
 	}
 
+	/** What the card of a session this chat started says about it. */
+	function nestedSession(worker: SubagentSummary, args: unknown) {
+		const given = (key: string): string => {
+			const value: unknown = typeof args === 'object' && args !== null ? Reflect.get(args, key) : undefined;
+			return typeof value === 'string' ? value : '';
+		};
+		return {
+			name: coder.sessionTitle(worker.id) ?? (given('name') || 'session'),
+			model: given('model'),
+			working: coder.isSessionRunningAnywhere(worker.id),
+			waiting: coder.isSessionAwaitingInputAnywhere(worker.id),
+		};
+	}
+
 	// Live tick fed into running tool rows so their elapsed-time
 	// readout (`running… (Xs)`) advances. One shared interval per
 	// panel — every tool row reads the same `nowTick` and computes
@@ -3227,8 +3242,10 @@
 								onclick={() => void coder.openSessionInFolder(worker.worktreeRoot, worker.id)}
 							>
 								<span class="background-dot" class:waiting aria-hidden="true"></span>
-								<span class="background-kind">worker</span>
-								<span class="background-name">{baseName(worker.worktreeRoot ?? worker.targetFolder)}</span>
+								<span class="background-kind">session</span>
+								<span class="background-name"
+									>{coder.sessionTitle(worker.id) ?? baseName(worker.worktreeRoot ?? worker.targetFolder)}</span
+								>
 							</button>
 						</span>
 					{/each}
@@ -3817,6 +3834,7 @@
 
 {#snippet rowMarkup(row: CoderRow, inParentTranscript: boolean)}
 	{@const backgroundResult = row.kind === 'user' ? parseBackgroundResult(row.text) : null}
+	{@const workerNotice = row.kind === 'user' ? parseWorkerNotice(row.text) : null}
 	{#if backgroundResult !== null}
 		<!-- Background work's completion message (ADR 0102): sent as
 			 a user-role message, but it's the sub-agent / process
@@ -3836,6 +3854,20 @@
 						<CoderMarkdown text={backgroundResult.body} />
 					</div>
 				{/if}
+			</details>
+		</div>
+	{:else if workerNotice !== null}
+		<!-- About a session this chat started. Sent as a message so the
+			 model reads it, but not the user's words. -->
+		<div class="row subagent-report">
+			<details>
+				<summary>
+					<span class="subagent-report-tag">session</span>
+					<span>{workerNotice.name} {noticeSummary(workerNotice)}</span>
+				</summary>
+				<div class="bubble user-md">
+					<CoderMarkdown text={workerNotice.text} />
+				</div>
 			</details>
 		</div>
 	{:else if row.kind === 'user'}
@@ -4386,11 +4418,12 @@
 					 worktree — ADR 0030). The mode badge inverts
 					 colour scheme by mode so a research / agent mix-up
 					 is obvious at a glance. -->
+				{@const nested = subagent.worker ? nestedSession(subagent, row.args) : null}
 				<button
 					type="button"
 					class="subagent-card"
-					class:done={subagent.status === 'done'}
-					class:running={subagent.status === 'running'}
+					class:done={!nested && subagent.status === 'done'}
+					class:running={nested ? nested.working : subagent.status === 'running'}
 					class:err={subagent.status === 'error'}
 					title={subagent.worker
 						? `Open worker session (${subagent.targetFolder})`
@@ -4405,13 +4438,18 @@
 				>
 					<div class="subagent-card-header">
 						<span class="subagent-mode" class:research={subagent.mode === 'research'}>
-							{subagent.mode}
+							{nested ? 'session' : subagent.mode}
 						</span>
 						<span class="subagent-folder" title={subagent.targetFolder}>
-							{baseName(subagent.targetFolder)}
+							{nested ? nested.name : baseName(subagent.targetFolder)}
 						</span>
-						<span class="subagent-status">
-							{#if subagent.status === 'running'}
+						{#if nested?.model}
+							<span class="subagent-model">{nested.model}</span>
+						{/if}
+						<span class="subagent-status" class:waiting={nested?.waiting}>
+							{#if nested}
+								{nested.waiting ? 'needs your answer' : nested.working ? 'working…' : 'idle'}
+							{:else if subagent.status === 'running'}
 								running…
 							{:else if subagent.status === 'error'}
 								error
@@ -4424,7 +4462,11 @@
 						<div class="subagent-preview">{subagent.resultPreview}</div>
 					{/if}
 					<div class="subagent-footer">
-						{#if subagent.tokensUsedEstimate > 0}
+						{#if nested}
+							<span class="subagent-tokens"
+								>{subagent.worktreeRoot ? 'in its own copy of the project' : 'in this folder'}</span
+							>
+						{:else if subagent.tokensUsedEstimate > 0}
 							<span class="subagent-tokens">~{subagent.tokensUsedEstimate.toLocaleString()} tok</span>
 						{:else}
 							<span class="subagent-tokens placeholder">…</span>
@@ -5963,6 +6005,13 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.subagent-model {
+		color: var(--m-fg-subtle);
+		font-size: var(--m-text-sm);
+	}
+	.subagent-status.waiting {
+		color: var(--m-warning);
 	}
 	.subagent-status {
 		font-size: var(--m-text-xs);

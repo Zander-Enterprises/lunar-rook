@@ -60,6 +60,7 @@ use moon_protocol::coder_models::{CoderProviderLock, SubagentModelPick};
 use serde_json::json;
 
 mod claude_code;
+mod claude_tools;
 
 /// Rewinding truncates moon-ide's transcript, which Claude Code's own
 /// session wouldn't follow (ADR 0135).
@@ -587,6 +588,16 @@ struct SessionRuntime {
 	background: Arc<crate::tools::BackgroundProcessRegistry>,
 	/// What the user allowed for the rest of this chat (ADR 0147).
 	host_grants: tokio::sync::watch::Sender<host_command::ChatGrants>,
+	/// Permission cards waiting for the user. They aren't in the session
+	/// file, so whoever opens the session later is shown them from here.
+	open_cards: std::sync::Mutex<Vec<OpenCard>>,
+}
+
+#[derive(Clone)]
+struct OpenCard {
+	id: String,
+	args: Value,
+	started_at_ms: i64,
 }
 
 impl SessionRuntime {
@@ -599,6 +610,37 @@ impl SessionRuntime {
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(force_host)),
 			background: Arc::new(crate::tools::BackgroundProcessRegistry::default()),
 			host_grants: Default::default(),
+			open_cards: Default::default(),
+		}
+	}
+
+	/// Shows a permission card, until [`Self::close_card`].
+	fn show_card(&self, sink: &FolderEventSink, id: &str, args: &Value) {
+		let card = OpenCard {
+			id: id.to_owned(),
+			args: args.clone(),
+			started_at_ms: current_time_ms(),
+		};
+		sink.send(card.event());
+		if let Ok(mut open) = self.open_cards.lock() {
+			open.push(card);
+		}
+	}
+
+	fn close_card(&self, id: &str) {
+		if let Ok(mut open) = self.open_cards.lock() {
+			open.retain(|card| card.id != id);
+		}
+	}
+}
+
+impl OpenCard {
+	fn event(&self) -> CoderEvent {
+		CoderEvent::ToolCall {
+			id: self.id.clone(),
+			name: "ask_user".to_owned(),
+			args: self.args.clone(),
+			started_at_ms: Some(self.started_at_ms),
 		}
 	}
 }
@@ -1583,6 +1625,11 @@ impl CoderHandle {
 		let cleaned = effort.map(|e| e.trim().to_owned()).filter(|e| !e.is_empty());
 		let mut m = self.state.models.write().await;
 		m.reasoning_effort = cleaned;
+	}
+
+	/// The models an agent may start a session with (ADR 0149).
+	pub async fn set_model_list(&self, list: Vec<SubagentModelPick>) {
+		self.state.models.write().await.model_list = Arc::new(list);
 	}
 
 	/// Replace the provider + optional model used by `task` sub-agents
@@ -5022,6 +5069,10 @@ impl CoderHandle {
 				from_coordinator: steer.from_coordinator,
 			});
 		}
+		if let Some(rt) = fs.runtime(&id).await {
+			let open = rt.open_cards.lock().map(|open| open.clone()).unwrap_or_default();
+			replay_events.extend(open.iter().map(OpenCard::event));
+		}
 		replay_events.push(CoderEvent::TurnComplete);
 		// Focus: broadcast the batch for the desktop panel's reduce
 		// pass. Observe: hand it back to the caller (the bridge ships
@@ -7925,7 +7976,8 @@ async fn run_turn(
 		tool_defs.push(crate::worktree_tool::enter_worktree_tool_definition());
 	}
 	if manages_workers {
-		tool_defs.extend(crate::coordinator::worker_tool_definitions());
+		let offered = state.models.read().await.offered();
+		tool_defs.extend(crate::coordinator::worker_tool_definitions(&offered));
 	}
 	// Compose a fresh system prompt and overwrite the session's
 	// `messages[0]`: the base prompt plus a "Bound folders"
@@ -8750,37 +8802,8 @@ async fn dispatch_tool_calls(
 				&call.function.name,
 				"this session is another session's worker, and a worker cannot run workers of its own",
 			))
-		} else if call.function.name == "spawn_worker" {
-			// Mints a peer top-level session in a worktree + seeds
-			// it with the task. Returns a handle (session id), not
-			// a blocking result — the worker runs detached.
-			handle_spawn_worker(state, sink, &call.id, &args).await
-		} else if call.function.name == "observe_worker" {
-			handle_observe_worker(state, &args).await
-		} else if call.function.name == "list_workers" {
-			handle_list_workers(state, sink, &args).await
-		} else if call.function.name == "steer_worker" {
-			handle_steer_worker(state, &args).await
-		} else if call.function.name == "abort_worker" {
-			handle_abort_worker(state, &args).await
-		} else if call.function.name == "respond_to_worker_prompt" {
-			handle_respond_to_worker_prompt(state, &args).await
-		} else if call.function.name == "review_worker_changes" {
-			handle_review_worker_changes(state, &args).await
-		} else if call.function.name == "workspace_scm_status" {
-			handle_workspace_scm_status(state, sink, &args).await
-		} else if call.function.name == "check_worker_base" {
-			handle_check_worker_base(state, &args).await
-		} else if call.function.name == "land_worker" {
-			handle_land_worker(state, sink, &args).await
-		} else if call.function.name == "close_worker" {
-			handle_close_worker(state, sink, &args).await
-		} else if call.function.name == "clone_repo" {
-			handle_clone_repo(state, sink, &args).await
-		} else if call.function.name == "init_repo" {
-			handle_init_repo(state, sink, &args).await
-		} else if call.function.name == "add_folder" {
-			handle_add_folder(state, sink, &args).await
+		} else if let Some(outcome) = dispatch_worker_tool(state, sink, &call.function.name, &call.id, &args).await {
+			outcome
 		} else {
 			state
 				.tools
@@ -8791,6 +8814,36 @@ async fn dispatch_tool_calls(
 		finish_tool_call(rt, sink, &call.id, &call.function.name, outcome, duration_ms).await?;
 	}
 	Ok(())
+}
+
+/// Runs one of the tools for managing workers, for a chat of any provider
+/// (ADR 0149). `None` when `name` isn't one.
+async fn dispatch_worker_tool(
+	state: &Arc<CoderState>,
+	sink: &FolderEventSink,
+	name: &str,
+	call_id: &str,
+	args: &Value,
+) -> Option<Result<Value, CoderError>> {
+	Some(match name {
+		// Mints a peer top-level session and seeds it with the task.
+		// Returns a handle, not a result: the worker runs detached.
+		"spawn_worker" => handle_spawn_worker(state, sink, call_id, args).await,
+		"observe_worker" => handle_observe_worker(state, args).await,
+		"list_workers" => handle_list_workers(state, sink, args).await,
+		"steer_worker" => handle_steer_worker(state, args).await,
+		"abort_worker" => handle_abort_worker(state, args).await,
+		"respond_to_worker_prompt" => handle_respond_to_worker_prompt(state, args).await,
+		"review_worker_changes" => handle_review_worker_changes(state, args).await,
+		"workspace_scm_status" => handle_workspace_scm_status(state, sink, args).await,
+		"check_worker_base" => handle_check_worker_base(state, args).await,
+		"land_worker" => handle_land_worker(state, sink, args).await,
+		"close_worker" => handle_close_worker(state, sink, args).await,
+		"clone_repo" => handle_clone_repo(state, sink, args).await,
+		"init_repo" => handle_init_repo(state, sink, args).await,
+		"add_folder" => handle_add_folder(state, sink, args).await,
+		_ => return None,
+	})
 }
 
 /// Build + run a `Subagent` from the JSON args. Validation
@@ -9515,6 +9568,8 @@ async fn handle_spawn_worker(
 		folder: Option<String>,
 		#[serde(default)]
 		worktree: Option<bool>,
+		#[serde(default)]
+		model: Option<String>,
 	}
 	let parsed: SpawnWorkerArgs =
 		serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("spawn_worker", err.to_string()))?;
@@ -9542,6 +9597,18 @@ async fn handle_spawn_worker(
 			"name must contain at least one letter or digit — it becomes the worker's branch name",
 		));
 	}
+	// Before anything is made, so a wrong name costs nothing.
+	let model = match parsed.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+		Some(wanted) => Some(
+			state
+				.models
+				.read()
+				.await
+				.find_offered(wanted)
+				.map_err(|err| CoderError::invalid_args("spawn_worker", err))?,
+		),
+		None => None,
+	};
 	// Resolve the parent folder for the worktree. The coordinator's
 	// own folder (the sink's) is the default; `folder` overrides it
 	// so a worker can be spawned in a project the coordinator just
@@ -9603,11 +9670,14 @@ async fn handle_spawn_worker(
 	// (snapshot, not live link — a worker is a top-level session
 	// with its own toggle from here on). Read the coordinator's
 	// live flag so a mid-turn toggle is honoured at spawn time.
-	let coordinator_force_host = match state.runtime_for_session(&orchestrator_id).await {
-		Some((orchestrator_rt, _)) => orchestrator_rt
-			.force_host_bash
-			.load(std::sync::atomic::Ordering::Relaxed),
-		None => false,
+	let (coordinator_force_host, grants) = match state.runtime_for_session(&orchestrator_id).await {
+		Some((orchestrator_rt, _)) => (
+			orchestrator_rt
+				.force_host_bash
+				.load(std::sync::atomic::Ordering::Relaxed),
+			*orchestrator_rt.host_grants.borrow(),
+		),
+		None => (false, Default::default()),
 	};
 	// Stamp the reverse link (ADR 0065) before the seed send persists
 	// the header: a restarted process re-links the fleet from disk,
@@ -9618,10 +9688,14 @@ async fn handle_spawn_worker(
 		{
 			let mut session = worker_rt.session.lock().await;
 			session.header.orchestrator_session_id = Some(orchestrator_id.clone());
+			session.header.model_override = model.as_ref().map(|m| m.pick.clone());
 			if coordinator_force_host {
 				session.header.bash_target_override = Some(BashTargetOverride::ForceHost);
 			}
 		}
+		// What the user allowed for this chat holds for what it starts
+		// (ADR 0147): the chat could have run the same commands itself.
+		worker_rt.host_grants.send_replace(grants);
 		if coordinator_force_host {
 			worker_rt
 				.force_host_bash
@@ -9701,6 +9775,9 @@ async fn handle_spawn_worker(
 		"worktree_path": summary.worktree_root,
 		"title": summary.title,
 	});
+	if let Some(model) = &model {
+		result["model"] = json!(model.pick.model);
+	}
 	if !use_worktree {
 		// Make the shared-tree situation explicit in the tool result
 		// so the coordinator doesn't reason as if the worker had an
@@ -9763,6 +9840,25 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 								format!(
 									"Worker {label} completed a turn. Use `observe_worker` to see its current state. \
 									 ({remaining} worker(s) still on your fleet — `list_workers` for the full picture.)"
+								),
+								Vec::new(),
+							)
+							.await;
+					}
+					// Only the user may answer a permission card, and the
+					// panel shows them that it waits.
+					CoderEvent::ToolCall { id, .. } if host_command::is_host_command_card(id) => {}
+					// Not a completed turn, so it would go unnoticed: a
+					// plan's limit running out ends one like this.
+					CoderEvent::Error { message } => {
+						let label = worker_label(&state, &worker_id).await;
+						let message = truncate_for_notice(message, WORKER_PROMPT_NOTICE_MAX);
+						let _ = handle
+							.send_to(
+								&orchestrator_id,
+								format!(
+									"Worker {label} stopped with an error and is not working on: {message}\n\
+									 Tell the user, or carry on another way."
 								),
 								Vec::new(),
 							)
@@ -13458,7 +13554,7 @@ fn message_bytes(messages: &[ChatMessage]) -> usize {
 /// `localhost`, `127.0.0.1`, `::1`, or a `.local` mDNS suffix.
 /// Anything else — including `0.0.0.0` (which a misconfigured
 /// server might bind to) — gets treated as remote.
-fn is_local_base_url(base_url: &str) -> bool {
+pub(crate) fn is_local_base_url(base_url: &str) -> bool {
 	let after_scheme = base_url.split_once("://").map(|(_, rest)| rest).unwrap_or(base_url);
 	let host_end = after_scheme.find(['/', ':', '?', '#']).unwrap_or(after_scheme.len());
 	let host = &after_scheme[..host_end];

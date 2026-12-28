@@ -1,7 +1,7 @@
 <script lang="ts">
-	// The thin bar at the top of the sidebar: the workspace, then one
-	// button per screen, with room for more. The inbox sits apart, at the
-	// far end: it opens a tab.
+	// The thin bar at the top left: the workspaces, one button per screen,
+	// then the inbox, which opens a tab. All the same size and packed to the
+	// left, so none moves when the screen changes the bar's width.
 	import type { Component } from 'svelte';
 	import { screen, type ScreenId } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
@@ -32,7 +32,6 @@
 			<Icon size={15} />
 		</button>
 	{/each}
-	<span class="room"></span>
 	{#if workspace.workspace}
 		<InboxButton />
 	{/if}
@@ -68,8 +67,5 @@
 	nav > button.active {
 		background: var(--m-bg-3);
 		color: var(--m-fg);
-	}
-	.room {
-		flex: 1;
 	}
 </style>

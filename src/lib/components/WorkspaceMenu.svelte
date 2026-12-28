@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The current workspace's name in the nav bar, and the way to the others.
+	// The workspaces button in the nav bar, and the way to the others.
 	// Renaming, colours and removing stay in the full switcher.
 	import { tick } from 'svelte';
 	import type { WorkspaceMeta } from '../protocol';
@@ -8,7 +8,7 @@
 	import { workspaceCreate } from '../workspaceCreate.svelte';
 	import { defaultWorkspaceColor, workspacePicker } from '../workspacePicker.svelte';
 	import CheckIcon from './icons/CheckIcon.svelte';
-	import ChevronDownIcon from './icons/ChevronDownIcon.svelte';
+	import LayersIcon from './icons/LayersIcon.svelte';
 	import PlusIcon from './icons/PlusIcon.svelte';
 
 	let root: HTMLDivElement | undefined = $state();
@@ -80,13 +80,13 @@
 		class="trigger"
 		class:open={at !== null}
 		title="Workspace: {workspace.workspaceName ?? ''} (Ctrl+Shift+O to switch)"
+		aria-label="Workspaces"
 		aria-haspopup="menu"
 		aria-expanded={at !== null}
 		bind:this={trigger}
 		onclick={() => (at === null ? void open() : close())}
 	>
-		<span class="name">{workspace.workspaceName ?? 'Workspace'}</span>
-		<ChevronDownIcon size={12} />
+		<LayersIcon size={15} />
 	</button>
 	{#if at !== null}
 		<div
@@ -150,7 +150,7 @@
 <style>
 	.workspace-menu {
 		display: flex;
-		min-width: 0;
+		flex: none;
 	}
 	button {
 		border: 0;
@@ -161,14 +161,12 @@
 	.trigger {
 		display: inline-flex;
 		align-items: center;
-		gap: 4px;
-		min-width: 0;
+		justify-content: center;
+		width: 32px;
 		height: 26px;
-		padding: 0 var(--m-space-2);
+		padding: 0;
 		border-radius: var(--m-radius-md);
 		color: var(--m-fg-muted);
-		font-size: var(--m-text-sm);
-		font-weight: 500;
 	}
 	.trigger:hover,
 	.trigger.open {

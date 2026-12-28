@@ -21,6 +21,8 @@ mod events;
 mod file_protocol;
 mod focus_socket;
 mod logging;
+#[cfg(target_os = "linux")]
+mod notes;
 mod remote_bridge;
 mod remote_workspace;
 mod state;
@@ -126,6 +128,10 @@ pub fn run() {
 		})
 		.invoke_handler(tauri::generate_handler![
 			commands::fs::fs_reveal_in_folder,
+			#[cfg(target_os = "linux")]
+			notes::notes_show,
+			#[cfg(target_os = "linux")]
+			notes::notes_hide,
 			commands::rpc::rpc,
 			commands::remote::remote_status,
 			commands::remote::remote_reattach,
@@ -165,6 +171,8 @@ pub fn run() {
 		.manage(transfer::Transfers::default())
 		.manage(commands::voice::Voice::default())
 		.setup(move |app| {
+			#[cfg(target_os = "linux")]
+			app.manage(notes::Notes::default());
 			let SetupInputs {
 				mode,
 				listener,

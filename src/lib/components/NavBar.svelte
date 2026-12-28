@@ -7,12 +7,14 @@
 	import { workspace } from '../state.svelte';
 	import CodeIcon from './icons/CodeIcon.svelte';
 	import CommentIcon from './icons/CommentIcon.svelte';
+	import NotesIcon from './icons/NotesIcon.svelte';
 	import InboxButton from './InboxButton.svelte';
 	import WorkspaceMenu from './WorkspaceMenu.svelte';
 
 	const ITEMS: readonly { id: ScreenId; label: string; Icon: Component<{ size?: number }> }[] = [
 		{ id: 'editor', label: 'Editor', Icon: CodeIcon },
 		{ id: 'chat', label: 'Chat', Icon: CommentIcon },
+		{ id: 'notes', label: 'Notes', Icon: NotesIcon },
 	];
 </script>
 

@@ -9,6 +9,7 @@ members = [
 	"crates/moon-coder",
 	"crates/moon-container",
 	"crates/moon-terminal",
+	"crates/moon-notes",
 	"crates/moon-app",
 ]
 
@@ -30,6 +31,7 @@ moon-coder = { path = "crates/moon-coder" }
 moon-container = { path = "crates/moon-container" }
 tempfile = "3.16"
 moon-terminal = { path = "crates/moon-terminal" }
+moon-notes = { path = "crates/moon-notes" }
 moon-remote = { path = "crates/moon-remote" }
 moon-app = { path = "crates/moon-app" }
 

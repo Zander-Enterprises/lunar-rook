@@ -967,15 +967,18 @@ confuses the model (the
 
 The user's safety boundary is the workspace container (Phase 2): a
 command that runs inside it is not asked about. A command that would
-run on the host is asked about first, every time
+run on the host is asked about first
 ([ADR 0142](decisions/0142-commands-ask-on-the-host.md)). This covers
 `bash`, a new or restarted `open_terminal` tab, and `terminal_tab`'s
 restart. The rule lives in the `moon-gate` crate; the tool cannot
 start the command without the pass the gate gives.
 
 The question is an `ask_user`-shaped card with the whole command and
-two answers, "Run it" and "Don't run it". Only "Run it" alone is a
-yes. Sending a message instead, Esc, typed text and a lost card are a
+three answers: "Run it", "Allow every command for this chat" and "Don't
+run it". The second holds for that chat until the app closes
+([ADR 0146](decisions/0146-allow-for-this-chat.md)); the card for a
+write outside the project has the same, for writes. Only one of the
+yeses alone is a yes. Sending a message instead, Esc, typed text and a lost card are a
 no, and the model is told the command was not run. A sub-agent's
 question appears in its parent session's panel. Where nobody can be
 asked the command is refused. A coordinator cannot answer this card

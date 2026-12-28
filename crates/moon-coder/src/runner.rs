@@ -585,6 +585,8 @@ struct SessionRuntime {
 	/// with the runtime (`kill_on_drop`) or at IDE shutdown via
 	/// [`CoderHandle::kill_all_background_processes`].
 	background: Arc<crate::tools::BackgroundProcessRegistry>,
+	/// What the user allowed for the rest of this chat (ADR 0146).
+	host_grants: tokio::sync::watch::Sender<host_command::ChatGrants>,
 }
 
 impl SessionRuntime {
@@ -596,6 +598,7 @@ impl SessionRuntime {
 			prompts: crate::prompts::PromptRegistry::default(),
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(force_host)),
 			background: Arc::new(crate::tools::BackgroundProcessRegistry::default()),
+			host_grants: Default::default(),
 		}
 	}
 }

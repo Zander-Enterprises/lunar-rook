@@ -22,7 +22,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PARTS = ['moon-desktop', 'moon-bridge', 'bridge', 'companion', 'notes'];
+const PARTS = ['moon-desktop', 'moon-bridge', 'bridge', 'companion', 'notes', 'LICENSE', 'NOTICE'];
 /** Older installs kept beside the new one, for copies still running. */
 const KEPT = 2;
 const VERSION = /^\d{8}T\d{6}$/;

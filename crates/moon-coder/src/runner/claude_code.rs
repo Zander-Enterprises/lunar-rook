@@ -1404,6 +1404,7 @@ mod tests {
 	/// A stand-in `claude` that logs how it was started and replays
 	/// one recorded turn: streamed text, a tool call and its result,
 	/// a final answer, a rate-limit report and the result.
+	#[cfg(unix)]
 	const FAKE_CLAUDE: &str = r#"#!/bin/sh
 echo "$*" | tr '\n' ' ' >> "$(dirname "$0")/args.log"
 echo >> "$(dirname "$0")/args.log"
@@ -1425,6 +1426,7 @@ END
 cat > /dev/null
 "#;
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn a_turn_runs_in_claude_code_and_reads_like_any_other() {
 		let (coder, claude_home, _dirs, session) = claude_workspace(FAKE_CLAUDE).await;
@@ -1547,6 +1549,7 @@ cat > /dev/null
 
 	/// Sets up a workspace whose active provider is a Claude plan, with
 	/// `script` standing in for `claude`.
+	#[cfg(unix)]
 	async fn claude_workspace(script: &str) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
 		// Every stand-in is signed in, and names chats without logging it.
 		let script = script.replacen(
@@ -1556,7 +1559,7 @@ cat > /dev/null
 		);
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data_dir = tempfile::TempDir::new().unwrap();
@@ -1595,6 +1598,7 @@ cat > /dev/null
 		(coder, claude_home, vec![folder_dir, data_dir], session)
 	}
 
+	#[cfg(unix)]
 	async fn wait_for(
 		events: &mut broadcast::Receiver<CoderEventEnvelope>,
 		pred: impl Fn(&CoderEvent) -> bool,
@@ -1615,6 +1619,7 @@ cat > /dev/null
 		seen
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn the_chats_own_model_and_effort_win() {
 		let (coder, claude_home, _dirs, session) = claude_workspace(FAKE_CLAUDE).await;
@@ -1638,6 +1643,7 @@ cat > /dev/null
 		);
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn stop_interrupts_claude_code() {
 		// Answers nothing until told to stop, then reports the
@@ -1672,6 +1678,7 @@ done
 		assert!(interrupts.contains("\"subtype\":\"interrupt\""), "{interrupts}");
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn a_message_sent_mid_turn_reaches_claude_code_in_the_same_turn() {
 		// Works a while, then uses a tool; the message goes in there.
@@ -1721,6 +1728,7 @@ cat > /dev/null
 		assert!(stdin.contains("also this") && !stdin.contains("not this"), "{stdin}");
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn claude_starts_a_session_in_the_app_with_the_model_asked_for() {
 		// Greets the app's tools, starts a session with one, then ends.
@@ -1994,6 +2002,7 @@ cat > /dev/null
 		assert!(!history.contains("and now?"));
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn a_denied_tool_is_refused_and_the_turn_goes_on() {
 		let script = r#"#!/bin/sh
@@ -2047,6 +2056,7 @@ cat > /dev/null
 	}
 
 	/// Answers the one card that is waiting, with one option of its question.
+	#[cfg(unix)]
 	async fn answer_card(coder: &CoderHandle, id: &str, question: &str, option: &str) {
 		let answer = PromptResponse {
 			answers: vec![QuestionAnswer {
@@ -2065,6 +2075,7 @@ cat > /dev/null
 		panic!("the question was never parked");
 	}
 
+	#[cfg(unix)]
 	fn is_card(event: &CoderEvent) -> bool {
 		matches!(event, CoderEvent::ToolCall { name, .. } if name == "ask_user")
 	}
@@ -2115,6 +2126,7 @@ cat > /dev/null
 		assert_eq!(written(GatedTool::Bash, request("Bash", "file_path", "a")), None);
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn a_command_runs_after_the_owners_yes_on_a_card_only_they_can_answer() {
 		let script = r#"#!/bin/sh
@@ -2152,6 +2164,7 @@ cat > /dev/null
 		);
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn claudes_commands_run_in_the_sandbox_unless_it_asks_for_the_pc() {
 		let (coder, _home, dirs, _) = claude_workspace("#!/bin/sh\n").await;
@@ -2174,6 +2187,7 @@ cat > /dev/null
 		assert_eq!(sandbox_line(state, &rt, &folder, &json!({}), command).await, None);
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn writes_are_judged_by_the_gate_without_a_card_where_it_needs_none() {
 		// In the project: allowed. A login file's folder, and no file at all: refused.
@@ -2214,6 +2228,7 @@ cat > /dev/null
 		);
 	}
 
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn an_edit_of_an_agent_file_asks_and_a_no_denies_it() {
 		let script = r#"#!/bin/sh

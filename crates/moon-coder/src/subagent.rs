@@ -2098,7 +2098,7 @@ mod tests {
 		// project targets the *worktree* (ADR 0040) — the sub-agent's
 		// work must stay on the session's branch.
 		let dir = TempDir::new().unwrap();
-		let parent_path = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let parent_path = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 		let wt_path = parent_path.join(".worktrees/moon-agent-1");
 		std::fs::create_dir_all(wt_path.as_std_path()).unwrap();
 		let registry = WorkspaceRegistry::new("test-workspace".into());

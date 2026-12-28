@@ -663,7 +663,7 @@ mod tests {
 		run_git(&git, &author, &["push", "-q", "origin", "main"]);
 		let base_tip = rev(&author, "HEAD");
 
-		let local_root = camino::Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		let host = crate::LocalHost::new(local_root);
 		let detail = PullRequestDetail {
 			head_sha: head_sha.clone(),

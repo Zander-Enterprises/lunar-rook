@@ -1215,7 +1215,7 @@ impl LocalHost {
 		// Canonicalize via std::path then re-wrap. We accept the trade-off
 		// that the path must exist for canonicalization to work; for create
 		// operations we canonicalize the parent instead. Done in callers.
-		let canonical = std::fs::canonicalize(candidate.as_std_path())
+		let canonical = moon_gate::canonical(candidate.as_std_path())
 			.map_err(MoonError::from)
 			.and_then(|p| {
 				Utf8PathBuf::from_path_buf(p).map_err(|p| MoonError::Internal(format!("non-utf8 path: {}", p.display())))
@@ -1254,7 +1254,7 @@ impl LocalHost {
 		let mut missing: Vec<String> = Vec::new();
 		let mut cursor = candidate.clone();
 		let anchor = loop {
-			match std::fs::canonicalize(cursor.as_std_path()) {
+			match moon_gate::canonical(cursor.as_std_path()) {
 				Ok(p) => {
 					break Utf8PathBuf::from_path_buf(p)
 						.map_err(|p| MoonError::Internal(format!("non-utf8 path: {}", p.display())))?;
@@ -1341,7 +1341,7 @@ impl WorkspaceHost for LocalHost {
 			// independent of where the workspace happens to live on disk).
 			let rel = entry_path
 				.strip_prefix(&self.root)
-				.map(|p| p.to_string())
+				.map(|p| crate::slashes::forward(p.as_str()))
 				.unwrap_or_else(|_| entry_path.to_string());
 
 			out.push(DirEntry {
@@ -7153,7 +7153,7 @@ mod tests {
 	use tempfile::TempDir;
 
 	fn host(dir: &TempDir) -> LocalHost {
-		let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 		LocalHost::new(root)
 	}
 
@@ -7165,7 +7165,7 @@ mod tests {
 	async fn read_preview_bytes_reads_binaries_outside_the_workspace_root() {
 		let dir = TempDir::new().unwrap();
 		let outside = TempDir::new().unwrap();
-		let png = Utf8PathBuf::from_path_buf(outside.path().canonicalize().unwrap())
+		let png = Utf8PathBuf::from_path_buf(moon_gate::canonical(outside.path()).unwrap())
 			.unwrap()
 			.join("shot.png");
 		// NUL bytes: `read_host_file` would report this as binary
@@ -7195,7 +7195,7 @@ mod tests {
 	#[tokio::test]
 	async fn read_preview_bytes_missing_file_reports_the_host_error() {
 		let dir = TempDir::new().unwrap();
-		let missing = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap())
+		let missing = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap())
 			.unwrap()
 			.join("nope.png");
 		let err = host(&dir).read_preview_bytes(&missing).await.expect_err("no such file");
@@ -8859,11 +8859,16 @@ mod tests {
 		run_git(&git, dir.path(), &["add", "."]);
 		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
 
-		// Slow but harmless hook.
+		// A slow hook. It makes the second commit's file, so that the first
+		// can't have staged it already, however busy the PC is.
 		let hooks_dir = dir.path().join(".git/hooks");
 		std::fs::create_dir_all(&hooks_dir).unwrap();
 		let hook_path = hooks_dir.join("pre-commit");
-		std::fs::write(&hook_path, "#!/bin/sh\nsleep 0.2\nexit 0\n").unwrap();
+		std::fs::write(
+			&hook_path,
+			"#!/bin/sh\nsleep 0.2\n[ -e b.txt ] || echo second > b.txt\n",
+		)
+		.unwrap();
 		#[cfg(unix)]
 		{
 			use std::os::unix::fs::PermissionsExt;
@@ -8883,7 +8888,6 @@ mod tests {
 		// usage overlaps. With the mutex, h2 just waits.
 		tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 
-		std::fs::write(dir.path().join("b.txt"), "second\n").unwrap();
 		let host2 = host.clone();
 		let h2 = tokio::spawn(async move { host2.git_commit("second commit", false).await });
 
@@ -9416,7 +9420,7 @@ mod tests {
 		let pre_sha = String::from_utf8_lossy(&pre.stdout).trim().to_string();
 
 		// Run the function under test.
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		LocalHost::new(local_root).git_fetch().await.unwrap();
 
 		// Post-fetch: `origin/main` advanced to the second commit.
@@ -9432,7 +9436,7 @@ mod tests {
 		// And `git_branch` now reports `behind = 1` against the
 		// upstream — exactly the signal the SCM panel reads to
 		// surface "Sync Changes".
-		let branch = LocalHost::new(Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap())
+		let branch = LocalHost::new(Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap())
 			.git_branch()
 			.await
 			.unwrap();
@@ -9511,7 +9515,7 @@ mod tests {
 		run_git(&git, &pusher, &["commit", "-q", "-am", "second"]);
 		run_git(&git, &pusher, &["push", "-q", "origin", "main"]);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		LocalHost::new(local_root.clone()).git_fetch().await.unwrap();
 
 		let branch = LocalHost::new(local_root).git_branch().await.unwrap();
@@ -9551,7 +9555,7 @@ mod tests {
 		run_git(&git, repo, &["commit", "-q", "-m", "one"]);
 		run_git(&git, repo, &["switch", "-q", "-c", "feature"]);
 
-		let utf8 = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo).unwrap()).unwrap();
 		// On `feature` with no prior switch from another branch, @{-1}
 		// resolves to `main` (the branch `feature` was created from).
 		let branch = LocalHost::new(utf8.clone()).git_branch().await.unwrap();
@@ -9596,7 +9600,7 @@ mod tests {
 		run_git(&git, repo, &["switch", "-q", "-c", "moon/lfs-db-cutover-gate"]);
 		run_git(&git, repo, &["switch", "-q", "main"]);
 
-		let utf8 = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo).unwrap()).unwrap();
 		let branch = LocalHost::new(utf8).git_branch().await.unwrap();
 		assert_eq!(branch.name.as_deref(), Some("main"));
 		assert_eq!(
@@ -9625,7 +9629,7 @@ mod tests {
 		run_git(&git, repo, &["add", "."]);
 		run_git(&git, repo, &["commit", "-q", "-m", "one"]);
 
-		let utf8 = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo).unwrap()).unwrap();
 		let branch = LocalHost::new(utf8).git_branch().await.unwrap();
 		assert_eq!(branch.name.as_deref(), Some("main"));
 		assert_eq!(
@@ -9671,7 +9675,7 @@ mod tests {
 		run_git(&git, &pusher, &["commit", "-q", "-am", "second"]);
 		run_git(&git, &pusher, &["push", "-q", "origin", "main"]);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		LocalHost::new(local_root.clone()).git_fetch().await.unwrap();
 
 		let branch = LocalHost::new(local_root).git_branch().await.unwrap();
@@ -9723,7 +9727,7 @@ mod tests {
 		run_git(&git, &pusher, &["commit", "-q", "-am", "second"]);
 		run_git(&git, &pusher, &["push", "-q", "origin", "main"]);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		LocalHost::new(local_root.clone()).git_fetch().await.unwrap();
 		let pre = LocalHost::new(local_root.clone()).git_branch().await.unwrap();
 		assert_eq!(pre.default_branch_behind, 1);
@@ -9771,7 +9775,7 @@ mod tests {
 		std::fs::write(dir.join("a.txt"), "v3\n").unwrap();
 		run_git(&git, dir, &["commit", "-q", "-am", "third"]);
 		let third = git_rev_parse(&git, dir, "HEAD");
-		let root = Utf8PathBuf::from_path_buf(dir.canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir).unwrap()).unwrap();
 		let host = LocalHost::new(root);
 
 		// `second` is buried under `third`'s edit to the same line.
@@ -9829,7 +9833,7 @@ mod tests {
 		run_git(&git, &pusher, &["commit", "-q", "-am", "remote change"]);
 		run_git(&git, &pusher, &["push", "-q", "origin", "main"]);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		LocalHost::new(local_root.clone()).git_fetch().await.unwrap();
 
 		let err = LocalHost::new(local_root.clone())
@@ -9913,7 +9917,7 @@ mod tests {
 		std::fs::write(local.join("keep.ts"), "export const keep = 2;\n").unwrap();
 		run_git(&git, &local, &["commit", "-q", "-am", "worker change"]);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		let check = LocalHost::new(local_root)
 			.git_base_check()
 			.await
@@ -9951,7 +9955,7 @@ mod tests {
 		run_git(&git, dir.path(), &["add", "."]);
 		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
 
-		let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 		let check = LocalHost::new(root).git_base_check().await.unwrap();
 		assert!(check.is_none(), "no origin/main → no base to check, got {check:?}");
 	}
@@ -9977,7 +9981,7 @@ mod tests {
 		run_git(&git, dir.path(), &["commit", "-q", "-m", "unmerged work"]);
 		run_git(&git, dir.path(), &["checkout", "-q", "main"]);
 
-		let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 		let host = LocalHost::new(root);
 		host.git_delete_branch("merged", false).await.unwrap();
 		let err = host.git_delete_branch("unmerged", false).await.unwrap_err();
@@ -10059,7 +10063,7 @@ mod tests {
 			&["config", "branch.mmunson99/master.merge", "refs/heads/master"],
 		);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		let host = LocalHost::new(local_root.clone());
 		let branch = host.git_branch().await.unwrap();
 
@@ -10197,7 +10201,7 @@ mod tests {
 			],
 		);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 
 		// Invoke the helper directly (it's the unit under test).
 		normalize_fork_pr_remote_to_ssh(&local_root, "danielmendonca/fix-base-path");
@@ -10288,7 +10292,7 @@ mod tests {
 			],
 		);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		normalize_fork_pr_remote_to_ssh(&local_root, "danielmendonca/fix-base-path");
 
 		// Everything must be unchanged from what `gh` wrote.
@@ -10334,7 +10338,7 @@ mod tests {
 		run_git(&git, &local, &["config", "user.email", "l@example.com"]);
 		run_git(&git, &local, &["config", "user.name", "Local"]);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		let branch = LocalHost::new(local_root).git_branch().await.unwrap();
 
 		assert_eq!(branch.name.as_deref(), Some("main"));
@@ -10392,7 +10396,7 @@ mod tests {
 		// remote-tracking default ref.
 		run_git(&git, &local, &["checkout", "-q", "-b", "feature/foo", "origin/main"]);
 
-		let local_root = Utf8PathBuf::from_path_buf(local.canonicalize().unwrap()).unwrap();
+		let local_root = Utf8PathBuf::from_path_buf(moon_gate::canonical(&local).unwrap()).unwrap();
 		let host = LocalHost::new(local_root.clone());
 		let branch = host.git_branch().await.unwrap();
 
@@ -10868,7 +10872,7 @@ mod tests {
 		std::fs::write(clone.join(".gitignore"), "*.log\n").unwrap();
 		std::fs::write(clone.join("debug.log"), "\n").unwrap();
 
-		let utf8 = Utf8PathBuf::from_path_buf(clone.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(&clone).unwrap()).unwrap();
 		let result = LocalHost::new(utf8).git_default_branch_diff().await.unwrap();
 		let Some(diff) = result else {
 			panic!("expected Some(BranchDiffStatus); got None");
@@ -10908,7 +10912,7 @@ mod tests {
 		run_git(&git, &seeder, &["push", "-q", "-u", "origin", "main"]);
 		run_git(&git, root.path(), &["clone", "-q", remote.to_str().unwrap(), "local"]);
 
-		let utf8 = Utf8PathBuf::from_path_buf(clone.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(&clone).unwrap()).unwrap();
 		// Active branch is `main` (the default). The toggle would
 		// be confusing here, so the host returns `None` and the
 		// frontend silently keeps `Head` mode.
@@ -10979,7 +10983,7 @@ mod tests {
 		run_git(&git, repo, &["add", "."]);
 		run_git(&git, repo, &["commit", "-q", "-m", "newer work"]);
 
-		let utf8 = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo).unwrap()).unwrap();
 		let result = LocalHost::new(utf8).branch_list(PrListScope::All).await.unwrap();
 
 		// Newer first, older last. Current branch is `feat/newer`
@@ -11053,7 +11057,7 @@ mod tests {
 		// near the top of the recency sort.
 		run_git(&git, repo, &["checkout", "-q", "feat/000"]);
 
-		let utf8 = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo).unwrap()).unwrap();
 		let result = LocalHost::new(utf8).branch_list(PrListScope::All).await.unwrap();
 
 		// `main` survived the cap and carries the default marker.
@@ -11091,7 +11095,7 @@ mod tests {
 		run_git(&git, repo, &["commit", "-q", "-m", "first commit"]);
 		run_git(&git, repo, &["branch", "feat/two"]);
 
-		let utf8 = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo).unwrap()).unwrap();
 		LocalHost::new(utf8.clone())
 			.branch_switch(&BranchSwitchTarget::Local {
 				name: "feat/two".into(),
@@ -11134,7 +11138,7 @@ mod tests {
 			&["remote", "add", "origin", "git@gitlab.com:owner/repo.git"],
 		);
 
-		let utf8 = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let utf8 = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo).unwrap()).unwrap();
 		let result = LocalHost::new(utf8).branch_list(PrListScope::All).await.unwrap();
 		// An unrecognised remote short-circuits before we ever spawn
 		// `gh`, regardless of whether gh is installed.
@@ -11330,7 +11334,7 @@ mod tests {
 		use crate::shell::{ShellResolver, ShellResolverHandle, ShellTarget};
 
 		let dir = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 
 		let argv_log = root.join("docker.argv");
 		let bin = dir.path().join("node_modules").join(".bin");

@@ -371,7 +371,11 @@ mod tests {
 	fn a_link_leads_to_a_repository_a_branch_and_a_folder() {
 		let read = |link| {
 			let found = Repository::read(link)?;
-			Some((found.address, found.branch, found.folder.to_str()?.to_owned()))
+			Some((
+				found.address,
+				found.branch,
+				moon_core::slashes::forward(found.folder.to_str()?),
+			))
 		};
 		let plain = Some(("https://github.com/a/b.c".to_owned(), None, String::new()));
 		for link in [
@@ -530,6 +534,8 @@ mod tests {
 		assert!(!scene.skills.root().join("skills/one/old.txt").exists());
 	}
 
+	// On Windows Git writes such a link as a file with its text.
+	#[cfg(unix)]
 	#[tokio::test]
 	async fn a_link_in_a_repository_brings_nothing_from_this_pc() {
 		let scene = Scene::new();

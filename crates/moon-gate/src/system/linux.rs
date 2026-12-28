@@ -125,6 +125,7 @@ pub fn shows_memory(file: &File) -> io::Result<bool> {
 	Ok(info.f_type == libc::PROC_SUPER_MAGIC)
 }
 
+/// The full name of a file or folder, with every link followed.
 pub fn canonical(path: &Path) -> io::Result<PathBuf> {
 	fs::canonicalize(path)
 }

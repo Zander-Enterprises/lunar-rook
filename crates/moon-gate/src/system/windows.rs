@@ -312,6 +312,9 @@ pub fn shows_memory(_file: &File) -> io::Result<bool> {
 	Ok(false)
 }
 
+/// The full name of a file or folder, with every link followed, as people write
+/// it. The standard library's starts with `\\?\`, which other programs and the
+/// rules don't take for the same place.
 pub fn canonical(path: &Path) -> io::Result<PathBuf> {
 	fs::canonicalize(path).map(usual)
 }

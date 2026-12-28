@@ -1346,8 +1346,7 @@ async fn no_folder_root() -> Result<Utf8PathBuf, CoderError> {
 		.or_else(|_| std::env::var("USERPROFILE"))
 		.map_err(|_| CoderError::Internal("no folder bound and HOME is not set — can't anchor a scratch session".into()))?;
 	let path = Utf8PathBuf::from(home);
-	tokio::fs::canonicalize(path.as_std_path())
-		.await
+	moon_gate::canonical(path.as_std_path())
 		.map_err(CoderError::from)
 		.and_then(|p| {
 			Utf8PathBuf::from_path_buf(p).map_err(|p| CoderError::Internal(format!("non-utf8 path: {}", p.display())))
@@ -11160,8 +11159,8 @@ fn is_safe_host_path(path: &Utf8Path) -> bool {
 	// Reject system-critical roots. The coordinator should never
 	// clone into `/`, `/etc`, `/usr`, `/bin`, `/var`, `/sys`,
 	// `/proc`, `/dev`, or `/boot`.
-	let depth = path.components().count();
-	if depth <= 2 {
+	let is_name = |part: &camino::Utf8Component| matches!(part, camino::Utf8Component::Normal(_));
+	if path.components().filter(is_name).count() < 2 {
 		// At or just below the filesystem root — too broad.
 		return false;
 	}
@@ -14735,8 +14734,8 @@ mod tests {
 			Utf8PathBuf::from_path_buf(cache.path().to_path_buf()).unwrap(),
 		));
 		let dir = tempfile::TempDir::new().unwrap();
-		let parent = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
-		let wt = parent.join(".worktrees/moon-agent-1");
+		let parent = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
+		let wt = parent.join(".worktrees").join("moon-agent-1");
 		std::fs::create_dir_all(wt.join(".moon").as_std_path()).unwrap();
 		std::fs::create_dir_all(parent.join(".moon").as_std_path()).unwrap();
 		std::fs::write(parent.join(".moon/AGENTS.md").as_std_path(), "parent personal rules\n").unwrap();
@@ -14766,7 +14765,7 @@ mod tests {
 	#[tokio::test]
 	async fn no_folder_root_resolves_an_existing_home() {
 		let dir = tempfile::TempDir::new().unwrap();
-		let canonical = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let canonical = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 		// Env mutation is process-global; serialise against every
 		// other test that touches HOME via a mutex. Tokio's mutex so
 		// the guard can be held across the awaits below without
@@ -15493,8 +15492,13 @@ mod tests {
 
 	#[test]
 	fn safe_host_path_accepts_deep_absolute() {
-		assert!(is_safe_host_path(Utf8Path::new("/home/user/projects/new-repo")));
-		assert!(is_safe_host_path(Utf8Path::new("/Users/dev/code/scratch")));
+		let drive = if cfg!(windows) { "C:" } else { "" };
+		for path in ["/home/user/projects/new-repo", "/Users/dev/code/scratch"] {
+			assert!(is_safe_host_path(Utf8Path::new(&format!("{drive}{path}"))), "{path}");
+		}
+		for path in ["/", "/etc"] {
+			assert!(!is_safe_host_path(Utf8Path::new(&format!("{drive}{path}"))), "{path}");
+		}
 	}
 
 	#[test]
@@ -15551,7 +15555,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 
 		let parent_dir = tempfile::TempDir::new().unwrap();
-		let parent_path = Utf8PathBuf::from_path_buf(parent_dir.path().canonicalize().unwrap()).unwrap();
+		let parent_path = Utf8PathBuf::from_path_buf(moon_gate::canonical(parent_dir.path()).unwrap()).unwrap();
 		let worktree_path = parent_path.join(".worktrees").join("agent-abc");
 		std::fs::create_dir_all(worktree_path.as_std_path()).unwrap();
 
@@ -15608,7 +15612,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder_path = Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder_path = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder_path.clone()).await.unwrap();
 
@@ -15662,7 +15666,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data_dir = tempfile::TempDir::new().unwrap();
@@ -15715,7 +15719,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data_dir = tempfile::TempDir::new().unwrap();
@@ -15778,7 +15782,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 
 		let repo_dir = tempfile::TempDir::new().unwrap();
-		let repo = Utf8PathBuf::from_path_buf(repo_dir.path().canonicalize().unwrap()).unwrap();
+		let repo = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo_dir.path()).unwrap()).unwrap();
 		for args in [
 			&["init", "-q", "-b", "main"][..],
 			&[
@@ -15868,7 +15872,7 @@ mod tests {
 			assert!(ok, "git {args:?} failed");
 		};
 		let repo_dir = tempfile::TempDir::new().unwrap();
-		let repo = Utf8PathBuf::from_path_buf(repo_dir.path().canonicalize().unwrap()).unwrap();
+		let repo = Utf8PathBuf::from_path_buf(moon_gate::canonical(repo_dir.path()).unwrap()).unwrap();
 		git(&repo, &["init", "-q", "-b", "main"]);
 		git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
 
@@ -15934,7 +15938,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 
 		let init_repo = |dir: &tempfile::TempDir| {
-			let repo = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+			let repo = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 			for args in [
 				&["init", "-q", "-b", "main"][..],
 				&[
@@ -16051,7 +16055,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let (base_url, hits) = flaky_provider().await;
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data_dir = tempfile::TempDir::new().unwrap();
@@ -16186,7 +16190,7 @@ mod tests {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let (base_url, bodies) = lossy_provider().await;
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data_dir = tempfile::TempDir::new().unwrap();
@@ -16296,7 +16300,7 @@ mod tests {
 		.await;
 
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data_dir = tempfile::TempDir::new().unwrap();
@@ -16373,7 +16377,7 @@ mod tests {
 	async fn session_history_older_paginates_without_duplicating_newer_events_or_splitting_pairs() {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let root = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(root.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(root.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("ws".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data = tempfile::TempDir::new().unwrap();
@@ -16535,7 +16539,7 @@ mod tests {
 	async fn session_config_setters_update_header_and_broadcast_sync_event() {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let root = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(root.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(root.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("ws".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data = tempfile::TempDir::new().unwrap();
@@ -16617,7 +16621,7 @@ mod tests {
 	async fn set_session_archived_persists_through_summary_list_and_toggles_cleanly() {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let root = tempfile::TempDir::new().unwrap();
-		let folder = Utf8PathBuf::from_path_buf(root.path().canonicalize().unwrap()).unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(root.path()).unwrap()).unwrap();
 		let registry = Arc::new(WorkspaceRegistry::new("ws".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		let data = tempfile::TempDir::new().unwrap();

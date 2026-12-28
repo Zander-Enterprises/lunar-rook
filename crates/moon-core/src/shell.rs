@@ -72,16 +72,7 @@ impl ShellTarget {
 				host_root, server_root, ..
 			} => {
 				let rel = abs_host_path.strip_prefix(host_root).ok()?;
-				// `Utf8PathBuf::join("")` appends an empty component
-				// that renders with a trailing separator on some
-				// platforms ("/workspace/foo/" instead of
-				// "/workspace/foo"). The "input is the host root
-				// itself" case is common (formatter `cwd` for files
-				// at the workspace root) so guard it explicitly.
-				if rel.as_str().is_empty() {
-					return Some(server_root.to_path_buf());
-				}
-				Some(server_root.join(rel))
+				Some(crate::slashes::in_container(server_root, rel))
 			}
 		}
 	}

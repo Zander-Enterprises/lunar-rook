@@ -1467,7 +1467,8 @@ impl ToolRegistry {
 		let active_name = cx.folder.folder.name.as_str();
 		let path = Utf8Path::new(raw);
 
-		if path.is_absolute() {
+		// Windows doesn't count a container's `/workspace/…` as absolute.
+		if path.is_absolute() || path.has_root() {
 			// Absolute path that lands under a bound folder's
 			// root: route to that folder. The "longest matching
 			// root" pick handles the (rare) case where one bound
@@ -3287,15 +3288,17 @@ impl ToolRegistry {
 		}
 		let parsed: ReviewNoteArgs =
 			serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args(TOOL, err.to_string()))?;
-		let root = cx.folder.folder.path.as_str();
+		let root = moon_core::slashes::forward(&cx.folder.folder.path);
 		// The diff views name files relative to the repository root.
-		let path = parsed.path.trim();
+		let path = moon_core::slashes::forward(parsed.path.trim());
+		let path = path.as_str();
 		let path = path
-			.strip_prefix(root)
+			.strip_prefix(root.as_str())
 			.map_or(path, |rest| rest.trim_start_matches('/'))
 			.trim_start_matches("./");
 		let text = parsed.text.trim();
-		if path.is_empty() || path.starts_with('/') || path.split('/').any(|part| part == "..") {
+		let leads_out = path.starts_with('/') || Utf8Path::new(path).is_absolute();
+		if path.is_empty() || leads_out || path.split('/').any(|part| part == "..") {
 			return Err(CoderError::invalid_args(
 				TOOL,
 				"path must be a file inside the repository",
@@ -3318,7 +3321,7 @@ impl ToolRegistry {
 			}
 		};
 		cx.background.emit_live(crate::event::CoderEvent::ReviewNote {
-			root: root.to_owned(),
+			root: cx.folder.folder.path.clone(),
 			path: path.to_owned(),
 			line: parsed.line,
 			side: side.to_owned(),
@@ -4406,7 +4409,7 @@ fn match_bound_folder_root(
 		let relative = if tail.as_str().is_empty() {
 			".".to_string()
 		} else {
-			tail.as_str().to_string()
+			moon_core::slashes::forward(tail.as_str())
 		};
 		match &best {
 			Some((_, _, prev_depth)) if *prev_depth >= depth => {}
@@ -4447,8 +4450,8 @@ fn collapse_worktree_parent(
 		let Ok(tail) = full.strip_prefix(cx.folder.folder.path.as_str()) else {
 			return (target, relative);
 		};
-		let s = tail.as_str();
-		let stripped = if s.is_empty() { ".".to_string() } else { s.to_string() };
+		let s = moon_core::slashes::forward(tail.as_str());
+		let stripped = if s.is_empty() { ".".to_string() } else { s };
 		return (cx.folder.clone(), stripped);
 	}
 	(cx.folder.clone(), relative)
@@ -6141,6 +6144,7 @@ mod tests {
 		}
 
 		/// As `harness`, with the app's own sandbox set up.
+		#[cfg(target_os = "linux")]
 		async fn sandboxed() -> (Vec<Utf8PathBuf>, Vec<TempDir>, ToolRegistry) {
 			let (paths, mut dirs, _terminals, tools) = harness(1).await;
 			let state = TempDir::new().unwrap();
@@ -6149,6 +6153,7 @@ mod tests {
 			(paths, dirs, tools)
 		}
 
+		#[cfg(target_os = "linux")]
 		#[tokio::test]
 		async fn bash_runs_in_the_sandbox_without_a_question() {
 			let (paths, _dirs, tools) = sandboxed().await;
@@ -6174,6 +6179,7 @@ mod tests {
 			assert!(!paths[0].join("on-host").exists());
 		}
 
+		#[cfg(target_os = "linux")]
 		#[tokio::test]
 		async fn a_skill_is_read_from_the_host_beside_the_sandbox() {
 			let (_paths, _dirs, mut tools) = sandboxed().await;
@@ -6190,6 +6196,7 @@ mod tests {
 			assert!(tools.skills.prompt_section().contains(file.to_str().unwrap()));
 		}
 
+		#[cfg(target_os = "linux")]
 		#[tokio::test]
 		async fn a_chat_set_to_the_host_still_asks_beside_the_sandbox() {
 			let (_paths, _dirs, tools) = sandboxed().await;
@@ -6202,6 +6209,7 @@ mod tests {
 			assert_eq!(owner.asked(), vec!["true"]);
 		}
 
+		#[cfg(target_os = "linux")]
 		#[tokio::test]
 		async fn a_stopped_command_ends_inside_the_sandbox_too() {
 			let (paths, _dirs, tools) = sandboxed().await;
@@ -6213,6 +6221,7 @@ mod tests {
 			assert!(!paths[0].join("late").exists());
 		}
 
+		#[cfg(target_os = "linux")]
 		#[tokio::test]
 		async fn files_in_tmp_are_the_sandboxs_own_and_need_no_question() {
 			let (_paths, _dirs, tools) = sandboxed().await;
@@ -6787,7 +6796,7 @@ mod tests {
 		/// tree outlives the test body.
 		async fn build_registry_with_worktree() -> (Arc<WorkspaceRegistry>, ToolRegistry, TempDir) {
 			let parent = TempDir::new().unwrap();
-			let parent_path = camino::Utf8PathBuf::from_path_buf(parent.path().canonicalize().unwrap()).unwrap();
+			let parent_path = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(parent.path()).unwrap()).unwrap();
 			let wt_path = parent_path.join(".worktrees/moon-agent-1");
 			std::fs::create_dir_all(wt_path.as_std_path()).unwrap();
 			std::fs::create_dir_all(parent_path.join(".worktrees/moon-agent-2").as_std_path()).unwrap();
@@ -6982,7 +6991,7 @@ mod tests {
 			let bound_path = camino::Utf8PathBuf::from_path_buf(bound.path().to_path_buf()).unwrap();
 			// A *separate* temp dir, deliberately not bound.
 			let external = TempDir::new().unwrap();
-			let external_path = camino::Utf8PathBuf::from_path_buf(external.path().canonicalize().unwrap()).unwrap();
+			let external_path = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(external.path()).unwrap()).unwrap();
 			let file = external_path.join("outside.txt");
 
 			let (registry, tools) = build_registry(&[bound_path.as_path()]).await;
@@ -7039,7 +7048,7 @@ mod tests {
 		#[tokio::test]
 		async fn a_write_in_the_project_needs_no_yes_except_for_agent_files() {
 			let bound = TempDir::new().unwrap();
-			let bound_path = camino::Utf8PathBuf::from_path_buf(bound.path().canonicalize().unwrap()).unwrap();
+			let bound_path = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(bound.path()).unwrap()).unwrap();
 			let (registry, tools) = build_registry(&[bound_path.as_path()]).await;
 			// Nobody can be asked, and nobody needs to be.
 			let cx = make_cx(&registry, 0).await;
@@ -7158,7 +7167,7 @@ mod tests {
 			let bound = TempDir::new().unwrap();
 			let bound_path = camino::Utf8PathBuf::from_path_buf(bound.path().to_path_buf()).unwrap();
 			let external = TempDir::new().unwrap();
-			let external_path = camino::Utf8PathBuf::from_path_buf(external.path().canonicalize().unwrap()).unwrap();
+			let external_path = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(external.path()).unwrap()).unwrap();
 			std::fs::write(external_path.join("a.txt"), "x").unwrap();
 			std::fs::create_dir(external_path.join("sub")).unwrap();
 
@@ -7278,7 +7287,7 @@ mod tests {
 			let registry = Arc::new(BackgroundProcessRegistry::default());
 			let (sink, events) = collector();
 			registry.set_event_sink(sink);
-			let command = tokio::process::Command::new("true");
+			let command = shell("true");
 			let (id, _log, _pid) = registry
 				.spawn("bg_0".into(), "call-1".into(), command, "true".into(), "host", false)
 				.unwrap();
@@ -7303,8 +7312,7 @@ mod tests {
 			let registry = Arc::new(BackgroundProcessRegistry::default());
 			let (sink, events) = collector();
 			registry.set_event_sink(sink);
-			let mut command = tokio::process::Command::new("sleep");
-			command.arg("30");
+			let command = shell("sleep 30");
 			registry
 				.spawn(
 					"bg_0".into(),
@@ -7327,8 +7335,7 @@ mod tests {
 			let registry = Arc::new(BackgroundProcessRegistry::default());
 			let (sink, events) = collector();
 			registry.set_event_sink(sink);
-			let mut command = tokio::process::Command::new("sleep");
-			command.arg("30");
+			let command = shell("sleep 30");
 			registry
 				.spawn(
 					"bg_0".into(),
@@ -7356,7 +7363,8 @@ mod tests {
 		}
 
 		fn shell(cmd: &str) -> tokio::process::Command {
-			let mut command = tokio::process::Command::new("sh");
+			let bash = moon_core::bash::find().expect("a bash");
+			let mut command = tokio::process::Command::new(bash);
 			command.args(["-c", cmd]);
 			command
 		}

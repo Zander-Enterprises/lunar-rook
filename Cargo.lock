@@ -3622,6 +3622,7 @@ dependencies = [
  "libc",
  "lsp-types",
  "moon-container",
+ "moon-gate",
  "moon-protocol",
  "regex",
  "regex-syntax",

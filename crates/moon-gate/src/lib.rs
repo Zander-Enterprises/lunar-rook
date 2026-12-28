@@ -32,6 +32,7 @@ pub use changes::{agent_files, starts_programs, START_MARK};
 pub use command::{judge_command, CommandVerdict, HostCommand, Place};
 pub use paths::{is_unseen, open_real_folder, plain, vet, ASK_AGAIN};
 pub use secrets::SignIn;
+pub use system::canonical;
 pub use view::{is_in, shown_of_owner, Look, Survey, View};
 pub use write::{write_in_container, AskedWrite, ProjectWrite, WhyAsked};
 

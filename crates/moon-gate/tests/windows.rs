@@ -178,6 +178,9 @@ fn judging_is_quick_enough_with_a_real_home_folder() {
 	let judged = policy.judge_write_in_project(&scene.project, "a.txt");
 	let took = started.elapsed();
 	println!("one write judged in {took:?}: {:?}", judged.as_ref().err());
-	assert!(judged.is_ok());
+	assert!(judged.is_ok(), "{:?}", judged.err());
+	// Every Windows home folder has a link named "Cookies", like a browser's.
+	let shouted = PathBuf::from(scene.project.to_str().unwrap().to_uppercase());
+	assert!(policy.judge_write_in_project(&shouted, "a.txt").is_ok());
 	assert!(took < Duration::from_secs(2), "{took:?}");
 }

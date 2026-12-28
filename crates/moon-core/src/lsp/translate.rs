@@ -528,7 +528,7 @@ mod tests {
 		let file = tmp.path().join("src").join("lib.rs");
 		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
 		std::fs::write(&file, b"").unwrap();
-		let uri_str = format!("file://{}", file.display());
+		let uri_str = url::Url::from_file_path(&file).unwrap().to_string();
 		let loc = lt::Location {
 			uri: lt::Uri::from_str(&uri_str).unwrap(),
 			range: lt::Range::default(),
@@ -546,7 +546,7 @@ mod tests {
 		use std::str::FromStr;
 		let tmp = tempfile::tempdir().unwrap();
 		let outside = tmp.path().parent().unwrap().join("somewhere-else.rs");
-		let uri_str = format!("file://{}", outside.display());
+		let uri_str = url::Url::from_file_path(&outside).unwrap().to_string();
 		let loc = lt::Location {
 			uri: lt::Uri::from_str(&uri_str).unwrap(),
 			range: lt::Range::default(),
@@ -700,7 +700,7 @@ mod tests {
 		let file = tmp.path().join("src").join("a.ts");
 		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
 		std::fs::write(&file, b"").unwrap();
-		let uri_str = format!("file://{}", file.display());
+		let uri_str = url::Url::from_file_path(&file).unwrap().to_string();
 		let mut changes = std::collections::HashMap::new();
 		changes.insert(
 			lt::Uri::from_str(&uri_str).unwrap(),
@@ -749,7 +749,7 @@ mod tests {
 		use std::str::FromStr;
 		let tmp = tempfile::tempdir().unwrap();
 		let outside = tmp.path().parent().unwrap().join("elsewhere.ts");
-		let uri_str = format!("file://{}", outside.display());
+		let uri_str = url::Url::from_file_path(&outside).unwrap().to_string();
 		let mut changes = std::collections::HashMap::new();
 		changes.insert(
 			lt::Uri::from_str(&uri_str).unwrap(),

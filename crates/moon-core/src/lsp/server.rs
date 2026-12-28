@@ -543,7 +543,7 @@ impl PathTranslator {
 	pub fn absolutise(&self, rel_path: &str) -> Utf8PathBuf {
 		match self {
 			PathTranslator::Identity { host_root } => host_root.join(rel_path),
-			PathTranslator::HostMount { server_root, .. } => server_root.join(rel_path),
+			PathTranslator::HostMount { server_root, .. } => crate::slashes::in_container(server_root, rel_path.into()),
 		}
 	}
 

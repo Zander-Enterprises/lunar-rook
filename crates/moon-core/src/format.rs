@@ -450,8 +450,7 @@ fn build_container_node_modules_chain(start: &Utf8Path, root: &Utf8Path, target:
 	let mut current: Option<&Utf8Path> = Some(start);
 	while let Some(dir) = current {
 		if let Some(translated) = target.translate_path(dir) {
-			let bin = translated.join("node_modules").join(".bin");
-			entries.push(bin.to_string());
+			entries.push(format!("{translated}/node_modules/.bin"));
 		}
 		if dir == root {
 			break;
@@ -538,7 +537,7 @@ mod tests {
 		// dummy `.rs` file. The fallback must walk up, find it,
 		// and emit `rustfmt --edition 2024 …`.
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		std::fs::write(
 			root.join("Cargo.toml").as_std_path(),
 			"[package]\nname = \"x\"\nedition = \"2024\"\n",
@@ -559,7 +558,7 @@ mod tests {
 	#[test]
 	fn default_format_command_rust_falls_back_to_2024_without_cargo_toml() {
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		let file = root.join("loose.rs");
 		std::fs::write(file.as_std_path(), "fn main() {}").unwrap();
 
@@ -574,7 +573,7 @@ mod tests {
 		// real package nested with edition 2021. Resolver must
 		// pick the nested package, not the workspace.
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		std::fs::write(
 			root.join("Cargo.toml").as_std_path(),
 			"[workspace]\nmembers = [\"crates/foo\"]\n",
@@ -608,7 +607,7 @@ mod tests {
 	fn default_format_command_python_prefers_venv_ruff() {
 		use std::os::unix::fs::PermissionsExt;
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		std::fs::write(root.join("pyproject.toml").as_std_path(), "[project]\nname = \"x\"\n").unwrap();
 		let venv_bin = root.join(".venv").join("bin");
 		std::fs::create_dir_all(venv_bin.as_std_path()).unwrap();
@@ -639,7 +638,7 @@ mod tests {
 		// picks up `[tool.ruff]`) but the bin token falls through
 		// to a bare `ruff` PATH lookup.
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		std::fs::write(root.join("pyproject.toml").as_std_path(), "[project]\nname = \"x\"\n").unwrap();
 		let file = root.join("a.py");
 		std::fs::write(file.as_std_path(), "x = 1\n").unwrap();
@@ -657,7 +656,7 @@ mod tests {
 		// own defaults are fine) but won't find a project
 		// `[tool.ruff]` config.
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		let file = root.join("scratch.py");
 		std::fs::write(file.as_std_path(), "x = 1\n").unwrap();
 
@@ -672,7 +671,7 @@ mod tests {
 		// `pyproject.toml`. Resolver should still anchor cwd
 		// there.
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		std::fs::write(
 			root.join("setup.py").as_std_path(),
 			"from setuptools import setup\nsetup()\n",
@@ -693,7 +692,7 @@ mod tests {
 		// Go has no project-root anchoring (gofmt is per-file
 		// and config-free); cwd is just the file's parent.
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		let pkg = root.join("internal").join("server");
 		std::fs::create_dir_all(pkg.as_std_path()).unwrap();
 		let file = pkg.join("server.go");
@@ -707,7 +706,7 @@ mod tests {
 	#[test]
 	fn default_format_command_python_pyi_stubs_route_through_ruff() {
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		std::fs::write(root.join("pyproject.toml").as_std_path(), "[project]\nname = \"x\"\n").unwrap();
 		let file = root.join("api.pyi");
 		std::fs::write(file.as_std_path(), "def f(x: int) -> int: ...\n").unwrap();
@@ -747,7 +746,7 @@ mod tests {
 	#[test]
 	fn build_path_env_walks_from_start_to_root() {
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		let nested = root.join("a").join("b");
 		std::fs::create_dir_all(nested.as_std_path()).unwrap();
 
@@ -755,9 +754,9 @@ mod tests {
 		let s = path.to_string_lossy();
 		let parts: Vec<&str> = s.split(if cfg!(windows) { ';' } else { ':' }).collect();
 		// Closest first, then walking up to root.
-		assert_eq!(parts[0], nested.join("node_modules/.bin").as_str());
-		assert_eq!(parts[1], root.join("a/node_modules/.bin").as_str());
-		assert_eq!(parts[2], root.join("node_modules/.bin").as_str());
+		assert_eq!(parts[0], nested.join("node_modules").join(".bin").as_str());
+		assert_eq!(parts[1], root.join("a").join("node_modules").join(".bin").as_str());
+		assert_eq!(parts[2], root.join("node_modules").join(".bin").as_str());
 		// Inherited PATH is appended after the prefix; its presence /
 		// content is environment-dependent so just sanity-check that
 		// at least one extra entry came through when the host has a
@@ -777,7 +776,7 @@ mod tests {
 	async fn run_formatter_spawns_and_passes_path() {
 		use std::os::unix::fs::PermissionsExt;
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 
 		let script = root.join("fmt.sh");
 		std::fs::write(
@@ -801,7 +800,7 @@ mod tests {
 	#[tokio::test]
 	async fn run_formatter_missing_tool_returns_false() {
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		let file = root.join("a.txt");
 		std::fs::write(file.as_std_path(), "x").unwrap();
 
@@ -820,7 +819,7 @@ mod tests {
 	#[tokio::test]
 	async fn run_formatter_non_zero_exit_returns_false() {
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		let file = root.join("a.txt");
 		std::fs::write(file.as_std_path(), "x").unwrap();
 
@@ -937,7 +936,7 @@ mod tests {
 	fn build_command_host_keeps_existing_invocation_shape() {
 		let target = ShellTarget::Host;
 		let tmp = TempDir::new().unwrap();
-		let root = Utf8PathBuf::from_path_buf(tmp.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(tmp.path()).unwrap()).unwrap();
 		let file = root.join("a.txt");
 		let cmd = build_command(&root, &root, &file, "rustfmt", &[], &target).expect("host always succeeds");
 		let std_cmd = cmd.as_std();

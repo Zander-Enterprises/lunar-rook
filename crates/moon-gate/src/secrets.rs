@@ -773,7 +773,11 @@ impl Secrets {
 	/// The home folder and those above it never count: one stray file would
 	/// close everything.
 	fn marker_in(&self, folder: &Path) -> Option<&'static str> {
-		if self.homes.iter().any(|home| home.starts_with(folder)) {
+		let holds_home = |home: &PathBuf| match cfg!(windows) {
+			true => paths::is_under(home, folder),
+			false => home.starts_with(folder),
+		};
+		if self.homes.iter().any(holds_home) {
 			return None;
 		}
 		let is_there = |name: &&str| {

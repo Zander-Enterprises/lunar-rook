@@ -666,7 +666,7 @@ fn resolve_worktree_git_dirs(dotgit_file: &Path, root: &Path) -> Option<(PathBuf
 	// pointer and especially the `commondir` file (usually the
 	// relative `../..`) would otherwise leave `..` components in
 	// the alias prefixes and `strip_prefix` would never match.
-	let gitdir = std::fs::canonicalize(&gitdir).ok()?;
+	let gitdir = moon_core::canonical(&gitdir).ok()?;
 	let commondir = match std::fs::read_to_string(gitdir.join("commondir")) {
 		Ok(s) => {
 			let s = s.trim();
@@ -678,7 +678,7 @@ fn resolve_worktree_git_dirs(dotgit_file: &Path, root: &Path) -> Option<(PathBuf
 		}
 		Err(_) => gitdir.clone(),
 	};
-	let commondir = std::fs::canonicalize(&commondir).ok()?;
+	let commondir = moon_core::canonical(&commondir).ok()?;
 	Some((gitdir, commondir))
 }
 
@@ -1218,7 +1218,7 @@ mod tests {
 		let dotgit = wt.join(".git");
 		assert!(dotgit.is_file(), "worktree .git should be a pointer file");
 		let (gitdir, commondir) = resolve_worktree_git_dirs(&dotgit, &wt).expect("resolve");
-		let canonical_main_git = std::fs::canonicalize(main.join(".git")).expect("canonicalize");
+		let canonical_main_git = moon_core::canonical(&main.join(".git")).expect("canonicalize");
 		assert_eq!(commondir, canonical_main_git);
 		assert!(
 			gitdir.starts_with(canonical_main_git.join("worktrees")),

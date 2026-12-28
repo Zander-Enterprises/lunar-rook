@@ -1157,6 +1157,8 @@ mod tests {
 	/// regresses every fresh container to a 170 MB download or a
 	/// "not installed" loop. Parse the Dockerfile's ARG and hold
 	/// the two in lockstep.
+	// The Windows tests run in a machine without the source code.
+	#[cfg(unix)]
 	#[test]
 	fn playwright_pin_matches_moon_base_dockerfile() {
 		let dockerfile = concat!(env!("CARGO_MANIFEST_DIR"), "/../../images/moon-base/Dockerfile");

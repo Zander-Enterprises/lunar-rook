@@ -73,6 +73,18 @@ bun run install:app   # your own copy, which later builds leave alone
 ./target/release/moon-desktop
 ```
 
+### Building on the server
+
+A push to `main` or to a branch named `build/…` builds the app for Linux on our Forgejo server (`.forgejo/workflows/build.yml`), in about ten minutes. To use such a build instead of making one:
+
+```bash
+bun run fetch:app            # the newest build of main; or name a branch
+bun run stage:notes          # the Notes screen, which the server doesn't build
+bun run install:app
+```
+
+`fetch:app` reads the server's address and your access token from `~/.config/forgejo/url` and `token`. The job itself gets the address from the repository's Actions variable `HUB_URL`.
+
 > **Phased delivery rule** — each phase ends with a hand-back to a human reviewer. AI agents do not start the next phase on their own. See [AGENTS.md](AGENTS.md#phased-delivery).
 
 ## Code graph

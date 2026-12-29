@@ -58,7 +58,7 @@ impl Node {
 	fn is_file(&self) -> bool {
 		self
 			.file()
-			.is_some_and(|file| file.rsplit('/').next() == Some(&self.label))
+			.is_some_and(|file| !self.label.is_empty() && Path::new(file).ends_with(&self.label))
 	}
 
 	fn is_code(&self) -> bool {
@@ -157,16 +157,36 @@ impl Index {
 		}
 	}
 
+	/// Use the tab's file links even when Graphify only indexed the symbols in a file.
+	fn describe_file(&self, path: &str) -> Value {
+		let (files, links) = self.files();
+		let uses = |incoming: bool| {
+			limited(links.iter().filter_map(|link| {
+				let (own, other) = if incoming {
+					(link.to, link.from)
+				} else {
+					(link.from, link.to)
+				};
+				(files[own as usize] == path).then(|| files[other as usize].clone())
+			}))
+		};
+		json!({ "matches": [{ "is": path, "used_by": uses(true), "uses": uses(false) }], "found": 1 })
+	}
+
 	/// What `name` is and what uses it, for an agent.
 	pub fn describe(&self, name: &str) -> Value {
-		let wanted = name.trim().trim_end_matches("()").to_lowercase();
+		let path = name.trim();
+		if self.nodes.iter().any(|node| node.file() == Some(path)) {
+			return self.describe_file(path);
+		}
+		let wanted = path.trim_end_matches("()").to_lowercase();
 		let plain = |label: &str| label.trim_start_matches('.').trim_end_matches("()").to_lowercase();
 		let mut matches: Vec<(bool, &Node)> = self
 			.nodes
 			.iter()
 			.filter(|node| node.file().is_some() && !wanted.is_empty())
 			.filter_map(|node| {
-				let is_exact = plain(&node.label) == wanted || node.is_file() && node.file() == Some(name.trim());
+				let is_exact = plain(&node.label) == wanted;
 				(is_exact || plain(&node.label).contains(&wanted)).then_some((is_exact, node))
 			})
 			.collect();
@@ -186,18 +206,22 @@ impl Index {
 						let other = (*own == node.id).then(|| by_id.get(other.as_str()))??;
 						other.file().map(|_| other.place())
 					});
-				let mut others: Vec<String> = others.collect::<BTreeSet<_>>().into_iter().collect();
-				let left_out = others.len().saturating_sub(MOST_USES);
-				others.truncate(MOST_USES);
-				if left_out > 0 {
-					others.push(format!("and {left_out} more"));
-				}
-				others
+				limited(others)
 			};
 			json!({ "is": node.place(), "used_by": uses(true), "uses": uses(false) })
 		});
 		json!({ "matches": told.collect::<Vec<_>>(), "found": matches.len() })
 	}
+}
+
+fn limited(places: impl Iterator<Item = String>) -> Vec<String> {
+	let mut places: Vec<_> = places.collect::<BTreeSet<_>>().into_iter().collect();
+	let left_out = places.len().saturating_sub(MOST_USES);
+	places.truncate(MOST_USES);
+	if left_out > 0 {
+		places.push(format!("and {left_out} more"));
+	}
+	places
 }
 
 /// The links between nodes that have a place, each once.

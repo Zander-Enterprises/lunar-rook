@@ -151,10 +151,6 @@ impl FsWatcherHandle {
 		self.graph.subscribe()
 	}
 
-	pub(crate) fn refresh_graph(&self) {
-		self.graph.send_replace(());
-	}
-
 	/// Point the watcher at `root` (replacing any previous root)
 	/// or detach it when `None`. Called from `workspace_open_local`
 	/// / `workspace_set_active_folder` / `workspace_remove_folder`

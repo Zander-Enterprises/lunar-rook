@@ -17,7 +17,6 @@ use moon_protocol::coder_graph::{FileGraph, ProjectGraph};
 use serde_json::Value;
 
 use crate::error::CoderError;
-use crate::kept_list::KeptList;
 use crate::sandbox::{Extras, WorkspaceSandbox};
 use index::Index;
 
@@ -32,8 +31,6 @@ const INDEX_LIMIT: Duration = Duration::from_secs(600);
 pub struct CodeGraphs {
 	/// Holds the program and an index for each project.
 	root: PathBuf,
-	/// The projects the user turned it on for.
-	on: KeptList,
 	sandbox: WorkspaceSandbox,
 	/// One at a time, on the whole PC as far as this window can tell.
 	working: Arc<tokio::sync::Mutex<()>>,
@@ -42,7 +39,6 @@ pub struct CodeGraphs {
 impl CodeGraphs {
 	pub(crate) fn new(root: PathBuf, sandbox: WorkspaceSandbox) -> CodeGraphs {
 		CodeGraphs {
-			on: KeptList::new(root.join("projects.json")),
 			root,
 			sandbox,
 			working: Arc::default(),
@@ -50,32 +46,12 @@ impl CodeGraphs {
 	}
 
 	pub fn is_on(&self, folder: &WorkspaceFolderEntry) -> bool {
-		let project = crate::cloud::project_of(&folder.folder);
-		self.on.read::<String>().iter().any(|on| on == project)
+		self.obstacle(folder).is_none()
 	}
 
-	/// Whether any project has one, so that agents hear of it.
-	pub(crate) fn is_used(&self) -> bool {
-		!self.on.read::<String>().is_empty()
-	}
-
-	/// The user's own choice. Turning it off deletes the index.
-	pub fn set_on(&self, folder: &WorkspaceFolderEntry, is_on: bool) -> Result<(), CoderError> {
-		if let (true, Some(obstacle)) = (is_on, self.obstacle(folder)) {
-			return Err(failed(obstacle));
-		}
-		let project = crate::cloud::project_of(&folder.folder).to_owned();
-		let changed = self.on.change(|on: &mut Vec<String>| {
-			on.retain(|other| *other != project);
-			if is_on {
-				on.push(project);
-			}
-		});
-		changed.map_err(|err| failed(format!("the choice couldn't be saved: {err}")))?;
-		if !is_on {
-			let _ = std::fs::remove_dir_all(self.place(&folder.folder.path));
-		}
-		Ok(())
+	/// A workspace may open before its sandbox has finished starting.
+	pub async fn wait_for_sandbox(&self) {
+		self.sandbox.wait_for_setup().await;
 	}
 
 	fn obstacle(&self, folder: &WorkspaceFolderEntry) -> Option<String> {
@@ -92,16 +68,19 @@ impl CodeGraphs {
 		self.root.join(crate::sessions::project_slug(Utf8Path::new(folder)))
 	}
 
+	fn index_path(&self, folder: &str) -> PathBuf {
+		self.place(folder).join("graphify-out/graph.json")
+	}
+
 	fn read(&self, folder: &str) -> Result<Index, CoderError> {
-		Index::read(&self.place(folder).join("graphify-out/graph.json"))
-			.map_err(|err| failed(format!("the index can't be read: {err}")))
+		Index::read(&self.index_path(folder)).map_err(|err| failed(format!("the index can't be read: {err}")))
 	}
 
 	/// The files of the project and what uses what.
 	pub fn files(&self, folder: &WorkspaceFolderEntry) -> Result<ProjectGraph, CoderError> {
-		if !self.is_on(folder) {
+		if let Some(obstacle) = self.obstacle(folder) {
 			return Ok(ProjectGraph {
-				obstacle: self.obstacle(folder),
+				obstacle: Some(obstacle),
 				..ProjectGraph::default()
 			});
 		}
@@ -123,11 +102,7 @@ impl CodeGraphs {
 
 	/// What an agent asks: where something is, and what uses it.
 	pub(crate) async fn answer(&self, folder: &WorkspaceFolderEntry, name: &str) -> Result<Value, CoderError> {
-		if !self.is_on(folder) {
-			return Err(failed(
-				"the user hasn't turned the code graph on for this project. Use grep instead",
-			));
-		}
+		self.ensure_index(folder).await?;
 		let mut index = self.read(&folder.folder.path)?;
 		index.add_links(godot::links(Path::new(&folder.folder.path)));
 		Ok(index.describe(name))
@@ -135,7 +110,23 @@ impl CodeGraphs {
 
 	/// Brings the index up to date. Only what changed is read again.
 	pub async fn refresh(&self, folder: &WorkspaceFolderEntry) -> Result<(), CoderError> {
+		self.build(folder, false).await
+	}
+
+	/// The tab or a chat can be first, before the watcher has run.
+	pub async fn ensure_index(&self, folder: &WorkspaceFolderEntry) -> Result<(), CoderError> {
+		self.build(folder, true).await
+	}
+
+	async fn build(&self, folder: &WorkspaceFolderEntry, only_missing: bool) -> Result<(), CoderError> {
+		self.wait_for_sandbox().await;
+		if let Some(obstacle) = self.obstacle(folder) {
+			return Err(failed(obstacle));
+		}
 		let _one_at_a_time = self.working.lock().await;
+		if only_missing && self.index_path(&folder.folder.path).is_file() {
+			return Ok(());
+		}
 		self.install().await?;
 		let place = self.place(&folder.folder.path);
 		std::fs::create_dir_all(&place).map_err(|err| failed(err.to_string()))?;

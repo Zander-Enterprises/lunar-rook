@@ -220,7 +220,7 @@ The editor strip toggles the file and chat panels independently and opens the pa
 
 ## Code graph
 
-A `graph://project` pseudo-tab (`GraphView.svelte`) draws the files of the project as linked dots on a canvas. `graph/layout.ts` moves them, `graph/folders.ts` picks the folders that color them. It is off until the user turns it on for a project ([ADR 0158](decisions/0158-code-graph.md)).
+A `graph://project` pseudo-tab (`GraphView.svelte`) draws the files of the project as linked dots on a canvas. `graph/layout.ts` moves them, `graph/folders.ts` picks the folders that color them. The tab shows indexing progress or the reason Graphify is unavailable ([ADR 0160](decisions/0160-automatic-graph.md)).
 
 ## Project bars
 

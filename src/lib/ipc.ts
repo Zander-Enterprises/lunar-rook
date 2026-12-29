@@ -188,7 +188,6 @@ export const ipc = {
 	graph: {
 		files: (path: string) => call<ProjectGraph>('graph_files', { path }),
 		inside: (path: string, file: string) => call<FileGraph>('graph_inside', { path, file }),
-		setOn: (path: string, on: boolean) => call<void>('graph_set_on', { path, on }),
 	},
 	fs: {
 		readDir: (path: string) => call<DirEntry[]>('fs_read_dir', { path }),

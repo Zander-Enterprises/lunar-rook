@@ -55,9 +55,7 @@ pub(super) async fn answer(state: &Arc<CoderState>, sink: &FolderEventSink, requ
 		}),
 		"tools/list" => {
 			let mut tools = worker_tool_definitions(&state.models.read().await.offered());
-			if state.tools.graphs.is_used() {
-				tools.push(crate::tools::code_graph_definition());
-			}
+			tools.push(crate::tools::code_graph_definition());
 			json!({ "tools": tools.iter().map(listed).collect::<Vec<_>>() })
 		}
 		"tools/call" => call(state, sink, message.get("params").unwrap_or(&Value::Null)).await,

@@ -28,8 +28,11 @@ async fn next_batch(changes: &mut watch::Receiver<()>, quiet: Duration) -> bool 
 
 pub(crate) fn spawn(app: &AppCore) {
 	let mut changes = app.fs_watcher.graph_changes();
+	// The remote host can attach its root before starting the event pumps.
+	changes.mark_changed();
 	let (registry, coder, events) = (app.workspaces.clone(), app.coder.clone(), app.events.clone());
 	tokio::spawn(async move {
+		coder.graphs().wait_for_sandbox().await;
 		while next_batch(&mut changes, QUIET).await {
 			let Some(entry) = registry.active_folder().await else {
 				continue;
@@ -65,27 +68,22 @@ async fn aside<T: Send + 'static>(
 
 pub async fn graph_files(app: &AppCore, path: String) -> Result<ProjectGraph, MoonError> {
 	let (entry, graphs) = (folder(app, &path).await?, app.coder.graphs().clone());
+	graphs.wait_for_sandbox().await;
+	if graphs.is_on(&entry) {
+		graphs.ensure_index(&entry).await?;
+	}
 	aside(move || graphs.files(&entry)).await
 }
 
 pub async fn graph_inside(app: &AppCore, path: String, file: String) -> Result<FileGraph, MoonError> {
 	let (entry, graphs) = (folder(app, &path).await?, app.coder.graphs().clone());
+	graphs.ensure_index(&entry).await?;
 	aside(move || graphs.inside(&entry, &file)).await
-}
-
-pub async fn graph_set_on(app: &AppCore, path: String, on: bool) -> Result<(), MoonError> {
-	let entry = folder(app, &path).await?;
-	app.coder.graphs().set_on(&entry, on)?;
-	if on {
-		app.fs_watcher.refresh_graph();
-	}
-	Ok(())
 }
 
 crate::commands! {
 	graph_files([app] path: String),
 	graph_inside([app] path: String, file: String),
-	graph_set_on([app] path: String, on: bool),
 }
 
 #[cfg(test)]

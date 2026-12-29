@@ -1959,7 +1959,7 @@ impl CoderHandle {
 	pub fn start_sandbox(&self) {
 		let sandbox = self.state.tools.sandbox.clone();
 		let workspace = self.state.workspaces_dir.join(self.state.workspaces.id());
-		std::thread::spawn(move || sandbox.set_up(workspace.join("sandbox").as_std_path()));
+		sandbox.start(workspace.join("sandbox").into_std_path_buf());
 	}
 
 	/// Warm the catalog-derived caches ([`CoderModels::context_windows`]

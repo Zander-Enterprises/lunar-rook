@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::{dispatch_worker_tool, new_message_id, CoderState, FolderEventSink};
 use crate::coordinator::{worker_tool_definitions, WORKERS_PROMPT_SECTION};
+use crate::error::CoderError;
 
 /// The server's name; Claude sees its tools as `mcp__rook__<name>`.
 const SERVER: &str = "rook";
@@ -53,8 +54,11 @@ pub(super) async fn answer(state: &Arc<CoderState>, sink: &FolderEventSink, requ
 			"serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
 		}),
 		"tools/list" => {
-			let offered = state.models.read().await.offered();
-			json!({ "tools": worker_tool_definitions(&offered).iter().map(listed).collect::<Vec<_>>() })
+			let mut tools = worker_tool_definitions(&state.models.read().await.offered());
+			if state.tools.graphs.is_used() {
+				tools.push(crate::tools::code_graph_definition());
+			}
+			json!({ "tools": tools.iter().map(listed).collect::<Vec<_>>() })
 		}
 		"tools/call" => call(state, sink, message.get("params").unwrap_or(&Value::Null)).await,
 		"ping" => json!({}),
@@ -85,12 +89,24 @@ async fn call(state: &Arc<CoderState>, sink: &FolderEventSink, params: &Value) -
 		.pointer("/_meta/claudecode~1toolUseId")
 		.and_then(Value::as_str)
 		.map_or_else(new_message_id, str::to_owned);
-	let (text, is_error) = match dispatch_worker_tool(state, sink, name, &call_id, &args).await {
+	let answer = match name {
+		"code_graph" => Some(code_graph(state, sink, &args).await),
+		_ => dispatch_worker_tool(state, sink, name, &call_id, &args).await,
+	};
+	let (text, is_error) = match answer {
 		Some(Ok(value)) => (value.to_string(), false),
 		Some(Err(err)) => (err.to_string(), true),
 		None => (format!("there is no tool `{name}`"), true),
 	};
 	json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
+}
+
+async fn code_graph(state: &Arc<CoderState>, sink: &FolderEventSink, args: &Value) -> Result<Value, CoderError> {
+	let folder = state.folder_entry_for(&sink.folder).await;
+	state
+		.tools
+		.code_graph(args, &*folder.ok_or(CoderError::NoActiveFolder)?)
+		.await
 }
 
 #[cfg(test)]

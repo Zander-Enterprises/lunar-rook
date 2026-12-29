@@ -25,9 +25,6 @@ bun.lockb
 # It is dev artifact, never project config — see specs/decisions/0005-bootstrap.md.
 .moon/
 
-# Local Graphify index and reports
-/graphify-out/
-
 # Staged companion bridge artifacts (built by scripts/stage-bridge.mjs
 # for bundling; see ADR 0024). The dir itself is tracked via a
 # .gitkeep so tauri-build's resource-path validation passes on a

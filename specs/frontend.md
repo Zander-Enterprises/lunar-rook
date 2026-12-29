@@ -15,7 +15,7 @@ STATUS: partial — Phase 0 ships file tree + single editor + tabs scaffolding.
 
 ```
 src/
-├── App.svelte                  Root layout: sidebar (files, git, graph) | editor over terminal | coder (chat, sessions) | status bar
+├── App.svelte                  Root layout: sidebar (files, git) | editor over terminal | coder (chat, sessions) | status bar
 ├── main.ts                     Mount + global setup
 ├── styles.css                  CSS variables (theme tokens) + a small reset
 ├── lib/
@@ -218,15 +218,15 @@ Git blame is shaped the same way: a `ViewPlugin` that reads per-line blame from 
 
 The editor strip toggles the file and chat panels independently and opens the palette. Files and global search preview the highlighted result without opening a tab. Enter opens the result. Diagnostic quick fixes include **Ask Rook**, which prepares an editable draft with the diagnostic and affected code.
 
+## Code graph
+
+A `graph://project` pseudo-tab (`GraphView.svelte`) draws the files of the project as linked dots on a canvas. `graph/layout.ts` moves them, `graph/folders.ts` picks the folders that color them. It is off until the user turns it on for a project ([ADR 0158](decisions/0158-code-graph.md)).
+
 ## Project bars
 
 The sidebar's project bars keep the workspace's folder order, which is saved with it. Drag a project's bar onto another to move it there (above or below, by which half it's dropped on), or right-click it for **Move up** / **Move down**. A project's worktree rows stay under it and don't move on their own. A session whose worktree no longer has a row (merged and removed) shows its running / waiting / finished glyph on its project's row instead. The same menu's **Close all worktrees** discards every worktree of the project at once, keeping their branches: one confirm, and a second listing the worktrees whose uncommitted changes would be lost. A worktree row's right-click offers **Close worktree** and the same **Close all worktrees**.
 
 The project list takes what it needs up to 35% of the sidebar, then scrolls, keeping the active project in view.
-
-## Code graph
-
-The sidebar's Graph tab follows the active project's local index automatically and preserves the search and selected symbol across updates when possible. Rebuild requests a manual refresh. Search by symbol or file, follow incoming and outgoing links, and jump to source locations in the workspace tree. The workspace toggle controls automatic updates and agent access together, and shares its state with Tools → MCP servers ([ADR 0159](decisions/0159-automatic-code-graph.md)).
 
 ## File tree
 

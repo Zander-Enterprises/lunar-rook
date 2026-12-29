@@ -94,6 +94,28 @@ impl WorkspaceSandbox {
 		})
 	}
 
+	/// Runs a program of the app's own, which gets no project but what `extras`
+	/// shows it. None while there is no sandbox.
+	pub fn apart(
+		&self,
+		cwd: &Path,
+		program: &[&str],
+		extras: &Extras<'_>,
+		is_offline: bool,
+	) -> Option<std::io::Result<Command>> {
+		let job = Job {
+			folders: &[],
+			readable: extras.readable,
+			writable: extras.writable,
+			env: extras.env,
+			is_offline,
+			locked: &[],
+			cwd,
+			program,
+		};
+		Some(self.made.get()?.command(&job))
+	}
+
 	fn with_job<T>(
 		&self,
 		folder: &WorkspaceFolderEntry,
@@ -121,6 +143,7 @@ impl WorkspaceSandbox {
 			readable: &readable,
 			writable: extras.writable,
 			env: extras.env,
+			is_offline: false,
 			locked: &locked,
 			cwd,
 			program,

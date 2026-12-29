@@ -1,0 +1,165 @@
+use std::collections::BTreeSet;
+
+use moon_protocol::coder_graph::{GraphLink, GraphSymbol};
+use serde_json::json;
+
+use super::index::Index;
+use super::{godot, CodeGraphs};
+use crate::sandbox::WorkspaceSandbox;
+
+fn folder(path: &std::path::Path) -> std::sync::Arc<moon_core::WorkspaceFolderEntry> {
+	let path = camino::Utf8PathBuf::from_path_buf(path.to_path_buf()).unwrap();
+	let folder = moon_protocol::workspace::WorkspaceFolder {
+		path: path.to_string(),
+		name: "project".into(),
+		host: moon_protocol::workspace::HostKind::Local,
+		origin: moon_protocol::workspace::FolderOrigin::UserPicked,
+	};
+	std::sync::Arc::new(moon_core::WorkspaceFolderEntry {
+		folder,
+		host: std::sync::Arc::new(moon_core::LocalHost::new(path)),
+	})
+}
+
+fn index() -> Index {
+	let node = |id: &str, label: &str, file: &str, line: u32| json!({ "id": id, "label": label, "source_file": file, "source_location": format!("L{line}") });
+	let link =
+		|source: &str, target: &str, relation: &str| json!({ "source": source, "target": target, "relation": relation });
+	let text = json!({
+		"nodes": [
+			node("a", "a.rs", "src/a.rs", 1),
+			node("run", "run()", "src/a.rs", 9),
+			node("help", ".help()", "src/a.rs", 3),
+			node("b", "b.rs", "src/b.rs", 1),
+			node("load", "load()", "src/b.rs", 5),
+			{ "id": "std", "label": "std", "source_file": "" },
+		],
+		"edges": [
+			link("a", "run", "contains"),
+			link("run", "help", "calls"),
+			link("run", "load", "calls"),
+			link("run", "load", "references"),
+			link("a", "b", "imports_from"),
+			link("a", "std", "imports"),
+			link("run", "gone", "calls"),
+		],
+	});
+	serde_json::from_value(text).unwrap()
+}
+
+#[test]
+fn files_use_each_other_as_what_is_in_them_does() {
+	let (files, links) = index().files();
+	assert_eq!(files, ["src/a.rs", "src/b.rs"]);
+	assert_eq!(links, [GraphLink { from: 0, to: 1 }]);
+}
+
+#[test]
+fn inside_a_file_are_its_functions_in_their_order() {
+	let inside = index().inside("src/a.rs");
+	let symbol = |name: &str, line| GraphSymbol {
+		name: name.into(),
+		line,
+	};
+	assert_eq!(inside.symbols, [symbol(".help()", 3), symbol("run()", 9)]);
+	assert_eq!(inside.links, [GraphLink { from: 1, to: 0 }]);
+	assert!(index().inside("src/none.rs").symbols.is_empty());
+}
+
+#[test]
+fn an_agent_hears_where_something_is_and_what_uses_it() {
+	let told = index().describe("load");
+	assert_eq!(told["matches"][0]["is"], "load() at src/b.rs:5");
+	assert_eq!(told["matches"][0]["used_by"], json!(["run() at src/a.rs:9"]));
+	// A method by its bare name, and a file by its path.
+	assert_eq!(index().describe("help()")["matches"][0]["is"], ".help() at src/a.rs:3");
+	assert_eq!(index().describe("src/a.rs")["matches"][0]["uses"], json!(["src/b.rs"]));
+	assert_eq!(index().describe("nothing")["found"], 0);
+	assert_eq!(index().describe("  ")["found"], 0);
+}
+
+#[test]
+fn a_games_files_use_each_other_by_path_and_by_class() {
+	let place = tempfile::tempdir().unwrap();
+	let write = |file: &str, text: &str| {
+		let file = place.path().join(file);
+		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+		std::fs::write(file, text).unwrap();
+	};
+	write("game/project.godot", "");
+	write(
+		"game/player.gd",
+		"class_name Player extends Node\nvar hud := preload(\"res://ui/hud.tscn\")\n",
+	);
+	write("game/ui/hud.tscn", "[ext_resource path=\"res://ui/hud.gd\" id=\"1\"]\n");
+	write(
+		"game/ui/hud.gd",
+		"# Player is only talked about here\nvar other: Player\nvar x = \"res://gone.gd\"\n",
+	);
+	write("game/ui/note.gd", "# Player\n");
+	write("game/addons/other.gd", "var p: Player\n");
+	write("outside.gd", "var p: Player\n");
+	let link = |from: &str, to: &str| (from.to_owned(), to.to_owned());
+	let expected = BTreeSet::from([
+		link("game/player.gd", "game/ui/hud.tscn"),
+		link("game/ui/hud.tscn", "game/ui/hud.gd"),
+		link("game/ui/hud.gd", "game/player.gd"),
+	]);
+	assert_eq!(godot::links(place.path()), expected);
+
+	let mut index = index();
+	index.add_links(expected);
+	index.add_links(BTreeSet::from([link("src/a.rs", "game/player.gd")]));
+	let (files, links) = index.files();
+	assert_eq!(files.len(), 5, "a known file isn't added again: {files:?}");
+	assert_eq!(links.len(), 5);
+}
+
+#[tokio::test]
+async fn it_is_off_until_the_user_turns_it_on_and_only_with_the_sandbox() {
+	let place = tempfile::tempdir().unwrap();
+	let project = place.path().join("project");
+	std::fs::create_dir(&project).unwrap();
+	let project = folder(&project);
+	let sandbox = WorkspaceSandbox::default();
+	let graphs = CodeGraphs::new(place.path().join("graphs"), sandbox.clone());
+	assert!(!graphs.is_on(&project) && !graphs.is_used());
+	assert!(graphs.files(&project).unwrap().obstacle.is_some());
+	assert!(graphs.set_on(&project, true).is_err(), "there is no sandbox yet");
+	assert!(graphs.answer(&project, "x").await.is_err());
+}
+
+/// With the real program, so it needs the network the first time.
+#[tokio::test]
+#[ignore = "downloads Graphify"]
+async fn a_project_is_indexed_without_being_written_to() {
+	let place = tempfile::tempdir().unwrap();
+	let project = place.path().canonicalize().unwrap().join("project");
+	std::fs::create_dir(&project).unwrap();
+	std::fs::write(
+		project.join("a.py"),
+		"from b import two\n\ndef one():\n    return two()\n",
+	)
+	.unwrap();
+	std::fs::write(project.join("b.py"), "def two():\n    return 2\n").unwrap();
+	let entry = folder(&project);
+	let sandbox = WorkspaceSandbox::default();
+	sandbox.set_up(&place.path().join("state"));
+	let graphs = CodeGraphs::new(place.path().canonicalize().unwrap().join("graphs"), sandbox);
+	graphs.set_on(&entry, true).unwrap();
+	graphs.refresh(&entry).await.unwrap();
+	let files = graphs.files(&entry).unwrap();
+	assert_eq!(files.files, ["a.py", "b.py"]);
+	assert_eq!(files.links, [GraphLink { from: 0, to: 1 }]);
+	assert_eq!(std::fs::read_dir(&project).unwrap().count(), 2, "nothing was added");
+
+	std::fs::write(
+		project.join("b.py"),
+		"def two():\n    return 2\n\ndef three():\n    return two()\n",
+	)
+	.unwrap();
+	graphs.refresh(&entry).await.unwrap();
+	assert_eq!(graphs.inside(&entry, "b.py").unwrap().symbols.len(), 2);
+	graphs.set_on(&entry, false).unwrap();
+	assert!(!graphs.is_on(&entry));
+}

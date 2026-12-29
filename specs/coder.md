@@ -771,7 +771,7 @@ cost context when actually fetched. Neither tool is advertised when
 the workspace has no enabled servers, and neither is mode-gated
 (same posture as `bash` — sub-agents get them too).
 
-- **Presets + customs.** The `playwright` preset
+- **Presets + customs.** One hardcoded preset: `playwright`
   (`npx -y @playwright/mcp@<pinned> --browser chromium --headless`
   — version pinned in `mcp.rs::PLAYWRIGHT_MCP_VERSION`, bundled
   Chromium so it doesn't require real Google Chrome; headless
@@ -785,10 +785,6 @@ the workspace has no enabled servers, and neither is mode-gated
   `filename` on screenshots: the image returns inline, while a
   named file saves into the workspace root with no usable path
   in the reply (ADR 0033, amendment 2026-08-06).
-  The `graphify` preset is enabled by default for agents and sub-agents. It queries the current project's local code graph.
-  Agents can call `query_graph` directly with a question and an optional
-  token budget (default 800). Verify matches in source because a graph
-  may be stale or incomplete ([ADR 0159](decisions/0159-automatic-code-graph.md)).
   Custom servers — label, command + args (stdio transport
   only), per-server env overrides, description — live per
   workspace on `WorkspaceSession.coder_mcp`, managed from the

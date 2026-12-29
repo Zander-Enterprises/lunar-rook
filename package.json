@@ -7,7 +7,6 @@
 	"scripts": {
 		"dev": "tauri dev",
 		"dev:vite": "vite",
-		"graphify": "sh scripts/graphify.sh",
 		"build": "bun run build:companion && bun run stage:bridge:prepare && tauri build",
 		"build:bin": "bun run build:companion && tauri build --no-bundle && bun run stage:bridge:exe",
 		"build:vite": "vite build",

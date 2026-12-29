@@ -331,18 +331,11 @@ async fn run(events: Arc<dyn EventSink>, mut cmd_rx: mpsc::UnboundedReceiver<Com
 	}
 }
 
+/// Whether a change to it can change the code graph.
 fn graph_input(path: &Path) -> bool {
-	![
-		".git",
-		".moon",
-		"graphify-out",
-		"target",
-		"dist",
-		".fast-check",
-		"node_modules",
-	]
-	.iter()
-	.any(|dir| path.starts_with(dir))
+	![".git", ".moon", "target", "dist", ".fast-check", "node_modules"]
+		.iter()
+		.any(|dir| path.starts_with(dir))
 }
 
 /// Drain `pending_paths` + `pending_topology` into a single
@@ -652,7 +645,7 @@ fn is_excluded_dir_entry(entry: &ignore::DirEntry) -> bool {
 	let Some(name) = entry.file_name().to_str() else {
 		return false;
 	};
-	name == "node_modules" || name == ".git" || name == "graphify-out"
+	name == "node_modules" || name == ".git"
 }
 
 /// Same logic as [`is_excluded_dir_entry`] but operating on a
@@ -661,7 +654,7 @@ fn is_excluded_dir_entry(entry: &ignore::DirEntry) -> bool {
 fn path_has_excluded_component(path: &Path) -> bool {
 	path.components().any(|c| {
 		let s = c.as_os_str();
-		s == "node_modules" || s == ".git" || s == "graphify-out"
+		s == "node_modules" || s == ".git"
 	})
 }
 
@@ -929,13 +922,8 @@ mod tests {
 	use super::*;
 
 	#[test]
-	fn graph_ignores_its_own_output_and_git_churn() {
-		for path in [
-			"graphify-out",
-			"graphify-out/graph.json",
-			".git/index",
-			"target/debug/example",
-		] {
+	fn the_graph_ignores_what_git_and_builds_write() {
+		for path in [".git/index", "target/debug/example", "node_modules/a/b.js"] {
 			assert!(!graph_input(Path::new(path)));
 		}
 		assert!(graph_input(Path::new("src/lib.rs")));

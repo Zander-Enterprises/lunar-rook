@@ -107,6 +107,7 @@ impl AppCore {
 		}
 		route!(
 			fs,
+			graph,
 			inbox,
 			search,
 			editorconfig,

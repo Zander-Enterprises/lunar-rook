@@ -1929,6 +1929,11 @@ impl CoderHandle {
 		});
 	}
 
+	/// The code graphs of the user's projects (ADR 0158).
+	pub fn graphs(&self) -> &crate::graph::CodeGraphs {
+		&self.state.tools.graphs
+	}
+
 	/// The skills every agent has (ADR 0151).
 	pub fn list_skills(&self) -> Vec<Skill> {
 		self.state.tools.skills.list()

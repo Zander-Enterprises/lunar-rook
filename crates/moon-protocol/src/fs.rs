@@ -83,34 +83,3 @@ pub struct CollectPathsResult {
 	pub paths: Vec<String>,
 	pub depth_capped: Vec<String>,
 }
-
-#[derive(Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct CodeGraph {
-	pub nodes: Vec<CodeNode>,
-	pub links: Vec<CodeLink>,
-}
-
-#[derive(Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct CodeNode {
-	pub id: String,
-	pub label: String,
-	pub source_file: Option<String>,
-	pub source_location: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, TS)]
-#[ts(export)]
-pub struct CodeLink {
-	pub source: String,
-	pub target: String,
-	pub relation: String,
-}
-
-#[derive(Debug, Serialize, TS)]
-#[ts(export)]
-pub struct CodeGraphUpdate {
-	pub folder: String,
-	pub error: Option<String>,
-}

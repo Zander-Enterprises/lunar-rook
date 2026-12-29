@@ -438,6 +438,14 @@ export const builtInCommands: Command[] = [
 		run: () => screen.show('notes'),
 	},
 	{
+		id: 'graph.open',
+		title: 'Code graph: Open',
+		run: () => {
+			screen.show('editor');
+			workspace.openGraphTab();
+		},
+	},
+	{
 		id: 'files.togglePanel',
 		title: () => (workspace.sidePanelVisible ? 'Sidebar: Hide' : 'Sidebar: Show'),
 		run: () => workspace.toggleSidePanel(),

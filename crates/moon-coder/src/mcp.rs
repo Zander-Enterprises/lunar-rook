@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use futures_util::future::join_all;
-use moon_protocol::coder_mcp::{CoderMcpWorkspaceConfig, McpServerConfig, McpServerStatus, GRAPHIFY_PACKAGE};
+use moon_protocol::coder_mcp::{CoderMcpWorkspaceConfig, McpServerConfig, McpServerStatus};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -75,35 +75,11 @@ static NEXT_CONN_SEQ: AtomicU64 = AtomicU64::new(1);
 /// hard "not installed" loop (ADR 0033).
 pub const PLAYWRIGHT_MCP_VERSION: &str = "0.0.79";
 
+/// The curated preset list. Bootstrap posture: playwright is the
+/// server the team actually asked for; further presets are added
+/// when someone needs them, not preemptively.
 pub fn preset_servers() -> Vec<McpServerConfig> {
-	vec![playwright_server(), graphify_server()]
-}
-
-fn graphify_server() -> McpServerConfig {
-	McpServerConfig {
-		id: "graphify".into(),
-		label: "Graphify".into(),
-		command: "uvx".into(),
-		args: vec![
-			"--no-config".into(),
-			"--from".into(),
-			GRAPHIFY_PACKAGE.into(),
-			"graphify-mcp".into(),
-			"graphify-out/graph.json".into(),
-		],
-		env: [
-			("GRAPHIFY_BACKEND".into(), "none".into()),
-			("GRAPHIFY_QUERY_LOG_DISABLE".into(), "1".into()),
-		]
-		.into(),
-		description: "Before broad source reads, use query_graph with {question: symbol or topic, token_budget: 800} \
-		              for dependencies and change impact. The graph updates automatically. Verify against source."
-			.into(),
-	}
-}
-
-fn playwright_server() -> McpServerConfig {
-	McpServerConfig {
+	vec![McpServerConfig {
 		id: "playwright".into(),
 		label: "Playwright".into(),
 		command: "npx".into(),
@@ -151,7 +127,7 @@ fn playwright_server() -> McpServerConfig {
 		              omit `filename` — the image comes back inline; a supplied `filename` saves into the \
 		              workspace root (leaving a file you must clean up) and returns no pixels."
 			.into(),
-	}
+	}]
 }
 
 /// Merge presets + a workspace's custom servers into the settings
@@ -165,7 +141,7 @@ pub fn server_rows(config: &CoderMcpWorkspaceConfig) -> Vec<McpServerStatus> {
 		.map(|preset| McpServerStatus {
 			config: preset.clone(),
 			preset: true,
-			enabled: config.is_enabled(&preset.id),
+			enabled: config.enabled.iter().any(|id| id == &preset.id),
 		})
 		.collect();
 	for custom in &config.custom {
@@ -269,12 +245,6 @@ impl McpManager {
 		images_ok: bool,
 	) -> Result<Value, CoderError> {
 		let conn = self.connection(config, spawn, cancel).await?;
-		let mut args = args;
-		if config.id == "graphify" && tool == "query_graph" {
-			if let Some(params) = args.as_object_mut() {
-				params.entry("token_budget").or_insert(json!(800));
-			}
-		}
 		let params = json!({ "name": tool, "arguments": args });
 		let result = self
 			.request(&conn, config, "tools/call", params, CALL_TIMEOUT, cancel)
@@ -1202,29 +1172,25 @@ mod tests {
 	#[test]
 	fn rows_merge_presets_and_customs_with_enabled_flags() {
 		let config = CoderMcpWorkspaceConfig {
-			graphify_disabled: false,
 			enabled: vec!["playwright".into(), "mcp-1".into()],
 			custom: vec![custom("mcp-1"), custom("mcp-2")],
 		};
 		let rows = server_rows(&config);
-		assert_eq!(rows.len(), 4);
+		assert_eq!(rows.len(), 3);
 		assert!(rows[0].preset && rows[0].enabled);
-		assert_eq!(rows[1].config.id, "graphify");
-		assert!(rows[1].preset && rows[1].enabled);
-		assert_eq!(rows[2].config.id, "mcp-1");
-		assert!(!rows[2].preset && rows[2].enabled);
-		assert!(!rows[3].enabled);
+		assert_eq!(rows[1].config.id, "mcp-1");
+		assert!(!rows[1].preset && rows[1].enabled);
+		assert!(!rows[2].enabled);
 	}
 
 	#[test]
 	fn custom_id_colliding_with_preset_is_skipped() {
 		let config = CoderMcpWorkspaceConfig {
-			graphify_disabled: false,
 			enabled: vec![],
 			custom: vec![custom("playwright")],
 		};
 		let rows = server_rows(&config);
-		assert_eq!(rows.len(), 2);
+		assert_eq!(rows.len(), 1);
 		assert!(rows[0].preset);
 		assert_eq!(rows[0].config.command, "npx");
 	}
@@ -1232,14 +1198,12 @@ mod tests {
 	#[test]
 	fn enabled_servers_filters_and_keeps_order() {
 		let config = CoderMcpWorkspaceConfig {
-			graphify_disabled: false,
 			enabled: vec!["mcp-2".into()],
 			custom: vec![custom("mcp-1"), custom("mcp-2")],
 		};
 		let enabled = enabled_servers(&config);
-		assert_eq!(enabled.len(), 2);
-		assert_eq!(enabled[0].id, "graphify");
-		assert_eq!(enabled[1].id, "mcp-2");
+		assert_eq!(enabled.len(), 1);
+		assert_eq!(enabled[0].id, "mcp-2");
 	}
 
 	/// End-to-end over a real child process: spawn a minimal
@@ -1612,40 +1576,6 @@ rl.on('close', () => process.exit(0));
 			"content": [{ "type": "image", "mimeType": "image/png", "data": big }]
 		});
 		assert!(collect_images(&result).await.is_empty());
-	}
-
-	#[tokio::test]
-	#[ignore = "requires uvx and a local index built with bun run graphify"]
-	async fn graphify_queries_this_checkout() {
-		let cwd = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-			.join("../..")
-			.canonicalize()
-			.unwrap()
-			.to_string_lossy()
-			.into_owned();
-		let spawn = McpSpawnTarget {
-			kind: McpSpawnKind::Host { cwd: cwd.clone() },
-			roots: vec![McpRoot {
-				path: cwd,
-				name: "rook".into(),
-			}],
-			mounts: Vec::new(),
-		};
-		let manager = McpManager::default();
-		let result = manager
-			.call_tool(
-				&graphify_server(),
-				&spawn,
-				"query_graph",
-				json!({"question": "McpManager"}),
-				&CancellationToken::new(),
-				false,
-			)
-			.await
-			.unwrap();
-		manager.drop_all_connections().await;
-		let content = result["content"].as_str().unwrap();
-		assert!(content.contains("mcp.rs"), "{content}");
 	}
 
 	#[test]

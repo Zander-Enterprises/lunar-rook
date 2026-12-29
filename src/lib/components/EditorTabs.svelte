@@ -5,7 +5,9 @@
 	import { inbox } from '../inbox.svelte';
 	import { ipc } from '../ipc';
 	import { isCommitPath } from '../util/commitPath';
+	import { isGraphPath } from '../util/graphPath';
 	import { isInboxPath } from '../util/inboxPath';
+	import GraphIcon from './icons/GraphIcon.svelte';
 	import { isMarkdownPath } from '../util/markdown';
 	import { isIssuePath, parseIssuePath } from '../util/issuePath';
 	import { isPrPath, parsePrPath } from '../util/prPath';
@@ -722,6 +724,12 @@
 			>
 			<button title="Command palette (Ctrl K)" aria-label="Command palette" onclick={() => palette.show('commands', '')}
 				><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="6" /><path d="m13 13 5 5" /></svg></button
+			>
+			<button
+				title="Code graph"
+				aria-label="Code graph"
+				aria-pressed={activePath !== null && isGraphPath(activePath)}
+				onclick={() => workspace.openGraphTab()}><GraphIcon size={16} /></button
 			>
 			<button
 				title="Toggle chat"

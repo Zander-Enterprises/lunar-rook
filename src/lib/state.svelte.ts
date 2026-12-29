@@ -67,6 +67,7 @@ import { fingerprint, fingerprintEquals, type ContentFingerprint } from './util/
 import { fileKindFor, isPreviewKind, type FileKind, type PreviewKind } from './util/fileKind';
 import { isMarkdownPath } from './util/markdown';
 import { isReviewPath, REVIEW_PATH } from './util/reviewPath';
+import { GRAPH_PATH, isGraphPath } from './util/graphPath';
 import { INBOX_PATH, isInboxPath } from './util/inboxPath';
 import { inbox } from './inbox.svelte';
 import { screen } from './screen.svelte';
@@ -3087,12 +3088,12 @@ class WorkspaceState {
 	 * expansion / scroll state — Pierre keeps each tree's
 	 * internal model intact across the visibility flip.
 	 */
-	sidebarTab = $state<'files' | 'git' | 'graph'>('files');
-	scmFilterOn = $derived(this.sidebarTab === 'git');
+	scmFilterOn = $state(false);
 
-	setSidebarTab(tab: 'files' | 'git' | 'graph') {
-		this.sidebarTab = tab;
-		if (tab !== 'files') {
+	/** The sidebar's Git tab (`true`) or its Files tab. */
+	setScmFilter(on: boolean) {
+		this.scmFilterOn = on;
+		if (on) {
 			this.setSidePanelVisible(true);
 		}
 	}
@@ -5019,6 +5020,38 @@ class WorkspaceState {
 		this.setActive(path, side);
 	}
 
+	/** Open (or focus) the code graph of the project (ADR 0158).
+	 *  `GraphView` loads it itself. */
+	openGraphTab(side: SplitSide = this.focusedSide) {
+		if (!this.workspace || this.activeFolderPath === null) {
+			this.flash('Open a folder to see its code graph.');
+			return;
+		}
+		if (!this.openFiles.some((file) => isGraphPath(file.path))) {
+			const file: OpenFile = {
+				path: GRAPH_PATH,
+				name: 'Graph',
+				kind: 'text',
+				isUntitled: false,
+				text: '',
+				previewUrl: '',
+				loadedFingerprint: fingerprint(''),
+				loadedMtimeMs: null,
+				isDirty: false,
+				isDeleted: false,
+				isExternal: false,
+				pendingEdit: null,
+				previewToken: 0,
+			};
+			this.openFiles = [...this.openFiles, file];
+		}
+		const tabs = this.tabsFor(side);
+		if (!tabs.includes(GRAPH_PATH)) {
+			this.setTabsFor(side, [...tabs, GRAPH_PATH]);
+		}
+		this.setActive(GRAPH_PATH, side);
+	}
+
 	/**
 	 * Open (or focus) the GitHub inbox pseudo-tab (ADR 0112). The tab
 	 * is pinned: once open it is the first tab of every folder's left
@@ -5462,6 +5495,10 @@ class WorkspaceState {
 		}
 		if (isInboxPath(path)) {
 			this.openInboxTab();
+			return;
+		}
+		if (isGraphPath(path)) {
+			this.openGraphTab(side);
 			return;
 		}
 		if (isBrowserPath(path)) {
@@ -7854,7 +7891,8 @@ function isGitStatePath(path: string): boolean {
  *  on-disk file under a bound folder — `untitled:N` unsaved
  *  buffers, the `review://` pseudo-tab, `commit://<sha>` per-
  *  commit diff tabs, `pr://<number>` pull request tabs,
- *  `browser://<n>` browser tabs, and the `inbox://` tab. Used by every gate that would otherwise route
+ *  `browser://<n>` browser tabs, the `inbox://` tab and the `graph://`
+ *  tab. Used by every gate that would otherwise route
  *  to the host's filesystem (LSP, blame, HEAD fetch, persistence,
  *  format-on-save, …) so we don't fire IPCs that are guaranteed to
  *  fail or, worse, silently match the wrong file. */
@@ -7866,7 +7904,8 @@ export function isSyntheticBufferPath(path: string): boolean {
 		isPrPath(path) ||
 		isIssuePath(path) ||
 		isBrowserPath(path) ||
-		isInboxPath(path)
+		isInboxPath(path) ||
+		isGraphPath(path)
 	);
 }
 

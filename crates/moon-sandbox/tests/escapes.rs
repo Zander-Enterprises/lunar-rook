@@ -57,6 +57,7 @@ impl Scene {
 			readable: &[],
 			writable: &[],
 			env: &[],
+			is_offline: false,
 			locked: &[],
 			cwd: folder,
 			program: &["bash", "-c", &line],
@@ -272,6 +273,7 @@ async fn a_repository_led_to_other_settings_before_runs_no_command() {
 		readable: &[],
 		writable: &[],
 		env: &[],
+		is_offline: false,
 		locked: &[],
 		cwd: &scene.project,
 		program: &["true"],
@@ -297,6 +299,7 @@ async fn work_goes_on_in_a_project_and_all_its_worktrees_at_once() {
 			readable: &[],
 			writable: &[],
 			env: &[],
+			is_offline: false,
 			locked: &[],
 			cwd,
 			program: &[

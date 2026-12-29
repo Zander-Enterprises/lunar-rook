@@ -205,9 +205,8 @@ pub struct SessionHeader {
 	/// default for this session's turns only. `None` follows the
 	/// default.
 	pub reasoning_effort: Option<String>,
-	/// Per-session standard model, overriding the model settings' pick
-	/// while the provider it was chosen under is active. `None`
-	/// follows the default.
+	/// This session's own account and model: what its first turn used
+	/// (ADR 0164), or what the user picked since. `None` until then.
 	pub model_override: Option<crate::models::SessionModel>,
 	/// Messages the user parked to send later. Kept with the session,
 	/// never sent to the model until the user sends one.

@@ -319,6 +319,26 @@ impl CoderModels {
 		}
 	}
 
+	/// `pick` with its account and model spelled out, for a chat to keep
+	/// (ADR 0164). `None` when its account is gone. The model stays empty
+	/// for an account that leaves the choice to its own program.
+	pub fn pick_to_keep(&self, pick: Option<SessionModel>) -> Option<SessionModel> {
+		SESSION_MODEL.sync_scope(pick, || {
+			let provider = self.effective_provider_id();
+			let account = match &provider {
+				Some(id) => Some(self.provider(id)?),
+				None => None,
+			};
+			let own_program = account.is_some_and(|p| matches!(p.kind, ProviderKind::ClaudeCode | ProviderKind::OpenCode));
+			let model = match (self.session_model(), account) {
+				(Some(model), _) => model,
+				(None, Some(account)) if own_program => account.standard_model.trim().to_owned(),
+				(None, _) => self.default_standard().to_owned(),
+			};
+			Some(SessionModel { provider, model })
+		})
+	}
+
 	/// The standard model from settings, ignoring any session override.
 	pub fn default_standard(&self) -> &str {
 		if let Some(claude) = self.active_claude_code() {

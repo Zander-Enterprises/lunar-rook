@@ -222,10 +222,14 @@ settings:
 
 Every change saves as it is made.
 
-Picks live in `AppState.coder.*` and hot-swap into the runner's
-`CoderModels` snapshot on save; mid-turn changes apply to the next
-round-trip. Per-session model in the JSONL header is informational
-metadata only — the runner reads the active pick from `CoderModels`.
+The default is for new chats. A chat's first turn saves the account and
+model it used in the chat's header (`model_override`), and the chat stays
+on them until the user picks another in its model menu
+([ADR 0164](decisions/0164-a-chat-keeps-its-model.md)). The header's
+`model` field is informational only.
+
+The default lives in `AppState.coder.*` and hot-swaps into the runner's
+`CoderModels` snapshot on save.
 
 The composer placeholder names the model the next turn will use
 (`Ask <model>…`). It reads `resolved_standard_model` off the

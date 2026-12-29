@@ -126,6 +126,20 @@ pub struct SessionConfig {
 	pub session_reasoning_effort: Option<String>,
 }
 
+/// The pick a session's turns go by: its own, or the account of the Claude
+/// Code or OpenCode session it runs in. `None` follows the workspace's.
+fn pick_of_header(header: &sessions::SessionHeader) -> Option<crate::models::SessionModel> {
+	let own = header.model_override.clone();
+	let claude = header.claude_code.as_ref().map(|claude| &claude.provider_id);
+	let account = claude.or(header.open_code.as_ref().map(|open| &open.provider_id));
+	own.or_else(|| {
+		account.map(|id| crate::models::SessionModel {
+			provider: Some(id.clone()),
+			model: String::new(),
+		})
+	})
+}
+
 /// The provider a session is on, when it isn't simply the workspace's: its
 /// own pick, or the Claude Code it runs in, which it keeps when the
 /// workspace moves on to another.
@@ -3300,30 +3314,14 @@ impl CoderHandle {
 		folder: &str,
 		change: impl FnOnce(Option<crate::models::SessionModel>) -> Option<crate::models::SessionModel>,
 	) {
-		let (session_dir, header) = {
-			let mut session = rt.session.lock().await;
-			let current = session.header.model_override.take();
-			session.header.model_override = change(current);
-			(session.session_dir.clone(), session.header.clone())
-		};
-		if let Some(dir) = session_dir {
-			if let Err(err) = sessions::append_header(&dir, &header).await {
-				tracing::warn!(?err, "failed to persist model_override header rewrite");
-			}
-		}
-		let force_host = rt.force_host_bash.load(std::sync::atomic::Ordering::Relaxed);
-		self.emit_session_config(&header, force_host, folder);
+		let session_id = rt.session.lock().await.header.id.clone();
+		let sink = FolderEventSink::new(self.state.events.clone(), folder.to_string(), session_id);
+		change_session_pick(rt, &sink, change).await;
 	}
 
 	fn emit_session_config(&self, header: &sessions::SessionHeader, force_host_override: bool, folder: &str) {
-		let cfg = session_config_from_header(header);
 		let sink = FolderEventSink::new(self.state.events.clone(), folder.to_string(), header.id.clone());
-		sink.send(CoderEvent::SessionConfigChanged {
-			session_provider: cfg.session_provider,
-			session_model: cfg.session_model,
-			session_reasoning_effort: cfg.session_reasoning_effort,
-			force_host_override,
-		});
+		send_session_config(&sink, header, force_host_override);
 	}
 
 	/// Tag the active folder's **visible** session with the branch its
@@ -7651,6 +7649,52 @@ async fn emit_turn_diff(
 	}
 }
 
+/// Give a chat without a model of its own the one this turn uses, so a
+/// later change of the default leaves the chat alone (ADR 0164).
+async fn keep_session_model(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &FolderEventSink) {
+	let header = rt.session.lock().await.header.clone();
+	let Some(kept) = state.models.read().await.pick_to_keep(pick_of_header(&header)) else {
+		return;
+	};
+	let before = header.model_override;
+	if before.as_ref() == Some(&kept) {
+		return;
+	}
+	// The user may have picked another one in the meantime; theirs wins.
+	change_session_pick(rt, sink, |now| if now == before { Some(kept) } else { now }).await;
+}
+
+/// Change a chat's model pick, save it with the chat and tell the panel.
+async fn change_session_pick(
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
+	change: impl FnOnce(Option<crate::models::SessionModel>) -> Option<crate::models::SessionModel>,
+) {
+	let (session_dir, header) = {
+		let mut session = rt.session.lock().await;
+		let current = session.header.model_override.take();
+		session.header.model_override = change(current);
+		(session.session_dir.clone(), session.header.clone())
+	};
+	if let Some(dir) = session_dir {
+		if let Err(err) = sessions::append_header(&dir, &header).await {
+			tracing::warn!(?err, "failed to persist model_override header rewrite");
+		}
+	}
+	let force_host = rt.force_host_bash.load(std::sync::atomic::Ordering::Relaxed);
+	send_session_config(sink, &header, force_host);
+}
+
+fn send_session_config(sink: &FolderEventSink, header: &SessionHeader, force_host_override: bool) {
+	let cfg = session_config_from_header(header);
+	sink.send(CoderEvent::SessionConfigChanged {
+		session_provider: cfg.session_provider,
+		session_model: cfg.session_model,
+		session_reasoning_effort: cfg.session_reasoning_effort,
+		force_host_override,
+	});
+}
+
 /// Spawn the turn loop as a detached task. Shared by `Coder::send`
 /// (visible-session path) and `Coder::send_to` (by-id orchestrator
 /// path, ADR 0030) so both get the same steer-race recovery, format-
@@ -7726,6 +7770,7 @@ fn spawn_turn_loop(
 					// `None` means no git repo / git unavailable, in which
 					// case we skip the diff computation at turn end.
 					let baseline_sha = capture_baseline(&state, &folder_for_turn).await;
+					keep_session_model(&state, &rt_for_turn, &sink_for_turn).await;
 					let (session_effort, session_model) = {
 						let session = rt_for_turn.session.lock().await;
 						(
@@ -16832,6 +16877,106 @@ mod tests {
 		seen_tool_calls.sort();
 		assert_eq!(seen_prompts, vec!["prompt-0", "prompt-1", "prompt-2", "prompt-3"]);
 		assert_eq!(seen_tool_calls, vec!["call-0", "call-1", "call-2", "call-3"]);
+	}
+
+	#[tokio::test]
+	async fn a_chat_keeps_its_model_when_the_default_changes() {
+		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+		let reply = concat!(
+			"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+			"data: [DONE]\n\n"
+		);
+		let (first_url, _) = scripted_provider(vec![reply]).await;
+		let (other_url, _) = scripted_provider(vec![reply]).await;
+		let provider = |id: &str, base_url: String, model: &str| moon_protocol::coder_models::CoderProviderConfig {
+			id: id.into(),
+			label: id.into(),
+			kind: moon_protocol::coder_models::ProviderKind::Custom,
+			base_url,
+			standard_model: model.into(),
+			cheap_model: String::new(),
+			payload_cap_mb: None,
+			subagent_model: None,
+			has_api_key: false,
+		};
+		let mut models = CoderModels::default();
+		models.providers.push(provider("first", first_url.clone(), "astra"));
+		models.providers.push(provider("other", other_url.clone(), "opus"));
+		models.active_provider = Some("first".into());
+
+		let root = tempfile::TempDir::new().unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(root.path()).unwrap()).unwrap();
+		let registry = Arc::new(WorkspaceRegistry::new("ws".into()));
+		registry.add_folder(folder.clone()).await.unwrap();
+		let data_dir = tempfile::TempDir::new().unwrap();
+		let data = Utf8PathBuf::from_path_buf(data_dir.path().to_path_buf()).unwrap();
+		let coder = CoderHandle::new(
+			registry,
+			data.join("workspaces"),
+			data.join("coder-sessions"),
+			data.join("folder-summaries"),
+			models,
+			Arc::new(moon_terminal::TerminalRegistry::default()),
+		)
+		.unwrap();
+		let mut events = coder.subscribe();
+		let mut send = async |text: &str| {
+			coder.send(text.into(), Vec::new()).await.unwrap();
+			let settled = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+				while !matches!(events.recv().await.unwrap().event, CoderEvent::TurnComplete) {}
+			});
+			assert!(settled.await.is_ok(), "the turn settles");
+		};
+
+		let chat = coder.new_session().await.unwrap().id;
+		send("one").await;
+
+		// The default moves to another account, and the first account's own
+		// model changes too.
+		let changed = vec![
+			provider("first", first_url, "something-else"),
+			provider("other", other_url, "opus"),
+		];
+		coder.set_providers(changed, Some("other".into())).await;
+		let kept = coder.session_config_in(&chat).await.unwrap();
+		assert_eq!(
+			kept.session_provider,
+			Some(CoderProviderLock::User { id: "first".into() })
+		);
+		assert_eq!(kept.session_model.as_deref(), Some("astra"));
+		send("two").await;
+
+		// Both answers came from the chat's model. The choice is in the
+		// chat's file, so a restart keeps it too.
+		let mut saved = String::new();
+		for entry in walkdir_jsonl(data.join("coder-sessions").as_std_path()) {
+			saved.push_str(&std::fs::read_to_string(entry).unwrap());
+		}
+		let rows = saved
+			.lines()
+			.map(|row| serde_json::from_str::<serde_json::Value>(row).unwrap());
+		let answered: Vec<_> = rows
+			.filter(|row| row["message"]["role"] == "assistant")
+			.map(|row| row["message"]["model"].clone())
+			.collect();
+		assert_eq!(answered, ["astra", "astra"]);
+		assert!(
+			saved.contains(r#""model_override":{"model":"astra","provider":"first"}"#),
+			"{saved}"
+		);
+
+		// A new chat starts with the new default.
+		let next = coder.new_session().await.unwrap().id;
+		send("three").await;
+		let started = coder.session_config_in(&next).await.unwrap();
+		assert_eq!(started.session_model.as_deref(), Some("opus"));
+
+		// The user's own pick still changes a chat.
+		coder.set_session_model_in(&next, Some("sonnet".into())).await.unwrap();
+		send("four").await;
+		let picked = coder.session_config_in(&next).await.unwrap();
+		assert_eq!(picked.session_model.as_deref(), Some("sonnet"));
 	}
 
 	#[tokio::test]

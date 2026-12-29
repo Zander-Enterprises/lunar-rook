@@ -43,18 +43,25 @@ if (!existsSync(join(built, 'moon-desktop'))) {
 
 const version = new Date().toISOString().replace(/[-:]|\..*/g, '');
 const target = join(home, version);
+const link = join(home, 'current');
 mkdirSync(target, { recursive: true });
-for (const part of PARTS.filter((name) => existsSync(join(built, name)))) {
+for (const part of PARTS) {
+	const source = sourceOf(part);
+	if (!source) {
+		continue;
+	}
 	// Takes no extra space where the disk can share the files.
-	cpSync(join(built, part), join(target, part), {
+	cpSync(source, join(target, part), {
 		recursive: true,
 		verbatimSymlinks: true,
 		mode: constants.COPYFILE_FICLONE,
 	});
 }
+if (!existsSync(join(target, 'notes'))) {
+	console.log('This install has no Notes screen: run `bun run stage:notes` before installing to add it.');
+}
 
 // Renamed over the old link, so there is always one.
-const link = join(home, 'current');
 symlinkSync(version, `${link}.new`);
 renameSync(`${link}.new`, link);
 
@@ -69,6 +76,17 @@ for (const name of older.slice(KEPT).filter((old) => !inUse.has(old))) {
 addToLauncher();
 addAssistantKey();
 console.log(`Installed ${target}`);
+
+/** Where a part comes from. Notes are staged apart from the build (ADR 0138), so a
+ *  build without them keeps the current install's rather than losing the screen. */
+function sourceOf(part) {
+	const fresh = join(built, part);
+	if (existsSync(fresh)) {
+		return fresh;
+	}
+	const kept = join(link, part);
+	return part === 'notes' && existsSync(kept) ? kept : null;
+}
 
 /** Unless the user has an entry for it, whatever its name. */
 function addToLauncher() {

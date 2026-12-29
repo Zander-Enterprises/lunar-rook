@@ -1,8 +1,9 @@
 <script lang="ts">
-	// The thin bar at the top left: the workspaces, one button per screen,
-	// then the inbox, which opens a tab. All the same size and packed to the
-	// left, so none moves when the screen changes the bar's width.
+	// The thin bar across the top of the window, on every screen: the
+	// workspaces, one button per screen and the inbox, which opens a tab, all
+	// the same size. In the middle, the way into the command palette.
 	import type { Component } from 'svelte';
+	import { palette } from '../commands.svelte';
 	import { showOpenCode } from '../openCode.svelte';
 	import { screen, type ScreenId } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
@@ -11,6 +12,7 @@
 	import NotesIcon from './icons/NotesIcon.svelte';
 	import OpenCodeIcon from './icons/OpenCodeIcon.svelte';
 	import InboxButton from './InboxButton.svelte';
+	import SearchIcon from './icons/SearchIcon.svelte';
 	import WorkspaceMenu from './WorkspaceMenu.svelte';
 
 	const ITEMS: readonly { id: ScreenId; label: string; Icon: Component<{ size?: number }> }[] = [
@@ -22,35 +24,55 @@
 </script>
 
 <nav aria-label="Navigation">
-	<WorkspaceMenu />
-	{#each ITEMS as { id, label, Icon } (id)}
-		<button
-			type="button"
-			class:active={screen.current === id}
-			title={label}
-			aria-label={label}
-			aria-current={screen.current === id ? 'page' : undefined}
-			onclick={() => (id === 'opencode' ? void showOpenCode() : screen.show(id))}
-		>
-			<Icon size={15} />
-		</button>
-	{/each}
-	{#if workspace.workspace}
-		<InboxButton />
-	{/if}
+	<div class="screens">
+		<WorkspaceMenu />
+		{#each ITEMS as { id, label, Icon } (id)}
+			<button
+				type="button"
+				class:active={screen.current === id}
+				title={label}
+				aria-label={label}
+				aria-current={screen.current === id ? 'page' : undefined}
+				onclick={() => (id === 'opencode' ? void showOpenCode() : screen.show(id))}
+			>
+				<Icon size={15} />
+			</button>
+		{/each}
+		{#if workspace.workspace}
+			<InboxButton />
+		{/if}
+	</div>
+	<button
+		type="button"
+		class="search"
+		aria-label="Search commands and chats"
+		aria-haspopup="dialog"
+		onclick={() => palette.show('commands')}
+	>
+		<SearchIcon size={14} />
+		<span>Search commands and chats</span>
+		<kbd>Ctrl K</kbd>
+	</button>
 </nav>
 
 <style>
+	/* Equal sides keep the search in the middle of the window. */
 	nav {
-		display: flex;
+		display: grid;
+		grid-template-columns: minmax(max-content, 1fr) minmax(0, 480px) 1fr;
 		align-items: center;
-		gap: 2px;
-		flex: none;
-		height: 36px;
+		gap: var(--m-space-2);
+		box-sizing: border-box;
+		height: var(--m-nav-height);
 		padding: 0 var(--m-space-2);
+		background: var(--m-bg-1);
 		border-bottom: 1px solid var(--m-border);
 	}
-	nav > button {
+	.screens {
+		display: flex;
+		gap: 2px;
+	}
+	.screens > button {
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
@@ -64,11 +86,42 @@
 		color: var(--m-fg-muted);
 		cursor: pointer;
 	}
-	nav > button:hover {
+	.screens > button:hover {
 		color: var(--m-fg);
 	}
-	nav > button.active {
+	.screens > button.active {
 		background: var(--m-bg-3);
 		color: var(--m-fg);
+	}
+	.search {
+		display: flex;
+		align-items: center;
+		gap: var(--m-space-2);
+		min-width: 0;
+		height: 26px;
+		padding: 0 var(--m-space-2);
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: var(--m-bg-2);
+		color: var(--m-fg-muted);
+		font: inherit;
+		font-size: var(--m-text-sm);
+		text-align: left;
+		cursor: pointer;
+	}
+	.search:hover {
+		background: var(--m-bg-3);
+		color: var(--m-fg);
+	}
+	.search span {
+		flex: 1;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.search kbd {
+		flex: none;
+		font-family: var(--m-font-mono);
+		font-size: var(--m-text-xs);
 	}
 </style>

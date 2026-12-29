@@ -7,9 +7,15 @@
 	if (!handler) {
 		return;
 	}
+	// Always called with `.call(this, ...)` below.
+	// oxlint-disable-next-line typescript/unbound-method
 	const execCommand = Document.prototype.execCommand;
 	Document.prototype.execCommand = function (command, ...rest) {
-		if (String(command).toLowerCase() !== 'copy') {
+		if (typeof command !== 'string' || command.toLowerCase() !== 'copy') {
+			return execCommand.call(this, command, ...rest);
+		}
+		// Runs in pages embedded in notes too: like a real copy, only on a click.
+		if (!navigator.userActivation?.isActive) {
 			return execCommand.call(this, command, ...rest);
 		}
 		// Asks the page's own copy listeners for the text, as a real copy would.

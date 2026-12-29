@@ -4,6 +4,12 @@ Rook IDE is part of lunar-rook. The code, binaries and data folders keep the nam
 
 A team-specialized IDE built from scratch by assembling best-in-class components behind a Rust core that runs identically on the host or inside the workspace's container.
 
+## Download
+
+[The latest release](https://github.com/Zander-Enterprises/lunar-rook/releases/latest) has packages for Linux and an early version for Windows. [Making a release](#making-a-release) says which one is for which system.
+
+The Notes screen is our fork of [Trilium](https://github.com/TriliumNext/Trilium). Its source is at [Zander-Enterprises/trilium](https://github.com/Zander-Enterprises/trilium), under the same license as this app, and `NOTES_COMMIT` in `.forgejo/workflows/release.yml` is the version that comes with a release.
+
 ## Vision
 
 - Built-in support for TS / Rust / Go

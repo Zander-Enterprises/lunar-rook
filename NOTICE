@@ -6,6 +6,11 @@ The code from moon-ide was released under the MIT License, whose notice is
 kept below. The fonts under src/assets/fonts/ carry their own licenses, in
 their folders.
 
+The Notes screen of the Linux packages runs a fork of Trilium Notes
+(https://github.com/TriliumNext/Trilium), also under the GNU Affero General
+Public License, version 3. Its source is at
+https://github.com/Zander-Enterprises/trilium
+
 ----------------------------------------------------------------------
 
 MIT License

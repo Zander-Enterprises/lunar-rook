@@ -209,6 +209,12 @@ export function isPermissionCard(callId: string): boolean {
 	return callId.startsWith('host-command:');
 }
 
+/** Can outlive the turn: a sub-agent in the background asks through its
+ *  session, and settles the card itself. */
+function isOpenPermission(row: CoderRow): row is ToolRow {
+	return isOpenCard(row) && isPermissionCard(row.id);
+}
+
 /** Summary card displayed inline under a `task` tool
  *  call in the parent's transcript. Keyed by `toolCallId` so the
  *  card lookup matches the tool row's stable id. */
@@ -1511,6 +1517,9 @@ export class CoderPanelState {
 	 *  re-renders, so we don't need to re-allocate the map on
 	 *  every bucket access. */
 	byFolder = new Map<string, FolderState>();
+	/** Counts opened cards. `byFolder` isn't reactive, so without it
+	 *  `workerPermissions` would miss a worker in a new folder. */
+	#cardsOpened = $state(0);
 
 	/** Absolute path of the currently active workspace folder, or
 	 *  `null` when none is bound. Updated externally via
@@ -3608,6 +3617,7 @@ export class CoderPanelState {
 	 *  first, so the user can answer them here (ADR 0163). A worker's
 	 *  plain questions stay out: the coordinator may answer those. */
 	get workerPermissions(): WorkerPermission[] {
+		void this.#cardsOpened;
 		const coordinatorId = this.current.visibleSessionId;
 		if (coordinatorId === null) {
 			return [];
@@ -3619,7 +3629,7 @@ export class CoderPanelState {
 					continue;
 				}
 				const worker = { id, folder: this.#sessionWorktreeRoot(folder, id) ?? folderPath };
-				const cards = session.rows.filter(isOpenCard).filter((card) => isPermissionCard(card.id));
+				const cards = session.rows.filter(isOpenPermission);
 				requests.push(...cards.map((card) => ({ worker, card })));
 			}
 		}
@@ -4243,6 +4253,7 @@ export class CoderPanelState {
 				// turn terminator.
 				if (pending && event.name === 'ask_user') {
 					session.awaitingInput = true;
+					this.#cardsOpened += 1;
 				}
 				return;
 			}
@@ -4327,7 +4338,7 @@ export class CoderPanelState {
 			}
 			case 'turn_complete': {
 				session.busy = false;
-				session.awaitingInput = false;
+				session.awaitingInput = session.rows.some(isOpenPermission);
 				// Capture before the reset below: a replay
 				// terminator must not paint the per-row `finished`
 				// marker (reopening a session is the user actively
@@ -4402,7 +4413,7 @@ export class CoderPanelState {
 			}
 			case 'error':
 				session.busy = false;
-				session.awaitingInput = false;
+				session.awaitingInput = session.rows.some(isOpenPermission);
 				session.rows.push({
 					kind: 'error',
 					id: nextRowId('error'),

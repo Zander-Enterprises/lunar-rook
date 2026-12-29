@@ -65,7 +65,9 @@ describe('worker permission cards in the coordinator (ADR 0163)', () => {
 				is_error: false,
 			});
 		const stop = () => send('/other', 'worker', { kind: 'aborted' });
-		return { coder, worker, ask, settle, stop };
+		const finish = () => send('/other', 'worker', { kind: 'turn_complete' });
+		const fail = () => send('/other', 'worker', { kind: 'error', message: 'limit' });
+		return { coder, worker, ask, settle, stop, finish, fail };
 	}
 
 	const cardIds = (coder: CoderPanelState) => coder.workerPermissions.map((request) => request.card.id);
@@ -105,6 +107,24 @@ describe('worker permission cards in the coordinator (ADR 0163)', () => {
 		coder.current.visibleSessionId = 'adopter';
 		ask('host-command:1');
 		expect(coder.workerPermissions[0]?.worker).toEqual({ id: 'worker', folder: WORKTREE });
+	});
+
+	it("keeps a background sub-agent's card when the worker's turn ends", async () => {
+		const { coder, worker, ask, settle, finish, fail } = await chatWithWorker();
+		ask('host-command:1');
+		finish();
+		expect(cardIds(coder)).toEqual(['host-command:1']);
+		fail();
+		expect(cardIds(coder)).toEqual(['host-command:1']);
+		settle('host-command:1');
+		expect(worker.awaitingInput).toBe(false);
+	});
+
+	it("does not keep a plain question past the worker's turn", async () => {
+		const { worker, ask, finish } = await chatWithWorker();
+		ask('call-1');
+		finish();
+		expect(worker.awaitingInput).toBe(false);
 	});
 
 	it('drops a card whose turn was stopped', async () => {

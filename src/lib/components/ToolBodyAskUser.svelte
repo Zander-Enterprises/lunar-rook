@@ -192,10 +192,15 @@
 		return opt?.label ?? oid;
 	}
 
-	/** "This chat" on a card means the worker's, not the one it is shown
-	 *  in. Never for the command or path asked about. */
+	/** "This chat" or "this session" on a card means the worker's, not the
+	 *  one it is shown in. Never for the command or path asked about. */
 	function cardWords(text: string): string {
-		return fromWorker ? text.replaceAll('this chat', "this worker's chat") : text;
+		if (!fromWorker) {
+			return text;
+		}
+		return text
+			.replaceAll('this chat', "this worker's chat")
+			.replace(/^Allow for this session:/, "Allow for this worker's session:");
 	}
 
 	function questionLabel(qid: string): string {

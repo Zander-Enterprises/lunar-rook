@@ -123,6 +123,10 @@ Full details in [specs/editorconfig.md](specs/editorconfig.md) and [ADR 0013](sp
 
 Like LSP, the formatter chain runs inside the workspace shell container when one is up.
 
+## Code graph
+
+The Graph button above the editor shows the files of a project as linked dots. It is off until you turn it on for a project, which needs `uv` and Linux. The first time it downloads Graphify. After that it works without the network, in the sandbox, and writes nothing into the project ([ADR 0158](specs/decisions/0158-code-graph.md)).
+
 ## Phone companion & relay
 
 A paired phone can drive coder sessions and review work over the [companion PWA](specs/companion.md). On a shared LAN nothing needs setting up: release builds of the IDE auto-spawn a local `moon-bridge`, and the command palette's "Companion: Pair a phone…" shows the QR.

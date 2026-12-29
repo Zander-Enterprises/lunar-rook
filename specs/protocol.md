@@ -43,6 +43,13 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 - `fs_git_selected_patch({ folder, picks }) -> string` returns up to 64 kB of the proposed diff. `coder_suggest_commit_message` accepts the same picks, or null for a full working-tree suggestion.
 - `fs_git_undo_commit({ folder, branch, sha })` checks the named branch and short HEAD before undoing a local single-parent commit.
 
+### Code graph ([ADR 0158](decisions/0158-code-graph.md))
+
+- `graph_files(path)` gives the project's files and which uses which, whether it is turned on, and what stands in the way if it can't be.
+- `graph_inside(path, file)` gives the functions and types of one file.
+- `graph_set_on(path, on)` turns it on or off. Off deletes the index.
+- The event `graph:updated` tells that an update began or ended, and its error.
+
 ### `pr.*` (ADR 0113)
 
 - `pr_current() -> PullRequestDetail | null` — the open GitHub PR for the active folder's branch: description, state, review decision, checks and the review threads. `null` when there is no PR, the remote isn't GitHub, or `gh` can't answer.

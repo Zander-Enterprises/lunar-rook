@@ -1379,7 +1379,13 @@
 			{/if}
 		</button>
 	{:else if !mergeMode && canSync}
-		<button type="button" class="sync-btn" title={syncing ? 'Syncing changes…' : syncTitle} disabled={busy} onclick={sync}>
+		<button
+			type="button"
+			class="sync-btn"
+			title={syncing ? 'Syncing changes…' : syncTitle}
+			disabled={busy}
+			onclick={sync}
+		>
 			<span class="sync-btn-icon" class:rotating={syncing}><RefreshIcon size={12} /></span>
 			<span class="sync-btn-label">{syncing ? 'Syncing…' : 'Sync Changes'}</span>
 			{#if !syncing && branch.behind > 0}

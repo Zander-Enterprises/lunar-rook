@@ -101,5 +101,4 @@ Prerequisites: `bun install`, `bun run tauri dev`, an active folder bound that i
 - Specs: [frontend.md](../frontend.md) — SCM panel section.
 - Prior test plans: [0044-coder-polish.md](0044-coder-polish.md) (the auto-rename pipeline this re-uses), [0061-unify-subagent-iteration-cap.md](0061-unify-subagent-iteration-cap.md) (most-recent coder change, for chronology).
 
-
 > Superseded in part by ADR 0157: the commit now takes only the checked changes, through `git_commit_selected` with `newBranch`. `git_commit_on_new_branch` is gone.

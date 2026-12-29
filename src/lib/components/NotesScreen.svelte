@@ -1,9 +1,16 @@
+<script module lang="ts">
+	import { ipc } from '../ipc';
+	import { NotesView } from '../notesView';
+
+	// One for every visit: the last visit may still be waiting for the notes.
+	const view = new NotesView(ipc.notes);
+</script>
+
 <script lang="ts">
 	// The Notes screen: the nav bar, and room for the notes' own view, which
 	// the desktop shell lays over it (ADR 0138).
 	import type { Attachment } from 'svelte/attachments';
 	import { formatError } from '../protocol';
-	import { ipc } from '../ipc';
 	import NavBar from './NavBar.svelte';
 
 	/** Points checked per side for something lying over the notes. */
@@ -41,11 +48,11 @@
 			}
 			shown = show;
 			if (!show) {
-				void ipc.notes.hide();
+				void view.hide();
 				return;
 			}
 			const box = node.getBoundingClientRect();
-			ipc.notes
+			view
 				.show(Math.round(box.top), Math.round(window.innerHeight - box.bottom))
 				.then(() => {
 					error = null;
@@ -65,7 +72,7 @@
 		return () => {
 			observer.disconnect();
 			cancelAnimationFrame(frame);
-			void ipc.notes.hide();
+			void view.hide();
 		};
 	};
 </script>

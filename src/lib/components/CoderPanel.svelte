@@ -5,7 +5,13 @@
 	import { getCurrentWebview } from '@tauri-apps/api/webview';
 	import { confirm } from '@tauri-apps/plugin-dialog';
 	import { readImage } from '@tauri-apps/plugin-clipboard-manager';
-	import { coder, compactionProgressLabel, type CoderRow, type SubagentSummary } from '../coder.svelte';
+	import {
+		coder,
+		compactionProgressLabel,
+		isPermissionCard,
+		type CoderRow,
+		type SubagentSummary,
+	} from '../coder.svelte';
 	import { groupToolRows, testSummary, type TranscriptItem } from '../toolGroups';
 	import {
 		goToSessionBranch,
@@ -29,6 +35,7 @@
 	import CoderThinking from './CoderThinking.svelte';
 	import BashLiveTail from './BashLiveTail.svelte';
 	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
+	import WorkerPermissions from './WorkerPermissions.svelte';
 	import ToolBodyEditFile from './ToolBodyEditFile.svelte';
 	import ToolBodyGrep from './ToolBodyGrep.svelte';
 	import ToolBodyListDir from './ToolBodyListDir.svelte';
@@ -3301,6 +3308,7 @@
 		<CommitContext />
 		<div class="composer">
 			<ActivityLine />
+			<WorkerPermissions />
 			<CoderPlanStrip />
 			<CoderLaterNotes />
 			{#if coder.hasBackgroundWork || coder.runningWorkers.length > 0}
@@ -4170,7 +4178,7 @@
 		<div class="row tool ask-user" class:err={row.isError}>
 			<div class="ask-user-header">
 				<span class="tool-dot" class:running={!row.hasResult} class:err={row.isError} aria-hidden="true"></span>
-				<span class="tool-name">{row.id.startsWith('host-command:') ? 'Permission request' : 'Question'}</span>
+				<span class="tool-name">{isPermissionCard(row.id) ? 'Permission request' : 'Question'}</span>
 				<span class="tool-status">{!row.hasResult ? 'waiting for you…' : row.isError ? 'error' : 'done'}</span>
 			</div>
 			<ToolBodyAskUser args={row.args} result={row.result} hasResult={row.hasResult} callId={row.id} />

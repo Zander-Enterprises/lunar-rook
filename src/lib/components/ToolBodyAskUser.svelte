@@ -13,6 +13,7 @@
 	// backend, so this card flips to its "skipped" summary on the
 	// next `tool_result`.
 	import type { AskUserQuestion, QuestionAnswer } from '../protocol';
+	import { isPermissionCard } from '../coder.svelte';
 	import { ipc } from '../ipc';
 	import { fmtJson } from './toolBodyHelpers';
 
@@ -23,9 +24,11 @@
 		/** Tool-call id — the key the backend parked the prompt
 		 *  under. Passed through to `coder_respond_to_prompt`. */
 		callId: string;
+		/** The card is a worker's, shown in its coordinator's chat. */
+		fromWorker?: boolean;
 	}
 
-	let { args, result, hasResult, callId }: Props = $props();
+	let { args, result, hasResult, callId, fromWorker = false }: Props = $props();
 
 	/** Parse the `questions[]` array out of the tool args. Returns
 	 *  `null` on any shape mismatch so the caller punts to the JSON
@@ -189,6 +192,17 @@
 		return opt?.label ?? oid;
 	}
 
+	/** "This chat" or "this session" on a card means the worker's, not the
+	 *  one it is shown in. Never for the command or path asked about. */
+	function cardWords(text: string): string {
+		if (!fromWorker) {
+			return text;
+		}
+		return text
+			.replaceAll('this chat', "this worker's chat")
+			.replace(/^Allow for this session:/, "Allow for this worker's session:");
+	}
+
 	function questionLabel(qid: string): string {
 		return (questions ?? []).find((x) => x.id === qid)?.question ?? qid;
 	}
@@ -230,10 +244,10 @@
 	     glyph per row. -->
 	<div class="ask-form" class:submitting={submitting || submitted}>
 		{#each questions as q (q.id)}
-			{@const permission = callId.startsWith('host-command:')}
+			{@const permission = isPermissionCard(callId)}
 			{@const splitAt = permission ? q.question.indexOf('\n\n') : -1}
 			<div class="ask-question" class:permission>
-				<div class="ask-question-text">{splitAt === -1 ? q.question : q.question.slice(0, splitAt)}</div>
+				<div class="ask-question-text">{splitAt === -1 ? q.question : cardWords(q.question.slice(0, splitAt))}</div>
 				{#if splitAt >= 0}<pre class="requested-action">{q.question.slice(splitAt + 2)}</pre>{/if}
 				<div class="ask-options" role={q.allow_multiple ? 'group' : 'radiogroup'}>
 					{#each q.options as opt (opt.id)}
@@ -247,7 +261,7 @@
 							onclick={() => onOptionClick(q, opt.id)}
 						>
 							<span class="ask-marker" class:multi={q.allow_multiple} aria-hidden="true"></span>
-							<span class="ask-option-label">{opt.label}</span>
+							<span class="ask-option-label">{cardWords(opt.label)}</span>
 						</button>
 					{/each}
 				</div>

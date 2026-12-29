@@ -1016,6 +1016,12 @@ question appears in its parent session's panel. Where nobody can be
 asked the command is refused. A coordinator cannot answer this card
 for its worker with `respond_to_worker_prompt`: only the user can.
 
+A worker's card also shows above the composer of its coordinator's chat,
+with the worker's name, so the user can answer every worker from there
+([ADR 0163](decisions/0163-worker-permissions-in-the-coordinator.md)).
+It is the same card in both places: one answer settles both. The model
+is still not told about it.
+
 File writes follow the same split
 ([ADR 0143](decisions/0143-writes-ask-outside-the-project.md)).
 `write_file` and `edit_file` write inside a bound folder without a

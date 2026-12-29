@@ -4,6 +4,7 @@
 //! so call sites in higher layers don't have to be rewritten when
 //! `RemoteHost` lands in Phase 2.
 
+mod selection;
 use async_trait::async_trait;
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_protocol::editorconfig::EditorConfig;
@@ -13,6 +14,7 @@ use moon_protocol::git::{
 	GitBaseCheckFile, GitBranchInfo, GitCommitResult, GitFileBlame, GitFileStatus, GitLineBlame, GitMergeState,
 	GitPermalink, GitStatusEntry, GitWorktree, PrListScope, PrListStatus,
 };
+use moon_protocol::git::{GitPick, GitReviewText};
 use moon_protocol::review::{PrDiffFile, PublishReviewRequest, PublishReviewResult, ReviewEvent, ReviewSide};
 use moon_protocol::{MoonError, MoonResult};
 use std::sync::Arc;
@@ -429,31 +431,27 @@ pub trait WorkspaceHost: Send + Sync {
 	/// `git commit -a` plus untracked-file inclusion. Per-file
 	/// staging UI is a later phase.
 	async fn git_commit(&self, message: &str, amend: bool) -> MoonResult<GitCommitResult>;
-
-	/// Create a fresh branch from the current `HEAD`, switch to it,
-	/// then stage everything and commit with `message`. The caller
-	/// is responsible for picking a sensible name; the host
-	/// validates with `git check-ref-format --branch <name>` before
-	/// touching anything so a malformed name fails fast without
-	/// leaving the repo half-mutated.
-	///
-	/// Errors when:
-	///   - The active folder isn't a git repo.
-	///   - `branch` is empty or fails `check-ref-format`.
-	///   - A branch with that name already exists locally — we don't
-	///     guess between "switch to it and commit" and "rename it";
-	///     the user gets git's own "already exists" message and can
-	///     pick a different name.
-	///   - The commit step fails (empty `message`, nothing to commit,
-	///     missing identity) — same diagnostics as
-	///     [`Self::git_commit`].
-	///
-	/// On any failure after the branch was created we attempt to
-	/// switch back to the original branch and delete the freshly-
-	/// created one so the user's HEAD position is what they expect;
-	/// best-effort, errors are logged but not surfaced (the original
-	/// commit failure is the actionable one).
-	async fn git_commit_on_new_branch(&self, branch: &str, message: &str) -> MoonResult<GitCommitResult>;
+	/// Take back the last commit of `branch`, if it still is `sha` and on no
+	/// remote. Its changes stay in the files.
+	async fn git_undo_commit(&self, branch: String, sha: String) -> MoonResult<()>;
+	/// The two texts of a changed file that a review by lines compares.
+	async fn git_review_text(&self, path: String) -> MoonResult<GitReviewText>;
+	/// The picked changes as a diff, up to 64 kB.
+	async fn git_selected_patch(&self, picks: Vec<GitPick>) -> MoonResult<String>;
+	/// The picked files that have a staged version of their own, which a
+	/// commit of them would drop.
+	async fn git_staged_apart(&self, picks: Vec<GitPick>) -> MoonResult<Vec<String>>;
+	/// Commit the picked changes only. `replace_staged` is the user's yes to
+	/// dropping what [`Self::git_staged_apart`] lists. With `new_branch`, a
+	/// branch of that name is made for it, and removed again if it fails.
+	async fn git_commit_selected(
+		&self,
+		message: String,
+		amend: bool,
+		picks: Vec<GitPick>,
+		replace_staged: bool,
+		new_branch: Option<String>,
+	) -> MoonResult<GitCommitResult>;
 
 	/// Create a linked worktree at `path` (`git worktree add`). Backs
 	/// worktree-backed coder sessions (ADR 0028): an isolated session
@@ -2130,20 +2128,6 @@ impl WorkspaceHost for LocalHost {
 		.map_err(|e| MoonError::Internal(format!("git_local_branches join error: {e}")))?
 	}
 
-	async fn git_commit_on_new_branch(&self, branch: &str, message: &str) -> MoonResult<GitCommitResult> {
-		let guard = self.git_lock("git_commit_on_new_branch").await;
-		let target = self.shell_target().await;
-		let root = self.root.clone();
-		let branch = branch.to_owned();
-		let message = message.to_owned();
-		tokio::task::spawn_blocking(move || {
-			let _guard = guard;
-			run_git_commit_on_new_branch(&root, &branch, &message, &target)
-		})
-		.await
-		.map_err(|e| MoonError::Internal(format!("git_commit_on_new_branch join error: {e}")))?
-	}
-
 	async fn git_worktree_add(&self, path: &Utf8Path, branch: WorktreeBranch) -> MoonResult<GitWorktree> {
 		let guard = self.git_lock("git_worktree_add").await;
 		let root = self.root.clone();
@@ -2257,6 +2241,81 @@ impl WorkspaceHost for LocalHost {
 		.map_err(|e| MoonError::Internal(format!("git_diff_summary join error: {e}")))?
 	}
 
+	async fn git_undo_commit(&self, branch: String, sha: String) -> MoonResult<()> {
+		let guard = self.git_lock("git_undo_commit").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			selection::undo(&root, &target, &branch, &sha)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_selected_patch(&self, picks: Vec<GitPick>) -> MoonResult<String> {
+		let guard = self.git_lock("git_selected_patch").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			selection::patch(&root, &target, &picks)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_review_text(&self, path: String) -> MoonResult<GitReviewText> {
+		let guard = self.git_lock("git_review_text").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			selection::review(&root, &target, &path)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_staged_apart(&self, picks: Vec<GitPick>) -> MoonResult<Vec<String>> {
+		let guard = self.git_lock("git_staged_apart").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			let paths: Vec<_> = picks.iter().map(|pick| pick.path.as_str()).collect();
+			selection::staged_apart(&root, &target, &paths)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
+	async fn git_commit_selected(
+		&self,
+		message: String,
+		amend: bool,
+		picks: Vec<GitPick>,
+		replace_staged: bool,
+		new_branch: Option<String>,
+	) -> MoonResult<GitCommitResult> {
+		let guard = self.git_lock("git_commit_selected").await;
+		let target = self.shell_target().await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			let wanted = selection::Wanted {
+				message: message.trim(),
+				amend,
+				picks: &picks,
+				replace_staged,
+				new_branch: new_branch.as_deref(),
+			};
+			selection::commit(&root, &target, &wanted)
+		})
+		.await
+		.map_err(|e| MoonError::internal(e.to_string()))?
+	}
+
 	async fn git_commit(&self, message: &str, amend: bool) -> MoonResult<GitCommitResult> {
 		let trimmed = message.trim();
 		if trimmed.is_empty() && !amend {
@@ -2351,7 +2410,7 @@ impl WorkspaceHost for LocalHost {
 				// conflict; the user resolves in a terminal) rather
 				// than stranding the checkout. Best-effort: a failed
 				// abort still surfaces the original merge error.
-				if root.join(".git").join("MERGE_HEAD").exists() {
+				if git_dir(&root).join("MERGE_HEAD").exists() {
 					let _ = run_git_simple(&root, &["merge", "--abort"], "git merge --abort");
 				}
 			}
@@ -3152,7 +3211,11 @@ fn run_git_commit(root: &Utf8Path, message: &str, amend: bool, target: &ShellTar
 		message.lines().next().unwrap_or("").trim().to_owned()
 	};
 
-	Ok(GitCommitResult { short_sha, summary })
+	Ok(GitCommitResult {
+		short_sha,
+		summary,
+		warning: None,
+	})
 }
 
 /// Snapshot the current index as a free-floating stash commit
@@ -3272,97 +3335,6 @@ fn store_safety_snapshot_for_manual_recovery(root: &Utf8Path, sha: &str, target:
 	}
 }
 
-/// Validate `branch` with `git check-ref-format --branch`, create
-/// it from current `HEAD` (`git switch -c <branch>`), then route
-/// to [`run_git_commit`]. On any failure after the branch has
-/// been created we attempt a rollback (`git switch -` plus
-/// `git branch -D <branch>`) so the user's `HEAD` is back where
-/// it started — best-effort, the original error is what the
-/// caller surfaces.
-fn run_git_commit_on_new_branch(
-	root: &Utf8Path,
-	branch: &str,
-	message: &str,
-	target: &ShellTarget,
-) -> MoonResult<GitCommitResult> {
-	if branch.is_empty() {
-		return Err(MoonError::invalid("branch name is empty"));
-	}
-	let check = git_command(target, root)
-		.args(["check-ref-format", "--branch", branch])
-		.output()
-		.map_err(|e| MoonError::IoError(format!("git check-ref-format failed to launch: {e}")))?;
-	if !check.status.success() {
-		let stderr = String::from_utf8_lossy(&check.stderr).trim().to_string();
-		let detail = if stderr.is_empty() {
-			format!("{branch:?} is not a valid git branch name")
-		} else {
-			format!("{branch:?}: {stderr}")
-		};
-		return Err(MoonError::invalid(detail));
-	}
-
-	// Snapshot the previous branch so a failed commit can roll
-	// back to it. Detached HEAD returns a non-zero exit; we treat
-	// that as "no name to roll back to" and fall back to switching
-	// by SHA.
-	let previous_ref = git_command(target, root)
-		.args(["symbolic-ref", "--quiet", "--short", "HEAD"])
-		.output()
-		.ok()
-		.filter(|o| o.status.success())
-		.and_then(|o| String::from_utf8(o.stdout).ok())
-		.map(|s| s.trim().to_owned())
-		.filter(|s| !s.is_empty());
-	let previous_sha = git_command(target, root)
-		.args(["rev-parse", "HEAD"])
-		.output()
-		.ok()
-		.filter(|o| o.status.success())
-		.and_then(|o| String::from_utf8(o.stdout).ok())
-		.map(|s| s.trim().to_owned())
-		.filter(|s| !s.is_empty());
-
-	let switch = git_command(target, root)
-		.args(["switch", "-c", branch])
-		.output()
-		.map_err(|e| MoonError::IoError(format!("git switch -c failed to launch: {e}")))?;
-	if !switch.status.success() {
-		let stderr = String::from_utf8_lossy(&switch.stderr).trim().to_string();
-		let stdout = String::from_utf8_lossy(&switch.stdout).trim().to_string();
-		let combined = if stderr.is_empty() { stdout } else { stderr };
-		return Err(MoonError::IoError(format!(
-			"git switch -c exited {}: {combined}",
-			switch.status.code().unwrap_or(-1)
-		)));
-	}
-
-	let commit_result = run_git_commit(root, message, false, target);
-	match commit_result {
-		Ok(result) => Ok(result),
-		Err(err) => {
-			// Roll back: switch back to the previous ref, then
-			// delete the freshly-created branch. Both are best-
-			// effort — if either fails we log and return the
-			// original commit error, since that's the one the
-			// user has to act on.
-			let rollback_target = previous_ref.as_deref().or(previous_sha.as_deref());
-			if let Some(rollback_ref) = rollback_target {
-				let switch_back = git_command(target, root).args(["switch", rollback_ref]).output();
-				if let Err(e) = switch_back {
-					tracing::warn!(target = %rollback_ref, error = %e, "rollback: git switch failed to launch");
-				} else if let Ok(out) = git_command(target, root).args(["branch", "-D", branch]).output() {
-					if !out.status.success() {
-						let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-						tracing::warn!(branch = %branch, stderr = %msg, "rollback: failed to delete fresh branch");
-					}
-				}
-			}
-			Err(err)
-		}
-	}
-}
-
 /// Resolve the worktree-`path` argument for a `git worktree` command.
 /// [`git_command`] only translates `root` through the bind mount, so
 /// under a container target we translate the destination path too —
@@ -3381,8 +3353,7 @@ fn worktree_path_arg(target: &ShellTarget, path: &Utf8Path) -> String {
 
 /// `git worktree add -b <branch> <path>` — check out a fresh branch
 /// into its own working directory. Validates the branch name with
-/// `check-ref-format` first (same gate as
-/// [`run_git_commit_on_new_branch`]) so a malformed name fails before
+/// `check-ref-format` first, so a malformed name fails before
 /// anything is written. See ADR 0028.
 fn run_git_worktree_add(
 	root: &Utf8Path,
@@ -4141,6 +4112,22 @@ fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()>
 	Ok(())
 }
 
+/// Where Git keeps the state of the checkout at `root`. Mostly its `.git`, which
+/// is a file in a linked worktree, and further up for a folder in a repository.
+fn git_dir(root: &Utf8Path) -> Utf8PathBuf {
+	let usual = root.join(".git");
+	if usual.is_dir() {
+		return usual;
+	}
+	let asked = crate::git::command()
+		.arg("-C")
+		.arg(root.as_std_path())
+		.args(["rev-parse", "--absolute-git-dir"])
+		.output();
+	let found = asked.ok().filter(|out| out.status.success());
+	found.map_or(usual, |out| String::from_utf8_lossy(&out.stdout).trim_end().into())
+}
+
 /// Read the working tree's in-flight merge state. Pure I/O:
 ///
 /// 1. `.git/MERGE_HEAD` existence drives `in_progress`. When it
@@ -4167,7 +4154,8 @@ fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()>
 /// a concurrent `git merge --abort` racing the read — by the
 /// next refresh tick the consistent post-abort state lands.
 fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
-	let merge_head_path = root.join(".git").join("MERGE_HEAD");
+	let git_dir = git_dir(root);
+	let merge_head_path = git_dir.join("MERGE_HEAD");
 	let merge_head_raw = match std::fs::read_to_string(merge_head_path.as_std_path()) {
 		Ok(s) => s,
 		Err(_) => return GitMergeState::default(),
@@ -4218,7 +4206,7 @@ fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
 			)
 		});
 
-	let merge_msg_path = root.join(".git").join("MERGE_MSG");
+	let merge_msg_path = git_dir.join("MERGE_MSG");
 	let default_message = std::fs::read_to_string(merge_msg_path.as_std_path())
 		.ok()
 		.map(|s| s.trim_end_matches('\n').to_owned())
@@ -7575,6 +7563,166 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn git_commit_selected_keeps_excluded_index_and_unchecked_lines() {
+		let Some(git) = which_git() else { return };
+		let dir = TempDir::new().unwrap();
+		let root = dir.path();
+		let run = |args: &[&str]| run_git(&git, root, args);
+		run(&["init", "-q"]);
+		run(&["config", "user.name", "BuyItLandon"]);
+		run(&[
+			"config",
+			"user.email",
+			"171383254+ZanderOfficial@users.noreply.github.com",
+		]);
+		let file = root.join("a file");
+		std::fs::write(&file, "old\n").unwrap();
+		run(&["add", "."]);
+		run(&["commit", "-qm", "initial"]);
+		std::fs::write(&file, "new\nkeep\n").unwrap();
+		std::fs::write(root.join("other"), "excluded").unwrap();
+		run(&["add", "other"]);
+		let selected = GitPick {
+			path: "a file".into(),
+			partial: Some(moon_protocol::git::GitPartial {
+				base: Some("old\n".into()),
+				working: Some("new\nkeep\n".into()),
+				selected: "new\n".into(),
+			}),
+		};
+		let host = host(&dir);
+		let show = |spec: &str| {
+			std::process::Command::new(&git)
+				.current_dir(root)
+				.args(["show", spec])
+				.output()
+				.unwrap()
+		};
+		let patch = host.git_selected_patch(vec![selected.clone()]).await.unwrap();
+		assert!(patch.contains("+new"));
+		assert!(!patch.contains("keep") && !patch.contains("other"));
+		let mut stale = selected.clone();
+		stale.partial.as_mut().unwrap().working = None;
+		assert!(host
+			.git_commit_selected("stale".into(), false, vec![stale], false, None)
+			.await
+			.is_err());
+		assert_eq!(show("HEAD:a file").stdout, b"old\n");
+		let result = host
+			.git_commit_selected("partial".into(), false, vec![selected.clone()], false, None)
+			.await
+			.unwrap();
+		assert_eq!(show("HEAD:a file").stdout, b"new\n");
+		assert_eq!(show(":a file").stdout, b"new\n");
+		assert_eq!(std::fs::read(&file).unwrap(), b"new\nkeep\n");
+		assert!(!show("HEAD:other").status.success());
+		assert_eq!(show(":other").stdout, b"excluded");
+		let branch = host.git_branch().await.unwrap().name.unwrap();
+		assert!(host.git_undo_commit(branch.clone(), "wrong".into()).await.is_err());
+		host.git_undo_commit(branch, result.short_sha).await.unwrap();
+		assert_eq!(show("HEAD:a file").stdout, b"old\n");
+		assert_eq!(show(":other").stdout, b"excluded");
+		assert_eq!(std::fs::read(&file).unwrap(), b"new\nkeep\n");
+		// The undone version isn't left staged, so the same can be committed again.
+		assert_eq!(show(":a file").stdout, b"old\n");
+		host
+			.git_commit_selected("again".into(), false, vec![selected], false, None)
+			.await
+			.unwrap();
+		assert_eq!(show("HEAD:a file").stdout, b"new\n");
+	}
+
+	#[tokio::test]
+	async fn a_staged_version_of_its_own_is_dropped_only_after_a_yes_and_kept_by_an_undo() {
+		let Some(git) = which_git() else { return };
+		let dir = TempDir::new().unwrap();
+		let root = dir.path();
+		let run = |args: &[&str]| run_git(&git, root, args);
+		run(&["init", "-q"]);
+		run(&["config", "user.name", "T"]);
+		run(&["config", "user.email", "t@example.com"]);
+		let write = |text: &str| std::fs::write(root.join("a"), text).unwrap();
+		write("one\n");
+		run(&["add", "."]);
+		run(&["commit", "-qm", "initial"]);
+		write("two\n");
+		run(&["commit", "-qam", "second"]);
+		write("staged\n");
+		run(&["add", "a"]);
+		write("on disk\n");
+		let show = |spec: &str| {
+			let shown = std::process::Command::new(&git)
+				.current_dir(root)
+				.args(["show", spec])
+				.output();
+			String::from_utf8(shown.unwrap().stdout).unwrap()
+		};
+		let host = host(&dir);
+		let branch = host.git_branch().await.unwrap();
+		host
+			.git_undo_commit(branch.name.unwrap(), branch.head_short_sha.unwrap())
+			.await
+			.unwrap();
+		assert_eq!((show("HEAD:a"), show(":a")), ("one\n".into(), "staged\n".into()));
+
+		let whole = || {
+			vec![GitPick {
+				path: "a".into(),
+				partial: None,
+			}]
+		};
+		assert_eq!(host.git_staged_apart(whole()).await.unwrap(), ["a"]);
+		assert!(host
+			.git_commit_selected("no".into(), false, whole(), false, None)
+			.await
+			.is_err());
+		assert_eq!((show("HEAD:a"), show(":a")), ("one\n".into(), "staged\n".into()));
+		host
+			.git_commit_selected("yes".into(), false, whole(), true, None)
+			.await
+			.unwrap();
+		assert_eq!((show("HEAD:a"), show(":a")), ("on disk\n".into(), "on disk\n".into()));
+	}
+
+	#[tokio::test]
+	async fn lines_can_be_picked_where_git_changes_the_line_endings() {
+		let Some(git) = which_git() else { return };
+		let dir = TempDir::new().unwrap();
+		let root = dir.path();
+		let run = |args: &[&str]| run_git(&git, root, args);
+		run(&["init", "-q"]);
+		run(&["config", "user.name", "T"]);
+		run(&["config", "user.email", "t@example.com"]);
+		run(&["config", "core.autocrlf", "true"]);
+		std::fs::write(root.join("a"), "one\r\ntwo\r\n").unwrap();
+		run(&["add", "."]);
+		run(&["commit", "-qm", "initial"]);
+		std::fs::write(root.join("a"), "1\r\n2\r\n").unwrap();
+		let host = host(&dir);
+		let texts = host.git_review_text("a".into()).await.unwrap();
+		assert_eq!(texts.base.as_deref(), Some("one\ntwo\n"));
+		assert_eq!(texts.working.as_deref(), Some("1\n2\n"));
+		let pick = GitPick {
+			path: "a".into(),
+			partial: Some(moon_protocol::git::GitPartial {
+				base: texts.base,
+				working: texts.working,
+				selected: "1\ntwo\n".into(),
+			}),
+		};
+		host
+			.git_commit_selected("one line".into(), false, vec![pick], false, None)
+			.await
+			.unwrap();
+		let shown = std::process::Command::new(&git)
+			.current_dir(root)
+			.args(["show", "HEAD:a"])
+			.output();
+		assert_eq!(shown.unwrap().stdout, b"1\ntwo\n");
+		assert_eq!(std::fs::read(root.join("a")).unwrap(), b"1\r\n2\r\n");
+	}
+
+	#[tokio::test]
 	async fn git_status_entries_reports_all_porcelain_states() {
 		let Some(git) = which_git() else {
 			eprintln!("git not on PATH — skipping porcelain-driven git status test");
@@ -8160,38 +8308,6 @@ mod tests {
 		assert!(matches!(err, MoonError::InvalidArgument(_)), "got {err:?}");
 	}
 
-	#[tokio::test]
-	async fn git_commit_on_new_branch_creates_branch_and_commits() {
-		let Some(git) = which_git() else {
-			eprintln!("git not on PATH — skipping new-branch commit test");
-			return;
-		};
-		let dir = TempDir::new().unwrap();
-		run_git(&git, dir.path(), &["init", "-q", "-b", "main"]);
-		run_git(&git, dir.path(), &["config", "user.email", "a@example.com"]);
-		run_git(&git, dir.path(), &["config", "user.name", "A"]);
-		std::fs::write(dir.path().join("README.md"), "hi\n").unwrap();
-		run_git(&git, dir.path(), &["add", "."]);
-		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
-
-		std::fs::write(dir.path().join("CHANGES.md"), "wip\n").unwrap();
-		let result = host(&dir)
-			.git_commit_on_new_branch("feature/wip", "Add CHANGES.md")
-			.await
-			.unwrap();
-		assert!(!result.short_sha.is_empty());
-		assert_eq!(result.summary, "Add CHANGES.md");
-
-		let head_branch = std::process::Command::new(&git)
-			.arg("-C")
-			.arg(dir.path())
-			.args(["symbolic-ref", "--short", "HEAD"])
-			.output()
-			.unwrap();
-		assert!(head_branch.status.success());
-		assert_eq!(String::from_utf8_lossy(&head_branch.stdout).trim(), "feature/wip");
-	}
-
 	/// `NewFrom` starts the branch from the given ref, not from the
 	/// parent checkout's `HEAD`, and without an upstream (ADR 0093).
 	#[tokio::test]
@@ -8591,38 +8707,6 @@ mod tests {
 		assert_eq!(got[2].head, "cccc3333");
 	}
 
-	#[tokio::test]
-	async fn git_commit_on_new_branch_rejects_invalid_name() {
-		let Some(git) = which_git() else {
-			eprintln!("git not on PATH — skipping invalid-branch test");
-			return;
-		};
-		let dir = TempDir::new().unwrap();
-		run_git(&git, dir.path(), &["init", "-q", "-b", "main"]);
-		run_git(&git, dir.path(), &["config", "user.email", "a@example.com"]);
-		run_git(&git, dir.path(), &["config", "user.name", "A"]);
-		std::fs::write(dir.path().join("README.md"), "hi\n").unwrap();
-		run_git(&git, dir.path(), &["add", "."]);
-		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
-
-		// Spaces are illegal in git ref names; we should fail before
-		// touching the index.
-		let err = host(&dir)
-			.git_commit_on_new_branch("not a branch", "msg")
-			.await
-			.unwrap_err();
-		assert!(matches!(err, MoonError::InvalidArgument(_)), "got {err:?}");
-
-		// HEAD should still be on `main`, not on a half-created branch.
-		let head_branch = std::process::Command::new(&git)
-			.arg("-C")
-			.arg(dir.path())
-			.args(["symbolic-ref", "--short", "HEAD"])
-			.output()
-			.unwrap();
-		assert_eq!(String::from_utf8_lossy(&head_branch.stdout).trim(), "main");
-	}
-
 	#[test]
 	fn git_command_host_runs_git_directly() {
 		let root = Utf8Path::new("/home/dev/code/proj");
@@ -8676,48 +8760,6 @@ mod tests {
 		assert_eq!(cmd.get_program(), "git");
 		let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
 		assert_eq!(args, vec!["-C", "/etc/elsewhere"]);
-	}
-
-	#[tokio::test]
-	async fn git_commit_on_new_branch_rolls_back_on_empty_index() {
-		let Some(git) = which_git() else {
-			eprintln!("git not on PATH — skipping rollback test");
-			return;
-		};
-		let dir = TempDir::new().unwrap();
-		run_git(&git, dir.path(), &["init", "-q", "-b", "main"]);
-		run_git(&git, dir.path(), &["config", "user.email", "a@example.com"]);
-		run_git(&git, dir.path(), &["config", "user.name", "A"]);
-		std::fs::write(dir.path().join("README.md"), "hi\n").unwrap();
-		run_git(&git, dir.path(), &["add", "."]);
-		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
-
-		// Working tree is clean; the commit step should fail with
-		// "nothing to commit" and the host should roll the fresh
-		// branch back so HEAD lands on `main` again.
-		let err = host(&dir)
-			.git_commit_on_new_branch("feature/nope", "msg")
-			.await
-			.unwrap_err();
-		let detail = format!("{err:?}");
-		assert!(detail.contains("nothing to commit"), "got {detail}");
-
-		let head_branch = std::process::Command::new(&git)
-			.arg("-C")
-			.arg(dir.path())
-			.args(["symbolic-ref", "--short", "HEAD"])
-			.output()
-			.unwrap();
-		assert_eq!(String::from_utf8_lossy(&head_branch.stdout).trim(), "main");
-
-		// And the branch we tried to create should be gone.
-		let branch_list = std::process::Command::new(&git)
-			.arg("-C")
-			.arg(dir.path())
-			.args(["branch", "--list", "feature/nope"])
-			.output()
-			.unwrap();
-		assert!(String::from_utf8_lossy(&branch_list.stdout).trim().is_empty());
 	}
 
 	#[tokio::test]
@@ -8781,61 +8823,6 @@ mod tests {
 		assert_eq!(seed, "modified content\n", "tracked file content lost");
 		let brand_new = std::fs::read_to_string(dir.path().join("brand_new.rs")).unwrap();
 		assert_eq!(brand_new, "fn main() {}\n// new file\n", "untracked file content lost");
-	}
-
-	#[tokio::test]
-	async fn safety_snapshot_restores_after_destructive_hook_on_new_branch() {
-		// Same setup, but exercising `git_commit_on_new_branch`
-		// since that's the path the user actually hit. The flow
-		// composes (`git_commit_on_new_branch` calls into
-		// `run_git_commit` which holds the snapshot), so the
-		// expectation is identical: files survive on disk after
-		// the hook crash.
-		let Some(git) = which_git() else {
-			eprintln!("git not on PATH — skipping safety-snapshot new-branch test");
-			return;
-		};
-		let dir = TempDir::new().unwrap();
-		run_git(&git, dir.path(), &["init", "-q", "-b", "main"]);
-		run_git(&git, dir.path(), &["config", "user.email", "a@example.com"]);
-		run_git(&git, dir.path(), &["config", "user.name", "A"]);
-		std::fs::write(dir.path().join("seed.txt"), "seed\n").unwrap();
-		run_git(&git, dir.path(), &["add", "."]);
-		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
-
-		std::fs::write(dir.path().join("seed.txt"), "branch-mode change\n").unwrap();
-		std::fs::write(dir.path().join("new_on_branch.rs"), "// new\n").unwrap();
-
-		let hooks_dir = dir.path().join(".git/hooks");
-		std::fs::create_dir_all(&hooks_dir).unwrap();
-		let hook_path = hooks_dir.join("pre-commit");
-		std::fs::write(&hook_path, "#!/bin/sh\nrm -f seed.txt new_on_branch.rs\nexit 1\n").unwrap();
-		#[cfg(unix)]
-		{
-			use std::os::unix::fs::PermissionsExt;
-			let mut perms = std::fs::metadata(&hook_path).unwrap().permissions();
-			perms.set_mode(0o755);
-			std::fs::set_permissions(&hook_path, perms).unwrap();
-		}
-
-		let result = host(&dir).git_commit_on_new_branch("feature/safety", "msg").await;
-		assert!(result.is_err(), "commit should have failed: {result:?}");
-
-		assert!(dir.path().join("seed.txt").exists());
-		assert!(dir.path().join("new_on_branch.rs").exists());
-		assert_eq!(
-			std::fs::read_to_string(dir.path().join("seed.txt")).unwrap(),
-			"branch-mode change\n"
-		);
-
-		// Branch rollback still happened — HEAD is back on `main`.
-		let head_branch = std::process::Command::new(&git)
-			.arg("-C")
-			.arg(dir.path())
-			.args(["symbolic-ref", "--short", "HEAD"])
-			.output()
-			.unwrap();
-		assert_eq!(String::from_utf8_lossy(&head_branch.stdout).trim(), "main");
 	}
 
 	#[tokio::test]

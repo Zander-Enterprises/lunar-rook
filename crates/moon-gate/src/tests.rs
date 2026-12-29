@@ -71,7 +71,7 @@ fn closed(policy: &Policy, folder: &Path, path: &Path) -> bool {
 
 /// Every place on the list, below the home folder. Written out again here, so
 /// that an entry can't leave the list unnoticed.
-const LISTED: [&str; 187] = [
+const LISTED: [&str; 189] = [
 	".ssh",
 	".gnupg",
 	".password-store",
@@ -139,6 +139,7 @@ const LISTED: [&str; 187] = [
 	".gradle/gradle.properties",
 	".yarnrc.yml",
 	"trilium-data",
+	".config/moon-ide",
 	".config/forgejo",
 	".config/zanmarchy",
 	".config/omarchy/agent-local",
@@ -221,6 +222,7 @@ const LISTED: [&str; 187] = [
 	".config/Cursor",
 	".config/obsidian",
 	".config/GitHub Desktop",
+	".local/share/moon-ide",
 	".local/share/rook",
 	".local/share/keyrings",
 	".local/share/kwalletd",
@@ -263,7 +265,7 @@ const LISTED: [&str; 187] = [
 
 /// At least one path in every one of them. Where the sign-in file is closed in
 /// any folder, also one that only this list closes.
-const PRIVATE: [&str; 204] = [
+const PRIVATE: [&str; 206] = [
 	".claude/settings.json",
 	".codex/config.toml",
 	".grok/a",
@@ -297,6 +299,7 @@ const PRIVATE: [&str; 204] = [
 	".zen/a/logins.json",
 	".var/app/a/config/b",
 	".thunderbird/a/logins.json",
+	".config/moon-ide/state.json",
 	".config/forgejo/token",
 	".config/zanmarchy/hub/token",
 	".config/omarchy/agent-local/key",
@@ -320,6 +323,7 @@ const PRIVATE: [&str; 204] = [
 	".config/vivaldi/Default/Cookies",
 	".config/opera/Cookies",
 	".config/net.imput.helium/Default/Cookies",
+	".local/share/moon-ide/cloud-projects.json",
 	".local/share/rook/rook.db",
 	".local/share/keyrings/login.keyring",
 	".local/share/kwalletd/kdewallet.kwl",

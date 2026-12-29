@@ -1,6 +1,6 @@
 [package]
 name = "moon-notes"
-version = "0.0.0"
+version.workspace = true
 description = "Runs the bundled Trilium fork for the Notes screen, and guards the way to it"
 edition.workspace = true
 rust-version.workspace = true

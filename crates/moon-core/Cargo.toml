@@ -1,6 +1,6 @@
 [package]
 name = "moon-core"
-version = "0.0.0"
+version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -35,7 +35,6 @@ moon-gate = { workspace = true }
 url = { workspace = true }
 reqwest = { workspace = true }
 
-[dev-dependencies]
 tempfile = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]

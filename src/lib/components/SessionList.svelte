@@ -27,6 +27,7 @@
 		type WorkerChild,
 	} from '../sessionGroups';
 	import { sessionDismissals } from '../sessionDismissals.svelte';
+	import { screen } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import SessionRenameInput from './SessionRenameInput.svelte';
 	import ArchiveIcon from './icons/ArchiveIcon.svelte';
@@ -151,6 +152,10 @@
 	// Running / Earlier with one row per worker.
 	const rolledUpRows = $derived.by(() => rollupWorkers(classifiedRows, coder.current.visibleSessionId));
 
+	// A new one is known as OpenCode's once that answers, but shows at once.
+	const isOpenCodes = (row: { session: CoderSessionSummary }): boolean =>
+		row.session.open_code === true || row.session.id === coder.current.visibleSessionId;
+
 	// The active list's rows in display order. Search matches stay one
 	// flat list (including archived and worker sessions) so transcript
 	// search always finds everything.
@@ -166,7 +171,8 @@
 				header: null,
 			}));
 		}
-		const active = rolledUpRows.filter(
+		const shown = screen.current === 'opencode' ? rolledUpRows.filter(isOpenCodes) : rolledUpRows;
+		const active = shown.filter(
 			(row) =>
 				!row.session.archived || row.state === 'running' || row.state === 'awaiting' || row.activeWorkers.length > 0,
 		);
@@ -560,7 +566,11 @@
 		{/snippet}
 
 		{#if sessionListRows.length === 0 && archivedRows.length === 0}
-			<p class="hint">No sessions match “{sessionSearch.trim()}”.</p>
+			{#if sessionSearch.trim() !== ''}
+				<p class="hint">No sessions match “{sessionSearch.trim()}”.</p>
+			{:else}
+				<p class="hint">{screen.current === 'opencode' ? 'No OpenCode chats yet.' : 'No chats yet.'}</p>
+			{/if}
 		{:else}
 			<ul class="session-list">
 				{#each sessionListRows as row (row.session.id)}

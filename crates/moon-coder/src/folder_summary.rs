@@ -33,6 +33,7 @@ use tokio::fs;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 
+use crate::cloud::Source;
 use crate::event::{CoderEvent, CoderEventEnvelope};
 use crate::inference::{ChatMessage, InferenceClient};
 use crate::sessions::{current_time_ms, project_slug};
@@ -234,8 +235,9 @@ async fn generate_and_cache(
 		},
 		ChatMessage::user(user_prompt),
 	];
+	let answer = inference.chat_completion(cheap_model, &messages, &[], cancel);
 	let response = inference
-		.chat_completion(cheap_model, &messages, &[], cancel)
+		.sending(Source::Project(folder_root.to_string()), answer)
 		.await
 		.map_err(|err| err.to_string())?;
 	let raw = response.content.unwrap_or_default();

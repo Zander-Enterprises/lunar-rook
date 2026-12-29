@@ -181,6 +181,17 @@ pub struct JobModels {
 	pub models: Vec<SubagentModelPick>,
 }
 
+/// The models that ship with the app (ADR 0152), as far as the user's accounts
+/// can run them. They hold where the user has chosen nothing.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct ModelDefaults {
+	/// What they are called, for the settings to show.
+	pub name: String,
+	pub model_list: Vec<SubagentModelPick>,
+	pub job_models: Vec<JobModels>,
+}
+
 /// Read/write payload for `coder_get_model_settings` /
 /// `coder_set_model_settings`.
 ///
@@ -272,10 +283,15 @@ pub struct CoderModelSettings {
 	#[ts(optional, type = "Array<SubagentModelPick> | null")]
 	pub model_list: Option<Vec<SubagentModelPick>>,
 	/// The models for each kind of work handed off (ADR 0150). Read and
-	/// written as `model_list` is.
+	/// written as `model_list` is. A job that isn't there follows
+	/// `defaults`; one there without models has none.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	#[ts(optional, type = "Array<JobModels> | null")]
 	pub job_models: Option<Vec<JobModels>>,
+	/// Read-only: what ships with the app, for these accounts.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	#[ts(optional, type = "ModelDefaults | null")]
+	pub defaults: Option<ModelDefaults>,
 	/// Effective standard-model slug the next round-trip will use,
 	/// after the runner's fallback chain (active provider's pick →
 	/// HF pick → hardcoded default) has been applied. Read-only:
@@ -348,6 +364,9 @@ pub enum ProviderKind {
 	/// key; `base_url` holds the command to run. The model is Claude
 	/// Code's own choice unless one is set.
 	ClaudeCode,
+	/// A model server of the user's own, with OpenCode running the whole
+	/// turn in the app's sandbox (ADR 0156). `base_url` is the server's.
+	OpenCode,
 }
 
 /// A started Codex device-code sign-in for a `chat_gpt` provider.

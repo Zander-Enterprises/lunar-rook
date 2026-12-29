@@ -57,6 +57,9 @@ impl Scene {
 		let job = Job {
 			folders: &[folder],
 			readable: &[],
+			writable: &[],
+			env: &[],
+			is_offline: false,
 			locked: &[],
 			cwd: folder,
 			program: &["bash", "-c", &line],
@@ -247,6 +250,22 @@ async fn files_that_settings_name_in_the_project_are_locked() {
 	assert_eq!(fs::read_to_string(project.join(".husky/pre-commit")).unwrap(), "true\n");
 }
 
+/// Git passes over an included file that isn't there. Locking its place must
+/// not break the repository, nor take a `~` for a folder's name.
+#[tokio::test]
+async fn settings_that_name_what_isnt_there_leave_the_repository_whole() {
+	let scene = Scene::new();
+	let project = &scene.project;
+	git(project, &["config", "include.path", "../not/there"]);
+	git(project, &["config", "--add", "include.path", "~/no-such-git-settings"]);
+	git(project, &["config", "core.hooksPath", "~/no-such-hooks"]);
+	scene.agent(project, "git config --file not/there core.fsmonitor \"$P\"");
+	git(project, &["status"]);
+	plain_status(project);
+	assert!(!ran(project));
+	assert!(!project.join("~").exists() && !project.join(".git/~").exists());
+}
+
 #[tokio::test]
 async fn a_repository_led_to_other_settings_before_runs_no_command() {
 	let scene = Scene::new();
@@ -254,6 +273,9 @@ async fn a_repository_led_to_other_settings_before_runs_no_command() {
 	let job = Job {
 		folders: &[&scene.project],
 		readable: &[],
+		writable: &[],
+		env: &[],
+		is_offline: false,
 		locked: &[],
 		cwd: &scene.project,
 		program: &["true"],
@@ -277,6 +299,9 @@ async fn work_goes_on_in_a_project_and_all_its_worktrees_at_once() {
 		let job = Job {
 			folders: &[project, &one, &after],
 			readable: &[],
+			writable: &[],
+			env: &[],
+			is_offline: false,
 			locked: &[],
 			cwd,
 			program: &[

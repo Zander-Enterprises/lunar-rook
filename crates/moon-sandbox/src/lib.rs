@@ -26,6 +26,12 @@ pub struct Job<'a> {
 	pub folders: &'a [&'a Path],
 	/// More folders it may only read, where they exist.
 	pub readable: &'a [&'a Path],
+	/// Folders of the app's own that it may also write in.
+	pub writable: &'a [&'a Path],
+	/// Variables besides the usual ones.
+	pub env: &'a [(&'a str, &'a Path)],
+	/// Without the network.
+	pub is_offline: bool,
 	/// Names below each project folder that it may not change.
 	pub locked: &'a [&'a str],
 	/// Where it starts.

@@ -31,6 +31,8 @@ bun.lockb
 # fresh checkout; its built contents are regenerated every build.
 src-tauri/resources/bridge/*
 !src-tauri/resources/bridge/.gitkeep
+# The Notes program, which only a release brings along.
+src-tauri/resources/notes/
 companion/dist/
 /coder-export/
 

@@ -1164,6 +1164,9 @@ export class CoderPanelState {
 		await Promise.all(missing.map((p) => this.loadProviderModels(p.id)));
 	}
 
+	/** The account form another screen wants the chat to open. */
+	settingsWanted = $state<ProviderKind | null>(null);
+
 	/** The models to choose from (ADR 0139). */
 	get offeredModels(): ListedModel[] {
 		const settings = this.modelSettings;
@@ -1922,6 +1925,9 @@ export class CoderPanelState {
 	 *  snapshot needs re-adopting. `null` until registered. */
 	#onWorkspaceFoldersChanged: (() => Promise<void>) | null = null;
 
+	/** Shows a short message in the window. `null` until registered. */
+	#onNotice: ((message: string) => void) | null = null;
+
 	/** Guard against the recursive loop: opening a worktree session
 	 *  fires `#onWorktreeSessionOpen` → `state.setActiveFolder` →
 	 *  `coder.setActiveFolder` → `#selectSessionForActiveFolder` →
@@ -2087,7 +2093,7 @@ export class CoderPanelState {
 		return `${base}#${Date.now().toString(36)}`;
 	}
 
-	/** "Fix in coder" entry-point from the editor's lint tooltip.
+	/** "Ask Rook" entry-point from the editor's lint tooltip.
 	 *  Opens the panel, attaches a snapshot of the diagnostic's
 	 *  range (so the model sees the same code the squiggle covers),
 	 *  and seeds the composer draft with a one-line ask that
@@ -2137,7 +2143,7 @@ export class CoderPanelState {
 		const tagParts = [args.source, args.code].filter((s): s is string => typeof s === 'string' && s.length > 0);
 		const tag = tagParts.length > 0 ? ` [${tagParts.join(' ')}]` : '';
 		const firstLine = args.message.split('\n')[0]?.trim() ?? '';
-		const ask = firstLine.length > 0 ? `Fix${tag}: ${firstLine}` : `Fix this${tag}`;
+		const ask = firstLine.length > 0 ? `Explain and suggest a fix${tag}: ${firstLine}` : `Suggest a fix${tag}`;
 		const newDraft = `${ask} ${token}`;
 		this.draft = this.draft.length === 0 ? newDraft : `${newDraft}\n\n${this.draft}`;
 		this.requestComposerFocus();
@@ -2875,6 +2881,10 @@ export class CoderPanelState {
 	 *  snapshot after a coordinator bound or unbound a folder. */
 	registerWorkspaceFoldersChangedCallback(cb: () => Promise<void>): void {
 		this.#onWorkspaceFoldersChanged = cb;
+	}
+
+	registerNoticeCallback(cb: (message: string) => void): void {
+		this.#onNotice = cb;
 	}
 
 	/** Pick the session to show for the active folder's worktree
@@ -3915,6 +3925,11 @@ export class CoderPanelState {
 		// not folder-scoped: the workspace snapshot is what changed.
 		if (envelope.event.kind === 'workspace_folders_changed') {
 			void this.#onWorkspaceFoldersChanged?.();
+			return;
+		}
+		if (envelope.event.kind === 'remembered') {
+			const { saved, refused } = envelope.event;
+			this.#onNotice?.(saved === null ? `Not remembered. ${refused ?? ''}` : `Remembered: ${saved}`);
 			return;
 		}
 		// Workspace/global model settings or providers changed (from

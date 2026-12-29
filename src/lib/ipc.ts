@@ -1,3 +1,7 @@
+import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
+import type { GitReviewText } from '../../crates/moon-protocol/bindings/GitReviewText';
+import type { FileGraph } from '../../crates/moon-protocol/bindings/FileGraph';
+import type { ProjectGraph } from '../../crates/moon-protocol/bindings/ProjectGraph';
 import { call, local } from './transport';
 
 import type {
@@ -17,6 +21,7 @@ import type {
 	SlackStatus,
 	ChatGptAccount,
 	ChatGptDeviceCode,
+	MemoryNote,
 	OfferedSkill,
 	OpenRouterCredits,
 	Skill,
@@ -179,6 +184,12 @@ export const ipc = {
 		close: () => local<void>('window_close'),
 		setTitle: (title: string) => local<void>('window_set_title', { title }),
 	},
+	/** The code graph of a project (ADR 0158). */
+	graph: {
+		files: (path: string) => call<ProjectGraph>('graph_files', { path }),
+		inside: (path: string, file: string) => call<FileGraph>('graph_inside', { path, file }),
+		setOn: (path: string, on: boolean) => call<void>('graph_set_on', { path, on }),
+	},
 	fs: {
 		readDir: (path: string) => call<DirEntry[]>('fs_read_dir', { path }),
 		collectPaths: (maxDepth: number) => call<CollectPathsResult>('fs_collect_paths', { maxDepth }),
@@ -228,9 +239,21 @@ export const ipc = {
 		gitDefaultBranchDiff: () => call<BranchDiffStatus | null>('fs_git_default_branch_diff'),
 		gitRemoteWebUrl: () => call<string | null>('fs_git_remote_web_url'),
 		gitBranch: () => call<GitBranchInfo>('fs_git_branch'),
+		gitUndoCommit: (folder: string, branch: string, sha: string) =>
+			call<void>('fs_git_undo_commit', { folder, branch, sha }),
+		gitSelectedPatch: (folder: string, picks: GitPick[]) => call<string>('fs_git_selected_patch', { folder, picks }),
+		gitReviewText: (folder: string, path: string) => call<GitReviewText>('fs_git_review_text', { folder, path }),
+		/** The picked files whose staged version a commit would drop. */
+		gitStagedApart: (folder: string, picks: GitPick[]) => call<string[]>('fs_git_staged_apart', { folder, picks }),
+		gitCommitSelected: (
+			folder: string,
+			message: string,
+			amend: boolean,
+			picks: GitPick[],
+			replaceStaged: boolean,
+			newBranch: string | null,
+		) => call<GitCommitResult>('fs_git_commit_selected', { folder, message, amend, picks, replaceStaged, newBranch }),
 		gitCommit: (message: string, amend: boolean) => call<GitCommitResult>('fs_git_commit', { message, amend }),
-		gitCommitOnNewBranch: (branch: string, message: string) =>
-			call<GitCommitResult>('fs_git_commit_on_new_branch', { branch, message }),
 		gitWorktreeAdd: (path: string, branch: string) => call<GitWorktree>('fs_git_worktree_add', { path, branch }),
 		gitWorktreeList: () => call<GitWorktree[]>('fs_git_worktree_list'),
 		gitWorktreeRemove: (path: string, force: boolean) => call<void>('fs_git_worktree_remove', { path, force }),
@@ -476,7 +499,8 @@ export const ipc = {
 		send: (text: string, images: ImageAttachmentPayload[] = [], sessionId: string | null = null) =>
 			call<void>('coder_send', { text, images, sessionId }),
 		suggestBranchName: (message: string) => call<string>('coder_suggest_branch_name', { message }),
-		suggestCommitMessage: (message: string) => call<string>('coder_suggest_commit_message', { message }),
+		suggestCommitMessage: (message: string, picks: GitPick[] | null) =>
+			call<string>('coder_suggest_commit_message', { message, picks }),
 		suggestTerminalCommand: (request: string, targetKind: string, cwd: string) =>
 			call<string>('coder_suggest_terminal_command', { request, targetKind, cwd }),
 		abort: () => call<void>('coder_abort'),
@@ -565,6 +589,12 @@ export const ipc = {
 		lookForSkills: (link: string) => call<OfferedSkill[]>('coder_look_for_skills', { link }),
 		addSkills: (paths: string[]) => call<Skill[]>('coder_add_skills', { paths }),
 		removeSkill: (name: string) => call<Skill[]>('coder_remove_skill', { name }),
+		/** What the user asked to have remembered (ADR 0155). */
+		listNotes: () => call<MemoryNote[]>('coder_list_notes'),
+		forgetNote: (id: string) => call<MemoryNote[]>('coder_forget_note', { id }),
+		/** The projects whose text may go to cloud models (ADR 0154). */
+		cloudProjects: () => call<string[]>('coder_cloud_projects'),
+		forgetCloudProject: (project: string) => call<string[]>('coder_forget_cloud_project', { project }),
 
 		/** The user's own instructions for the agent in this workspace,
 		 * part of every session's system prompt. */

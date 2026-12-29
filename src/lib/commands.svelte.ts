@@ -1,4 +1,5 @@
 import { confirm } from '@tauri-apps/plugin-dialog';
+import { showOpenCode } from './openCode.svelte';
 import { screen } from './screen.svelte';
 import { workspace } from './state.svelte';
 import { coder } from './coder.svelte';
@@ -427,9 +428,22 @@ export const builtInCommands: Command[] = [
 		run: () => screen.show('chat'),
 	},
 	{
+		id: 'screen.opencode',
+		title: 'Screen: OpenCode',
+		run: () => showOpenCode(),
+	},
+	{
 		id: 'screen.notes',
 		title: 'Screen: Notes',
 		run: () => screen.show('notes'),
+	},
+	{
+		id: 'graph.open',
+		title: 'Code graph: Open',
+		run: () => {
+			screen.show('editor');
+			workspace.openGraphTab();
+		},
 	},
 	{
 		id: 'files.togglePanel',

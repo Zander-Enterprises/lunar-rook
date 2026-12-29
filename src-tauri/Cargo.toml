@@ -1,6 +1,6 @@
 [package]
 name = "moon-desktop"
-version = "0.0.0"
+version.workspace = true
 description = "Rook IDE desktop shell"
 edition.workspace = true
 rust-version.workspace = true

@@ -366,6 +366,13 @@ pub enum CoderEvent {
 	/// match without recomputing slugs.
 	FolderSummaryReady { folder: String, description: String },
 
+	/// The user's message asked to remember something (ADR 0155): the note
+	/// saved, or why it wasn't, which doesn't repeat the text.
+	Remembered {
+		saved: Option<String>,
+		refused: Option<String>,
+	},
+
 	/// A new sub-agent has been registered against a parent
 	/// `tool_call_id`. Frontend uses this to insert a collapsed
 	/// summary card under the `task` tool row. `mode` is the

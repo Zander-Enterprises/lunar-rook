@@ -24,6 +24,7 @@ mod editorconfig;
 mod events;
 mod fs;
 pub mod fs_watcher;
+mod graph;
 mod inbox;
 mod lifecycle;
 pub mod logs;
@@ -88,6 +89,7 @@ impl AppCore {
 	/// browser tabs, logs) to the event sink. Must run on the tokio
 	/// runtime.
 	pub fn spawn_pumps(&self) {
+		graph::spawn(self);
 		logs::spawn_event_pump(self.events.clone(), self.logs.clone());
 		coder::spawn_event_pump(self.events.clone(), self.coder.clone());
 		browser::spawn_tabs_pump(self.events.clone(), &self.coder);
@@ -105,6 +107,7 @@ impl AppCore {
 		}
 		route!(
 			fs,
+			graph,
 			inbox,
 			search,
 			editorconfig,

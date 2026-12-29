@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { CoderRow } from './coder.svelte';
-import { groupToolRows } from './toolGroups';
+import { groupToolRows, testSummary } from './toolGroups';
 
 let seq = 0;
 function tool(name: string, args: Record<string, unknown>, result: unknown = {}): CoderRow {
@@ -68,5 +68,19 @@ describe('groupToolRows', () => {
 		]);
 		const bash = items[0];
 		expect(bash?.kind === 'group' && bash.summary.failedCommands).toBe(1);
+	});
+});
+
+describe('testSummary', () => {
+	it('counts Vitest and Cargo results without confusing files with tests', () => {
+		expect(
+			testSummary([
+				tool('bash', {}, { stdout: ' Test Files  2 passed\n      Tests  3 failed | 12 passed (15)' }),
+				tool('bash', {}, { stdout: 'test result: ok. 5 passed; 0 failed; 0 ignored' }),
+			]),
+		).toBe('3 failed · 17 passed');
+	});
+	it('does not claim success from an exit code or a log line', () => {
+		expect(testSummary([tool('bash', {}, { stdout: 'previously 3 passed', exit_code: 0 })])).toBeNull();
 	});
 });

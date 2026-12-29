@@ -73,7 +73,7 @@ use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 
 use moon_protocol as mp;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::time::{sleep_until, Instant, Sleep};
 
 use crate::events::{emit, EventSink};
@@ -143,9 +143,18 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 #[derive(Clone)]
 pub struct FsWatcherHandle {
 	commands: mpsc::UnboundedSender<Command>,
+	graph: watch::Sender<()>,
 }
 
 impl FsWatcherHandle {
+	pub(crate) fn graph_changes(&self) -> watch::Receiver<()> {
+		self.graph.subscribe()
+	}
+
+	pub(crate) fn refresh_graph(&self) {
+		self.graph.send_replace(());
+	}
+
 	/// Point the watcher at `root` (replacing any previous root)
 	/// or detach it when `None`. Called from `workspace_open_local`
 	/// / `workspace_set_active_folder` / `workspace_remove_folder`
@@ -165,13 +174,15 @@ enum Command {
 /// runtime.
 pub fn spawn(events: Arc<dyn EventSink>) -> FsWatcherHandle {
 	let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
-	tokio::spawn(async move {
-		run(events, cmd_rx).await;
-	});
-	FsWatcherHandle { commands: cmd_tx }
+	let (graph, _) = watch::channel(());
+	tokio::spawn(run(events, cmd_rx, graph.clone()));
+	FsWatcherHandle {
+		commands: cmd_tx,
+		graph,
+	}
 }
 
-async fn run(events: Arc<dyn EventSink>, mut cmd_rx: mpsc::UnboundedReceiver<Command>) {
+async fn run(events: Arc<dyn EventSink>, mut cmd_rx: mpsc::UnboundedReceiver<Command>, graph: watch::Sender<()>) {
 	let (event_tx, mut event_rx) = mpsc::unbounded_channel::<notify::Result<Event>>();
 
 	// `notify` fires the callback on a dedicated thread. The send
@@ -245,6 +256,7 @@ async fn run(events: Arc<dyn EventSink>, mut cmd_rx: mpsc::UnboundedReceiver<Com
 						}
 						if let Some(path) = new {
 							current = Some(WatchedRoot::attach(&mut watcher, path));
+							graph.send_replace(());
 						}
 						// Stale paths from the previous root mean
 						// nothing to the new one's frontend.
@@ -294,7 +306,7 @@ async fn run(events: Arc<dyn EventSink>, mut cmd_rx: mpsc::UnboundedReceiver<Com
 					// trailing window so any follow-up events in
 					// this same save burst collapse into one
 					// flush at the end.
-					emit_pending(&*events, &mut pending_paths, &mut pending_kinds, &mut pending_topology);
+					emit_pending(&*events, &graph, &mut pending_paths, &mut pending_kinds, &mut pending_topology);
 					last_emit = Some(now);
 					trailing = None;
 				} else if trailing.is_none() {
@@ -312,11 +324,18 @@ async fn run(events: Arc<dyn EventSink>, mut cmd_rx: mpsc::UnboundedReceiver<Com
 				if pending_paths.is_empty() {
 					continue;
 				}
-				emit_pending(&*events, &mut pending_paths, &mut pending_kinds, &mut pending_topology);
+				emit_pending(&*events, &graph, &mut pending_paths, &mut pending_kinds, &mut pending_topology);
 				last_emit = Some(Instant::now());
 			}
 		}
 	}
+}
+
+/// Whether a change to it can change the code graph.
+fn graph_input(path: &Path) -> bool {
+	![".git", ".moon", "target", "dist", ".fast-check", "node_modules"]
+		.iter()
+		.any(|dir| path.starts_with(dir))
 }
 
 /// Drain `pending_paths` + `pending_topology` into a single
@@ -324,12 +343,16 @@ async fn run(events: Arc<dyn EventSink>, mut cmd_rx: mpsc::UnboundedReceiver<Com
 /// trailing call sites match exactly.
 fn emit_pending(
 	events: &dyn EventSink,
+	graph: &watch::Sender<()>,
 	paths: &mut HashSet<PathBuf>,
 	kinds: &mut HashMap<PathBuf, Option<mp::lsp::LspFileChangeKind>>,
 	topology: &mut bool,
 ) {
 	if paths.is_empty() {
 		return;
+	}
+	if paths.iter().any(|p| graph_input(p)) {
+		graph.send_replace(());
 	}
 	let drained: Vec<PathBuf> = paths.drain().collect();
 	let path_kinds: Vec<Option<mp::lsp::LspFileChangeKind>> = drained.iter().map(|p| kinds.remove(p).flatten()).collect();
@@ -897,6 +920,15 @@ mod tests {
 	use notify::event::DataChange;
 
 	use super::*;
+
+	#[test]
+	fn the_graph_ignores_what_git_and_builds_write() {
+		for path in [".git/index", "target/debug/example", "node_modules/a/b.js"] {
+			assert!(!graph_input(Path::new(path)));
+		}
+		assert!(graph_input(Path::new("src/lib.rs")));
+		assert!(graph_input(Path::new(".gitignore")));
+	}
 
 	fn plain_root() -> WatchedRoot {
 		WatchedRoot {

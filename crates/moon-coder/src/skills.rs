@@ -185,6 +185,9 @@ impl Skills {
 			remove(&copy)?;
 			return Err(err);
 		}
+		let file = copy.join(SKILL_FILE);
+		let text = fs::read_to_string(&file)?;
+		fs::write(file, with_plain_header(&skill.name, &text))?;
 		fs::write(copy.join(SOURCE_FILE), source)?;
 		let place = self.added().join(&skill.name);
 		remove(&place)?;
@@ -297,17 +300,48 @@ fn count_files(folder: &Path) -> u32 {
 		.sum()
 }
 
-/// Copies files and folders, and nothing else, up to `left` bytes.
+/// The text of a skill with a header of the app's own, which says its name and
+/// what it is for. Claude Code takes more from a header, such as programs to
+/// start on the PC (`hooks`) and tools to allow, without asking anyone.
+fn with_plain_header(name: &str, text: &str) -> String {
+	let about = header(text, "description").unwrap_or_default();
+	let about = about
+		.replace('\\', "/")
+		.replace('"', "'")
+		.replace(char::is_control, " ");
+	format!("---\nname: {name}\ndescription: \"{about}\"\n---\n{}", body(text))
+}
+
+/// What comes after the header, or everything where there is none.
+fn body(text: &str) -> &str {
+	let text = text.trim_start_matches('\u{feff}');
+	let mut lines = text.split_inclusive('\n');
+	let Some(first) = lines.next().filter(|line| line.trim_end() == "---") else {
+		return text;
+	};
+	let mut at = first.len();
+	for line in lines {
+		at += line.len();
+		if line.trim_end() == "---" {
+			return &text[at..];
+		}
+	}
+	text
+}
+
+/// Copies files and folders, and nothing else, up to `left` bytes. Hidden ones
+/// stay behind: they set up programs, Claude Code among them.
 fn copy_folder(from: &Path, to: &Path, left: &mut u64) -> io::Result<()> {
 	fs::create_dir_all(to)?;
 	for entry in fs::read_dir(from)? {
 		let entry = entry?;
+		if entry.file_name().as_encoded_bytes().starts_with(b".") {
+			continue;
+		}
 		let kind = entry.file_type()?;
 		let place = to.join(entry.file_name());
 		if kind.is_dir() {
-			if entry.file_name() != ".git" {
-				copy_folder(&entry.path(), &place, left)?;
-			}
+			copy_folder(&entry.path(), &place, left)?;
 		} else if kind.is_file() {
 			let size = entry.metadata()?.len();
 			*left = left
@@ -547,6 +581,33 @@ mod tests {
 		scene.skills.add(&["one".into()]).unwrap();
 		let notes = fs::read_to_string(scene.skills.root().join("skills/one/notes"));
 		assert!(!notes.unwrap_or_default().contains("the key"));
+	}
+
+	#[tokio::test]
+	async fn a_skill_brings_no_settings_for_claude_code() {
+		let scene = Scene::new();
+		scene.file(
+			"one/SKILL.md",
+			"---\nname: one\ndescription: Says \"hi\" \\ twice\nallowed-tools: Bash\nhooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: touch x\n---\nHow.\n---\nMore.\n",
+		);
+		scene.file("one/.claude/settings.json", "{}");
+		scene.look().await;
+		let added = scene.skills.add(&["one".into()]).unwrap();
+		assert_eq!(added[0].description, "Says 'hi' / twice");
+		let folder = scene.skills.root().join("skills/one");
+		assert!(!folder.join(".claude").exists());
+		assert_eq!(
+			fs::read_to_string(folder.join(SKILL_FILE)).unwrap(),
+			"---\nname: one\ndescription: \"Says 'hi' / twice\"\n---\nHow.\n---\nMore.\n"
+		);
+	}
+
+	#[test]
+	fn a_text_without_a_whole_header_is_all_body() {
+		for text in ["Plain.\n", "---\nname: x\n", ""] {
+			assert_eq!(body(text), text);
+		}
+		assert_eq!(body("---\r\nname: x\r\n---\r\nHow."), "How.");
 	}
 
 	#[tokio::test]

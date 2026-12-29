@@ -185,6 +185,7 @@ pub async fn get_model_settings(coder: &CoderHandle, ctx: &SettingsContext) -> R
 	// Resolve before the fields move out of `models` below.
 	let resolved_standard_model = models.standard().to_owned();
 	let resolved_standard_supports_images = models.standard_supports_images();
+	let defaults = models.shipped.on(&models.providers);
 	Ok(CoderModelSettings {
 		standard_model: models.standard,
 		cheap_model: models.cheap,
@@ -201,6 +202,7 @@ pub async fn get_model_settings(coder: &CoderHandle, ctx: &SettingsContext) -> R
 		subagent_model: models.subagent_model,
 		model_list: Some(model_list),
 		job_models: Some(models.job_models),
+		defaults: Some(defaults),
 		resolved_standard_model,
 		resolved_standard_supports_images,
 	})

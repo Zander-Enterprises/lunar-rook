@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::browser_tabs::BrowserTabRegistry;
 use crate::error::CoderError;
+use crate::graph::CodeGraphs;
 use crate::inference::ToolDefinition;
 use crate::mcp::{McpManager, McpMount, McpRoot, McpSpawnKind, McpSpawnTarget};
 use crate::sandbox::{has_its_own, WorkspaceSandbox};
@@ -147,6 +148,8 @@ pub enum HostQuestion<'a> {
 	Command(&'a str),
 	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
+	/// Send this project's text to a cloud model (ADR 0154).
+	Cloud { project: &'a str, service: &'a str },
 	/// Change the file at this path, which agents take their instructions
 	/// or settings from (ADR 0144).
 	AgentFile(&'a str),
@@ -157,6 +160,7 @@ impl<'a> HostQuestion<'a> {
 	pub fn text(self) -> &'a str {
 		match self {
 			HostQuestion::Command(text) | HostQuestion::Write(text) | HostQuestion::AgentFile(text) => text,
+			HostQuestion::Cloud { project, .. } => project,
 		}
 	}
 }
@@ -1292,6 +1296,25 @@ pub struct ToolRegistry {
 	pub(crate) sandbox: WorkspaceSandbox,
 	/// The skills every agent has (ADR 0151).
 	pub(crate) skills: Skills,
+	/// What uses what in a project, where the user wants that (ADR 0158).
+	pub(crate) graphs: CodeGraphs,
+}
+
+pub(crate) fn code_graph_definition() -> ToolDefinition {
+	ToolDefinition::function(
+		"code_graph",
+		"Where a function, type or file of this project is, what uses it and what it uses, as `{ matches: [{ is, used_by, uses }], found }`. Cheaper than reading files to see what a change affects. The index can lag behind edits of the last seconds, so check against the source before you change something. Works only in projects the user turned the graph on for.",
+		json!({
+			"type": "object",
+			"properties": {
+				"name": {
+					"type": "string",
+					"description": "A name such as `load_settings`, or a file's path below the project."
+				}
+			},
+			"required": ["name"]
+		}),
+	)
 }
 
 impl ToolRegistry {
@@ -1305,6 +1328,8 @@ impl ToolRegistry {
 	) -> Self {
 		// Beside the workspaces, since they belong to none of them.
 		let skills = workspaces_dir.with_file_name("skills").into_std_path_buf();
+		let graphs = workspaces_dir.with_file_name("graphs").into_std_path_buf();
+		let sandbox = WorkspaceSandbox::showing(skills.clone());
 		Self {
 			workspaces,
 			workspaces_dir,
@@ -1314,7 +1339,8 @@ impl ToolRegistry {
 			terminals,
 			browser_tabs: Arc::new(BrowserTabRegistry::new()),
 			models,
-			sandbox: WorkspaceSandbox::showing(skills.clone()),
+			graphs: CodeGraphs::new(graphs, sandbox.clone()),
+			sandbox,
 			skills: Skills::new(skills),
 		}
 	}
@@ -1463,6 +1489,38 @@ impl ToolRegistry {
 		cx: &ToolContext,
 		tool: &'static str,
 	) -> Result<ResolvedTarget, CoderError> {
+		let target = self.find_target(raw, cx, tool).await?;
+		// Where it really is: a link or a `..` can lead into another project.
+		let place = real_place(&match &target {
+			ResolvedTarget::InWorkspace { folder, relative } => Utf8Path::new(&folder.folder.path).join(relative),
+			ResolvedTarget::OutOfWorkspace { abs_path } => abs_path.clone(),
+		});
+		if self.is_apps_own(&place) {
+			return Err(CoderError::tool_failed(
+				tool,
+				"this folder holds the app's own chats, notes and permissions, which agents don't get to see",
+			));
+		}
+		let folders = self.workspaces.folders().await;
+		if let Some((folder, _)) = match_bound_folder_root(&folders, &place) {
+			crate::cloud::ask_to_show(crate::cloud::project_of(&folder.folder))?;
+		}
+		Ok(target)
+	}
+
+	/// Whether a file is among the app's own, except the skills, which agents
+	/// are told to read.
+	fn is_apps_own(&self, place: &Utf8Path) -> bool {
+		if self.workspaces_dir.file_name() != Some("workspaces") {
+			return false;
+		}
+		let Some(own) = self.workspaces_dir.parent().map(real_place) else {
+			return false;
+		};
+		place.starts_with(&own) && !place.starts_with(own.join("skills"))
+	}
+
+	async fn find_target(&self, raw: &str, cx: &ToolContext, tool: &'static str) -> Result<ResolvedTarget, CoderError> {
 		let folders = self.workspaces.folders().await;
 		let active_name = cx.folder.folder.name.as_str();
 		let path = Utf8Path::new(raw);
@@ -1887,6 +1945,9 @@ impl ToolRegistry {
 				}),
 			),
 		];
+		if self.graphs.is_used() {
+			defs.push(code_graph_definition());
+		}
 		if self.web.has_tavily_key() {
 			defs.push(ToolDefinition::function(
 				"web_search",
@@ -2721,6 +2782,7 @@ impl ToolRegistry {
 			"read_file" => self.read_file(args, cx).await,
 			"list_dir" => self.list_dir(args, cx).await,
 			"grep" => self.grep(args, cx).await,
+			"code_graph" => self.code_graph(args, &cx.folder).await,
 			// `bash` deliberately is *not* mode-gated: a Research
 			// sub-agent gets to run inspection commands (`git log`,
 			// `cargo check`, `pytest --collect-only`, …). The
@@ -2895,6 +2957,15 @@ impl ToolRegistry {
 		}))
 	}
 
+	/// Answers from the index of the chat's project (ADR 0158).
+	pub(crate) async fn code_graph(&self, args: &Value, folder: &WorkspaceFolderEntry) -> Result<Value, CoderError> {
+		let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
+		if name.trim().is_empty() {
+			return Err(CoderError::invalid_args("code_graph", "`name` is missing"));
+		}
+		self.graphs.answer(folder, name).await
+	}
+
 	async fn grep(&self, args: &Value, cx: &ToolContext) -> Result<Value, CoderError> {
 		#[derive(Deserialize)]
 		struct GrepArgs {
@@ -2944,6 +3015,22 @@ impl ToolRegistry {
 			"count": result.hits.len(),
 			"truncated": result.truncated,
 		}))
+	}
+
+	/// Whether a program in the sandbox may write the file at the absolute `path`
+	/// without asking: it is in an open project and not one that agents take
+	/// instructions from, or it is the sandbox's own.
+	pub(crate) async fn sandbox_writes_freely(&self, path: &Utf8Path) -> bool {
+		let folders = self.workspaces.folders().await;
+		let Some((folder, below)) = match_bound_folder_root(&folders, path) else {
+			return has_its_own(path);
+		};
+		let policy = Policy::new(|name| std::env::var_os(name));
+		let verdict = policy.and_then(|policy| {
+			let policy = policy.asking_about_agent_files();
+			policy.judge_write_in_project(Path::new(&folder.folder.path), &below)
+		});
+		matches!(verdict, Ok(ProjectWrite::Write(_)))
 	}
 
 	/// Gets the gate's pass for a write another program will make on the
@@ -2997,6 +3084,42 @@ impl ToolRegistry {
 			WriteTarget::OutsideOnHost(abs_path)
 		};
 		Ok((write_pass(tool, cx, target, tool_call_id, cancel).await?, in_container))
+	}
+
+	/// Writes for a program that can't itself, such as OpenCode in the sandbox:
+	/// `text` in place of `seen`, which is what the program knows of the file,
+	/// `None` for one that it takes for new. Asks where `write_file` does.
+	pub(crate) async fn write_seen_file(
+		&self,
+		path: &Utf8Path,
+		seen: Option<&str>,
+		text: &str,
+		cx: &ToolContext,
+		cancel: &CancellationToken,
+	) -> Result<(), CoderError> {
+		const TOOL: &str = "write_file";
+		let unseen = || {
+			let why = "the file holds something else than what you worked from, so writing would lose it. Ask the user what they want";
+			CoderError::tool_failed(TOOL, why)
+		};
+		// Before the question, and again after it: a card can stay open for long.
+		if !holds(path, seen) {
+			return Err(unseen());
+		}
+		self.resolve_target(path.as_str(), cx, TOOL).await?;
+		let call_id = uuid::Uuid::new_v4().to_string();
+		// Judged, compared and written is this very path on the PC, never one in a
+		// workspace container.
+		self.host_write_pass(TOOL, path, cx, &call_id, cancel).await?;
+		if !holds(path, seen) {
+			return Err(unseen());
+		}
+		let folders = self.workspaces.folders().await;
+		match match_bound_folder_root(&folders, path) {
+			Some((folder, below)) => folder.host.write_file(Utf8Path::new(&below), text).await?,
+			None => moon_core::write_host_file(path, text).await?,
+		};
+		Ok(())
 	}
 
 	async fn write_file(
@@ -4373,6 +4496,34 @@ fn parse_browser_url(tool: &'static str, raw: &str) -> Result<String, CoderError
 pub(crate) const BASH_TARGET_HOST: &str = "host";
 pub(crate) const BASH_TARGET_CONTAINER: &str = "container";
 pub(crate) const BASH_TARGET_SANDBOX: &str = "sandbox";
+
+/// Whether the file at `path` holds `text`, or is not there if that is `None`.
+/// Line breaks may differ, as programs change them when they read.
+fn holds(path: &Utf8Path, text: Option<&str>) -> bool {
+	let plain = |text: &str| text.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+	// Not a pipe or a device, which could keep this waiting.
+	if path.exists() && !path.is_file() {
+		return false;
+	}
+	match (std::fs::read_to_string(path), text) {
+		(Ok(there), Some(text)) => plain(&there) == plain(text),
+		(Err(err), None) => err.kind() == std::io::ErrorKind::NotFound,
+		_ => false,
+	}
+}
+
+/// The full name of `path` with every link followed, as far as it exists.
+fn real_place(path: &Utf8Path) -> Utf8PathBuf {
+	for above in path.ancestors() {
+		if let Ok(real) = above.canonicalize_utf8() {
+			return match path.strip_prefix(above) {
+				Ok(below) if !below.as_str().is_empty() => real.join(below),
+				_ => real,
+			};
+		}
+	}
+	path.to_owned()
+}
 
 /// Find every byte-offset at which `needle` appears in `haystack`.
 /// Used by `edit_file` to (a) detect zero-match / multi-match cases
@@ -6423,6 +6574,35 @@ mod tests {
 
 			tools.slack().set_token_for_tests(None);
 			assert!(slack_tools(&tools).is_empty());
+		}
+
+		#[tokio::test]
+		async fn a_cloud_models_agent_reads_no_project_the_user_has_not_allowed() {
+			use crate::cloud::{sending, CloudProjects, Source};
+
+			let (paths, _dirs, _terminals, tools) = harness(2).await;
+			for path in &paths {
+				std::fs::write(path.join("a.txt"), "words").unwrap();
+			}
+			let cx = cx_for(&tools, 0).await;
+			let list = TempDir::new().unwrap();
+			let cloud = CloudProjects::new(list.path().join("list.json"));
+			let from = Source::Project(paths[0].to_string());
+			let read = |of: usize| {
+				let args = serde_json::json!({ "path": paths[of].join("a.txt") });
+				let (tools, cx) = (&tools, &cx);
+				async move { tools.read_file(&args, cx).await.map_err(|err| err.to_string()) }
+			};
+			let to_cloud = |of| sending(from.clone(), Some(cloud.clone()), read(of));
+			assert!(to_cloud(0).await.is_ok(), "the chat's own project");
+			let refused = to_cloud(1).await.unwrap_err();
+			assert!(refused.contains("hasn't allowed"), "{refused}");
+			assert!(
+				sending(from.clone(), None, read(1)).await.is_ok(),
+				"a model of their own"
+			);
+			cloud.allow(paths[1].as_str()).unwrap();
+			assert!(to_cloud(1).await.is_ok(), "allowed since");
 		}
 
 		#[tokio::test]

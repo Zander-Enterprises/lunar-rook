@@ -2,6 +2,7 @@
 // building again never touches the copy that is running.
 //
 // Usage: bun run build:bin && bun run install:app
+// A release has this script beside the program, and `install.sh` runs it.
 //
 // Each install gets a folder of its own under ~/.local/lib/lunar-rook, and
 // `current` points at the newest. A running copy keeps its own files; it is
@@ -13,10 +14,12 @@ import {
 	existsSync,
 	mkdirSync,
 	readdirSync,
+	readFileSync,
 	readlinkSync,
 	renameSync,
 	rmSync,
 	symlinkSync,
+	writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -27,7 +30,9 @@ const PARTS = ['moon-desktop', 'moon-bridge', 'bridge', 'companion', 'notes', 'L
 const KEPT = 2;
 const VERSION = /^\d{8}T\d{6}$/;
 
-const built = join(dirname(dirname(fileURLToPath(import.meta.url))), 'target/release');
+const here = dirname(fileURLToPath(import.meta.url));
+const isRelease = existsSync(join(here, 'moon-desktop'));
+const built = isRelease ? here : join(dirname(here), 'target/release');
 const home = join(homedir(), '.local/lib/lunar-rook');
 
 if (!existsSync(join(built, 'moon-desktop'))) {
@@ -60,7 +65,36 @@ const older = readdirSync(home)
 for (const name of older.slice(KEPT).filter((old) => !inUse.has(old))) {
 	rmSync(join(home, name), { recursive: true });
 }
+addToLauncher();
 console.log(`Installed ${target}`);
+
+/** Unless the user has an entry for it, whatever its name. */
+function addToLauncher() {
+	const program = join(link, 'moon-desktop');
+	const share = process.env.XDG_DATA_HOME || join(homedir(), '.local/share');
+	const entries = join(share, 'applications');
+	mkdirSync(entries, { recursive: true });
+	const isThere = readdirSync(entries)
+		.filter((name) => name.endsWith('.desktop') && existsSync(join(entries, name)))
+		.some((name) => readFileSync(join(entries, name), 'utf8').includes(program));
+	if (!isRelease || isThere) {
+		return;
+	}
+	const icons = join(share, 'icons/hicolor/256x256/apps');
+	mkdirSync(icons, { recursive: true });
+	cpSync(join(built, 'rook-ide.png'), join(icons, 'rook-ide.png'));
+	const entry = [
+		'[Desktop Entry]',
+		'Type=Application',
+		'Name=Rook IDE',
+		`Exec="${program}"`,
+		'Icon=rook-ide',
+		'Terminal=false',
+		'StartupWMClass=moon-desktop',
+		'Categories=Development;IDE;',
+	];
+	writeFileSync(join(entries, 'rook-ide.desktop'), `${entry.join('\n')}\n`);
+}
 
 /** Installs a running program was started from. */
 function versionsInUse() {

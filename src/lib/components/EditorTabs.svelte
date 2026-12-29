@@ -5,7 +5,9 @@
 	import { inbox } from '../inbox.svelte';
 	import { ipc } from '../ipc';
 	import { isCommitPath } from '../util/commitPath';
+	import { isGraphPath } from '../util/graphPath';
 	import { isInboxPath } from '../util/inboxPath';
+	import GraphIcon from './icons/GraphIcon.svelte';
 	import { isMarkdownPath } from '../util/markdown';
 	import { isIssuePath, parseIssuePath } from '../util/issuePath';
 	import { isPrPath, parsePrPath } from '../util/prPath';
@@ -16,6 +18,7 @@
 	import InboxIcon from './icons/InboxIcon.svelte';
 	import RevertIcon from './icons/RevertIcon.svelte';
 	import { formatError } from '../protocol';
+	import { coder } from '../coder.svelte';
 	import { palette } from '../commands.svelte';
 
 	type Props = { side: SplitSide };
@@ -710,6 +713,33 @@
 			</div>
 		{/each}
 	</div>
+	{#if side === 'left'}
+		<div class="panel-controls">
+			<button
+				title="Toggle files"
+				aria-label="Toggle files"
+				aria-pressed={workspace.sidePanelVisible}
+				onclick={() => workspace.toggleSidePanel()}
+				><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2" /><path d="M8 3v14" /></svg></button
+			>
+			<button title="Command palette (Ctrl K)" aria-label="Command palette" onclick={() => palette.show('commands', '')}
+				><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="6" /><path d="m13 13 5 5" /></svg></button
+			>
+			<button
+				title="Code graph"
+				aria-label="Code graph"
+				aria-pressed={activePath !== null && isGraphPath(activePath)}
+				onclick={() => workspace.openGraphTab()}><GraphIcon size={16} /></button
+			>
+			<button
+				title="Toggle chat"
+				aria-label="Toggle chat"
+				aria-pressed={coder.panelVisible}
+				onclick={() => coder.togglePanel()}
+				><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2" /><path d="M12 3v14" /></svg></button
+			>
+		</div>
+	{/if}
 	<button type="button" class="new-tab" title="New file or browser tab" aria-label="New tab" onclick={openNewMenu}>
 		+
 	</button>
@@ -757,7 +787,7 @@
 					</button>
 				{/if}
 			{/if}
-			{#if currentView === 'diff' || activeIsStackedDiff}
+			{#if (currentView === 'diff' && !workspace.reviewingSelection(activeFile)) || activeIsStackedDiff}
 				<button
 					type="button"
 					class="view-btn"
@@ -785,6 +815,30 @@
 </div>
 
 <style>
+	.panel-controls {
+		display: flex;
+		align-items: center;
+	}
+	.panel-controls button {
+		background: none;
+		color: var(--m-fg-muted);
+		border: 0;
+		padding: 5px;
+		cursor: pointer;
+		display: flex;
+	}
+	.panel-controls button:hover,
+	.panel-controls button[aria-pressed='true'] {
+		color: var(--m-fg);
+	}
+	.panel-controls svg {
+		width: 16px;
+		height: 16px;
+		fill: none;
+		stroke: currentColor;
+		stroke-width: 1.5;
+	}
+
 	.strip {
 		display: flex;
 		align-items: stretch;

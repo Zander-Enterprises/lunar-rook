@@ -15,7 +15,7 @@
 	let { onPickFolder }: Props = $props();
 
 	let projectsPane: HTMLDivElement | undefined = $state();
-	const onChat = $derived(screen.current === 'chat');
+	const onChat = $derived(screen.isChat);
 	const changeCount = $derived(workspace.scmFilterPaths.length);
 
 	// Keep the active project in view when it changes from elsewhere
@@ -100,7 +100,9 @@
 						<ScmPanel />
 					{/key}
 				</div>
-				<FilesPanel />
+				<div class="files" class:hidden={workspace.scmFilterOn && workspace.canSelectChanges}>
+					<FilesPanel />
+				</div>
 			</div>
 			{#if onChat}
 				<div class="layer">
@@ -185,6 +187,18 @@
 		overflow-y: auto;
 		scrollbar-width: thin;
 	}
+	.git:has(:global(.checklist)) {
+		flex: 1;
+		max-height: none;
+		min-height: 0;
+	}
+	.files {
+		display: flex;
+		flex: 1;
+		min-height: 0;
+		flex-direction: column;
+	}
+	.files.hidden,
 	.git.hidden {
 		display: none;
 	}

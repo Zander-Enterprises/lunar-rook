@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
+use crate::cloud::Source;
 use crate::error::CoderError;
 use crate::event::CoderEvent;
 use crate::prompts::{PromptOutcome, PromptResponse};
@@ -47,7 +48,7 @@ impl ChatGrants {
 		match kind {
 			Kind::Command => self.commands,
 			Kind::Write => self.writes,
-			Kind::AgentFile => false,
+			Kind::AgentFile | Kind::Cloud => false,
 		}
 	}
 
@@ -55,7 +56,7 @@ impl ChatGrants {
 		match kind {
 			Kind::Command => self.commands = true,
 			Kind::Write => self.writes = true,
-			Kind::AgentFile => {}
+			Kind::AgentFile | Kind::Cloud => {}
 		}
 	}
 }
@@ -68,6 +69,8 @@ enum Kind {
 	/// Always asked: an agent that may change its own instructions could
 	/// lift its other limits.
 	AgentFile,
+	/// Asked once for a project; the yes is kept with the project.
+	Cloud,
 }
 
 impl From<HostQuestion<'_>> for Kind {
@@ -76,6 +79,7 @@ impl From<HostQuestion<'_>> for Kind {
 			HostQuestion::Command(_) => Kind::Command,
 			HostQuestion::Write(_) => Kind::Write,
 			HostQuestion::AgentFile(_) => Kind::AgentFile,
+			HostQuestion::Cloud { .. } => Kind::Cloud,
 		}
 	}
 }
@@ -92,6 +96,51 @@ pub(crate) fn owner_asker(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sin
 		rt: rt.clone(),
 		sink: sink.clone(),
 	}))
+}
+
+/// Asks the owner before the first text of a project goes to a cloud model, and
+/// keeps a yes for the project (ADR 0154).
+pub(super) async fn allow_cloud(
+	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
+	source: &Source,
+	service: &str,
+	cancel: &CancellationToken,
+) -> Result<(), CoderError> {
+	let cloud = state.inference.cloud();
+	let Source::Project(project) = source else {
+		return Ok(());
+	};
+	// The other projects it has read from go along with every request.
+	let shown = rt.shown.list();
+	let missing = std::iter::once(project)
+		.chain(&shown)
+		.filter(|project| !cloud.allows(project));
+	for project in missing {
+		ask_for_cloud(state, rt, sink, project, service, cancel).await?;
+	}
+	Ok(())
+}
+
+async fn ask_for_cloud(
+	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
+	project: &str,
+	service: &str,
+	cancel: &CancellationToken,
+) -> Result<(), CoderError> {
+	let question = HostQuestion::Cloud { project, service };
+	let asker = OwnerAsker {
+		state: state.clone(),
+		rt: rt.clone(),
+		sink: sink.clone(),
+	};
+	if !asker.ask("cloud", "cloud", question, cancel).await? {
+		return Err(CoderError::CloudNotAllowed);
+	}
+	state.inference.cloud().allow(project)
 }
 
 struct OwnerAsker {
@@ -212,6 +261,14 @@ fn card(tool: &str, question: HostQuestion<'_>) -> Value {
 			None,
 			"Don't change it",
 		),
+		HostQuestion::Cloud { project, service } => (
+			format!(
+				"May this project's text go to {service}? That is this chat and whatever the agent reads while it works. A yes counts for every cloud model you use in this project, until you take it back under Model settings > Accounts.\n\n{project}"
+			),
+			"Allow for this project",
+			None,
+			"Don't send anything",
+		),
 	};
 	let mut options = vec![json!({ "id": YES, "label": yes })];
 	options.extend(for_chat.map(|label| json!({ "id": YES_FOR_CHAT, "label": label })));
@@ -248,8 +305,8 @@ fn owners_answer(outcome: Option<&PromptOutcome>, kind: Kind) -> Answer {
 	}
 	match answer.selected.as_slice() {
 		[picked] if picked == YES => Answer::Yes,
-		// Not offered for an agent file, so not taken for one either.
-		[picked] if picked == YES_FOR_CHAT && kind != Kind::AgentFile => Answer::YesForChat,
+		// Taken only where it is offered.
+		[picked] if picked == YES_FOR_CHAT && matches!(kind, Kind::Command | Kind::Write) => Answer::YesForChat,
 		_ => Answer::No,
 	}
 }
@@ -282,6 +339,7 @@ mod tests {
 		let for_chat = answered(QUESTION, &[YES_FOR_CHAT], "");
 		assert_eq!(answer_to(&for_chat), Answer::YesForChat);
 		assert_eq!(owners_answer(Some(&for_chat), Kind::AgentFile), Answer::No);
+		assert_eq!(owners_answer(Some(&for_chat), Kind::Cloud), Answer::No);
 		assert_eq!(
 			answer_to(&answered(QUESTION, &[YES_FOR_CHAT, NO], "")),
 			Answer::No,

@@ -2,10 +2,11 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { SvelteSet } from 'svelte/reactivity';
 	import type { Attachment } from 'svelte/attachments';
+	import { getCurrentWebview } from '@tauri-apps/api/webview';
 	import { confirm } from '@tauri-apps/plugin-dialog';
 	import { readImage } from '@tauri-apps/plugin-clipboard-manager';
 	import { coder, compactionProgressLabel, type CoderRow, type SubagentSummary } from '../coder.svelte';
-	import { groupToolRows, type TranscriptItem } from '../toolGroups';
+	import { groupToolRows, testSummary, type TranscriptItem } from '../toolGroups';
 	import {
 		goToSessionBranch,
 		openSessionTrace,
@@ -42,8 +43,9 @@
 	import { hintFor, isHuggingFaceHost, parseHttpError } from '../coderError';
 	import ToolBodyWebSearch from './ToolBodyWebSearch.svelte';
 	import ToolBodyWriteFile from './ToolBodyWriteFile.svelte';
+	import CommitContext from './CommitContext.svelte';
 	import ToolImages from './ToolImages.svelte';
-	import { withoutToolImages } from './toolBodyHelpers';
+	import { openToolPath, withoutToolImages } from './toolBodyHelpers';
 	import TerminalTargetIcon from './TerminalTargetIcon.svelte';
 	import ContextRing from './ContextRing.svelte';
 	import OpenRouterKeyMeter from './OpenRouterKeyMeter.svelte';
@@ -84,6 +86,91 @@
 	import { textInputUndo } from '../actions/textInputUndo';
 
 	let scrollEl: HTMLDivElement | undefined = $state();
+	let dragOver = $state(false);
+	async function attachPaths(paths: string[], external: boolean) {
+		const session = coder.currentSession;
+		const root = workspace.activeFolderPath;
+		for (const name of paths) {
+			if (session !== coder.currentSession || root !== workspace.activeFolderPath) {
+				return;
+			}
+			const path = external && root && name.startsWith(root + '/') ? name.slice(root.length + 1) : name;
+			const host = external && path === name;
+			try {
+				if (/\.(?:png|jpg|jpeg|gif|webp)$/i.test(path)) {
+					const url = await ipc.fs.readPreviewHost(host ? path : root + '/' + path);
+					const blob = await (await fetch(url)).blob();
+					if (session !== coder.currentSession || root !== workspace.activeFolderPath) {
+						return;
+					}
+					const result = await coder.addImageAttachment(blob, baseName(path));
+					if (!result.ok) {
+						workspace.flash(result.reason);
+					}
+					continue;
+				}
+				const file = await (host ? ipc.fs.readFileHost(path) : ipc.fs.readFile(path));
+				if (session !== coder.currentSession || root !== workspace.activeFolderPath) {
+					return;
+				}
+				if (file.is_binary || file.text.length > 200_000) {
+					workspace.flash('Drop a text file up to 200,000 characters or an image.');
+					continue;
+				}
+				coder.addAttachmentFromSelection({
+					path,
+					text: file.text,
+					startLine: 1,
+					endLine: file.text.split('\n').length,
+				});
+			} catch (error) {
+				workspace.flash(`Could not attach ${baseName(path)}: ${formatError(error)}`);
+			}
+		}
+	}
+	const dropZone: Attachment<HTMLElement> = (node) => {
+		const over = (event: DragEvent) => {
+			if (!event.dataTransfer?.types.some((t) => t === 'application/x-moon-file' || t === 'application/x-moon-tab')) {
+				return;
+			}
+			event.preventDefault();
+			dragOver = true;
+		};
+		const leave = () => {
+			dragOver = false;
+		};
+		const drop = (event: DragEvent) => {
+			leave();
+			const path =
+				event.dataTransfer?.getData('application/x-moon-file') || event.dataTransfer?.getData('application/x-moon-tab');
+			if (!path) {
+				return;
+			}
+			event.preventDefault();
+			void attachPaths([path], false);
+		};
+		node.addEventListener('dragover', over);
+		node.addEventListener('dragleave', leave);
+		node.addEventListener('drop', drop);
+		const listener = getCurrentWebview().onDragDropEvent(({ payload }) => {
+			if (!node.isConnected || payload.type === 'leave') {
+				leave();
+				return;
+			}
+			const { x, y } = payload.position.toLogical(window.devicePixelRatio);
+			const inside = node.contains(document.elementFromPoint(x, y));
+			dragOver = inside && payload.type !== 'drop';
+			if (inside && payload.type === 'drop') {
+				void attachPaths(payload.paths, true);
+			}
+		});
+		return () => {
+			node.removeEventListener('dragover', over);
+			node.removeEventListener('dragleave', leave);
+			node.removeEventListener('drop', drop);
+			void listener.then((unlisten) => unlisten());
+		};
+	};
 	let composer: HTMLTextAreaElement | undefined = $state();
 
 	// Whether the model-picker popover is currently mounted. Local
@@ -100,6 +187,13 @@
 		modelSettingsKind = kind;
 		modelSettingsOpen = true;
 	}
+
+	$effect(() => {
+		if (coder.settingsWanted !== null) {
+			openModelSettings(coder.settingsWanted);
+			coder.settingsWanted = null;
+		}
+	});
 
 	async function connect(run: () => Promise<void>): Promise<void> {
 		connecting = true;
@@ -2500,7 +2594,7 @@
 		if (s.failedCommands > 0) {
 			return `${s.failedCommands} failed`;
 		}
-		return 'ok';
+		return testSummary(item.rows) ?? 'ok';
 	}
 
 	function toolGroupElapsed(item: ToolGroupItem): number {
@@ -2800,6 +2894,10 @@
 		// + nav-history bookkeeping (same path Ctrl/Cmd-click
 		// goto-definition takes), so Alt+Left after the chip click
 		// returns to wherever the user was.
+		if (attachment.path.startsWith('/') || /^[a-z]:[\\/]/i.test(attachment.path)) {
+			await workspace.openHostFile(attachment.path);
+			return;
+		}
 		await workspace.jumpTo(attachment.path, { line: attachment.startLine - 1, character: 0 });
 	}
 
@@ -3226,6 +3324,7 @@
 				</button>
 			{/if}
 		</div>
+		<CommitContext />
 		<div class="composer">
 			<ActivityLine />
 			<CoderPlanStrip />
@@ -3451,7 +3550,7 @@
 				</div>
 			{/if}
 			<!-- One rounded box holds the prompt and its action row. -->
-			<div class="composer-box">
+			<div class="composer-box" class:dragOver {@attach dropZone}>
 				<textarea
 					bind:this={composer}
 					use:textInputUndo
@@ -3460,8 +3559,8 @@
 						: coder.busy
 							? 'Steer the running turn (Enter to send, Esc to stop)…'
 							: coder.attachments.length > 0
-								? 'Ask about the attached selection…'
-								: `Ask ${coder.currentModelName ?? 'the coder'}… (@ to attach a file, paste images)`}
+								? 'Ask about the attachments…'
+								: `Ask ${coder.currentModelName ?? 'the coder'}… (@ to attach a file, drop files or paste images)`}
 					rows="3"
 					onkeydown={onComposerKey}
 					oninput={onComposerInput}
@@ -3811,11 +3910,19 @@
 			</span>
 		</button>
 		{#if open}
-			{#if item.group === 'files' && s.files.length > 1}
+			{#if item.group === 'files' && s.files.length > 0}
 				<ul class="tool-group-files">
 					{#each s.files as file (file.path)}
 						<li>
-							<span class="tool-group-file" title={file.path}>{file.path}</span>
+							<button
+								type="button"
+								class="tool-group-file"
+								title={file.path}
+								onclick={() => {
+									workspace.setDiffMode(file.path, file.edited || file.written);
+									void openToolPath(file.path);
+								}}>{file.path}</button
+							>
 							{#if file.added > 0 || file.removed > 0}
 								<span class="add">+{file.added}</span> <span class="del">−{file.removed}</span>
 							{:else if file.read && !file.edited && !file.written}
@@ -4099,7 +4206,7 @@
 		<div class="row tool ask-user" class:err={row.isError}>
 			<div class="ask-user-header">
 				<span class="tool-dot" class:running={!row.hasResult} class:err={row.isError} aria-hidden="true"></span>
-				<span class="tool-name">ask_user</span>
+				<span class="tool-name">{row.id.startsWith('host-command:') ? 'Permission request' : 'Question'}</span>
 				<span class="tool-status">{!row.hasResult ? 'waiting for you…' : row.isError ? 'error' : 'done'}</span>
 			</div>
 			<ToolBodyAskUser args={row.args} result={row.result} hasResult={row.hasResult} callId={row.id} />
@@ -4166,7 +4273,7 @@
 										? `detached · exit ${row.bgStatus.exitCode ?? '?'}`
 										: row.bgStatus?.state === 'killed'
 											? 'detached · killed'
-											: 'ok'}</span
+											: (testSummary([row]) ?? 'ok')}</span
 					>
 					<!-- Live elapsed counter while running, precise
 						 final duration once the tool settles. Reads
@@ -4404,12 +4511,13 @@
 							<!-- mcp_call screenshots land in this generic
 							     branch; render the pixels and strip the
 							     base64-bearing key from the JSON dump. -->
-							<ToolImages result={row.result} />
+
 							<pre class="block">{fmtArgs(withoutToolImages(row.result))}</pre>
 						{/if}
 					{/if}
 				{/if}
 			</details>
+			{#if row.hasResult}<ToolImages result={row.result} />{/if}
 			{#if subagent !== null}
 				<!-- Collapsed sub-agent / worker card. Renders
 					 inline under the parent's `task` / `spawn_worker`
@@ -5861,6 +5969,11 @@
 		gap: var(--m-space-2);
 	}
 	.tool-group-file {
+		cursor: pointer;
+		background: none;
+		border: 0;
+		color: inherit;
+		padding: 0;
 		min-width: 0;
 		overflow: hidden;
 		white-space: nowrap;
@@ -6093,6 +6206,20 @@
 	}
 	/* The prompt and its action row share one filled box; its edge shows
 	   only with the focus. */
+	.composer-box.dragOver {
+		position: relative;
+	}
+	.composer-box.dragOver::after {
+		content: 'Drop files or images to attach';
+		position: absolute;
+		inset: 3px;
+		border-radius: var(--m-radius-lg);
+		border: 1px dashed var(--m-accent);
+		display: grid;
+		place-items: center;
+		background: var(--m-bg-2);
+		pointer-events: none;
+	}
 	.composer-box {
 		display: flex;
 		flex-direction: column;

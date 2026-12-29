@@ -340,6 +340,8 @@ pub struct Subagent {
 	/// of silently auto-routing delegated commands into a different
 	/// environment. Nested sub-agents share the same handle.
 	pub force_host_bash: Arc<std::sync::atomic::AtomicBool>,
+	/// The chat's list of other projects read from, which this adds to.
+	pub(crate) shown: crate::cloud::Shown,
 	/// Who answers before one of its commands runs on the host (ADR
 	/// 0142): the parent session's asker, so the owner is asked in the
 	/// parent's panel. Empty when the parent has none.
@@ -630,6 +632,7 @@ async fn run_subagent_in_dir(
 		model_override: None,
 		notes: Vec::new(),
 		claude_code: None,
+		open_code: None,
 		archived: false,
 	};
 
@@ -825,23 +828,30 @@ async fn run_subagent_wrapped(
 	// to its own fireworks replica (via `X-HF-Session-Id`) gets its
 	// cache hits without competing with the parent's. Also covers
 	// detached sub-agents, which run outside the parent's task scope.
+	let source = crate::cloud::Source::Project(crate::cloud::project_of(&spec.folder.folder).to_owned());
+	let cloud = inference.cloud_service().await.map(|_| inference.cloud().clone());
 	let outcome = crate::inference::SESSION_HINT
 		.scope(
 			id.clone(),
 			crate::inference::TURN_STICKY_MODEL.scope(
 				std::sync::Mutex::new(None),
-				run_subagent_loop(
-					tools,
-					inference,
-					sink,
-					models,
-					spec,
-					&session_dir,
-					&header,
-					state,
-					cancel,
-					format_queue.clone(),
-					background.clone(),
+				crate::cloud::sending_in_chat(
+					source,
+					cloud,
+					spec.shown.clone(),
+					run_subagent_loop(
+						tools,
+						inference,
+						sink,
+						models,
+						spec,
+						&session_dir,
+						&header,
+						state,
+						cancel,
+						format_queue.clone(),
+						background.clone(),
+					),
 				),
 			),
 		)
@@ -2031,6 +2041,7 @@ pub fn build_subagent_spec(
 		detach: false,
 		folder,
 		force_host_bash,
+		shown: Default::default(),
 		host_asker: crate::tools::HostAsker::default(),
 	})
 }

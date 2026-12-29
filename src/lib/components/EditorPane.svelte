@@ -2,6 +2,7 @@
 	import { pathPicker } from '../pathPicker.svelte';
 	import EditorTabs from './EditorTabs.svelte';
 	import Editor from './Editor.svelte';
+	import GitSelectionDiff from './GitSelectionDiff.svelte';
 	import DiffView from './DiffView.svelte';
 	import ImageView from './ImageView.svelte';
 	import VideoView from './VideoView.svelte';
@@ -17,7 +18,9 @@
 	import { workspace, type SplitSide } from '../state.svelte';
 	import { isMarkdownPath } from '../util/markdown';
 	import { isReviewPath } from '../util/reviewPath';
+	import { isGraphPath } from '../util/graphPath';
 	import { isInboxPath } from '../util/inboxPath';
+	import GraphView from './GraphView.svelte';
 	import { isCommitPath } from '../util/commitPath';
 	import { isIssuePath } from '../util/issuePath';
 	import { isPrPath } from '../util/prPath';
@@ -80,6 +83,9 @@
 		}
 		if (isInboxPath(file.path)) {
 			return { path, file, kind: 'inbox' as const };
+		}
+		if (isGraphPath(file.path)) {
+			return { path, file, kind: 'graph' as const };
 		}
 		// Commit diff view: synthetic `commit://<sha>` buffer. Each
 		// commit gets its own tab; the view fetches the file list
@@ -252,6 +258,10 @@
 				{/key}
 			{:else if view.file && view.kind === 'inbox'}
 				<InboxView {side} />
+			{:else if view.kind === 'graph' && workspace.activeFolderPath !== null}
+				{#key workspace.activeFolderPath}
+					<GraphView folder={workspace.activeFolderPath} />
+				{/key}
 			{:else if view.file && view.kind === 'commit'}
 				{#key view.file.path}
 					<CommitView {side} />
@@ -270,7 +280,11 @@
 				{/key}
 			{:else if view.file && view.kind === 'diff'}
 				{#key view.file.path}
-					<DiffView file={view.file} {side} />
+					{#if workspace.reviewingSelection(view.file)}
+						<GitSelectionDiff file={view.file} />
+					{:else}
+						<DiffView file={view.file} {side} />
+					{/if}
 				{/key}
 			{:else if view.file && view.kind === 'markdown'}
 				{#key view.file.path}

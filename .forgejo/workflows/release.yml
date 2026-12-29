@@ -1,0 +1,146 @@
+# Builds the packages of a release. See "Making a release" in README.md.
+#
+# A tag makes a draft with the packages, to be tried before it is published.
+# A branch named `release/…` only builds them.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+    branches: ['release/**']
+
+env:
+  # The commit of zan/Trilium, our fork, that the Notes screen is built from.
+  NOTES_COMMIT: 9bbde3234f9ad7f47ced9ba97ee1d923e84d70f0
+  # The runner gives a job four cores and 4 GB of memory.
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  # Set in the repository's settings, under Actions > Variables.
+  SERVER: ${{ vars.HUB_URL }}
+  TOKEN: ${{ github.token }}
+
+jobs:
+  notes:
+    runs-on: server
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Get the code
+        run: |
+          git init -q .
+          sign_in=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$sign_in"
+          git -c "http.extraHeader=Authorization: Basic $sign_in" \
+            fetch -q --depth 1 "$SERVER/zan/Trilium.git" "$NOTES_COMMIT"
+          git checkout -q FETCH_HEAD
+
+      - name: Build
+        env:
+          NODE_OPTIONS: --max-old-space-size=3072
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends curl zstd xz-utils > /dev/null
+          npm install --global --silent n
+          n "$(cat .nvmrc)" > /dev/null
+          hash -r
+          npm install --global --silent "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
+          pnpm install --frozen-lockfile --reporter=append-only
+          pnpm run chore:update-build-info
+          pnpm run --filter server build
+
+      - name: Pack
+        run: |
+          cp .nvmrc apps/server/dist/NODE_VERSION
+          git rev-parse HEAD > apps/server/dist/COMMIT
+          tar --zstd -cf notes.tar.zst -C apps/server/dist \
+            --exclude='*.d.ts' --exclude='*.d.ts.map' --exclude='*.tsbuildinfo' \
+            --exclude='*.spec.*' --exclude='*.test.*' .
+          ls -l notes.tar.zst
+
+      # Version 3 is the one that keeps the path in the server's address.
+      - uses: actions/upload-artifact@v3
+        env:
+          ACTIONS_RUNTIME_URL: ${{ vars.HUB_URL }}/api/actions_pipeline/
+        with:
+          name: notes
+          path: notes.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    needs: notes
+    # Debian 12, whose C library is older than that of the systems it runs on.
+    runs-on: server
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The usual checkout action drops the path from the server's address.
+      - name: Get the code
+        run: |
+          git init -q .
+          sign_in=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$sign_in"
+          git -c "http.extraHeader=Authorization: Basic $sign_in" \
+            fetch -q --depth 1 "$SERVER/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Check the version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          grep -qx "version = \"$version\"" Cargo.toml
+          if [ "$GITHUB_REF_TYPE" = tag ]; then [ "$GITHUB_REF_NAME" = "v$version" ]; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install what the build needs
+        run: bash .forgejo/install-tools.sh
+
+      - uses: actions/download-artifact@v3
+        env:
+          ACTIONS_RUNTIME_URL: ${{ vars.HUB_URL }}/api/actions_pipeline/
+        with:
+          name: notes
+
+      - name: Build
+        run: |
+          bash .forgejo/get-notes.sh notes.tar.zst
+          bun install --frozen-lockfile
+          bun run build:companion
+          bun run stage:bridge:prepare
+          bun run tauri build --bundles deb --config src-tauri/release.conf.json
+          bun run stage:bridge:exe
+
+      - name: Pack
+        run: |
+          name="rook-ide-$VERSION-linux-x64"
+          mkdir -p out "$name"
+          cp -r target/release/{moon-desktop,moon-bridge,companion} src-tauri/resources/notes \
+            LICENSE NOTICE scripts/install.sh scripts/install-app.mjs "$name"
+          cp src-tauri/icons/128x128@2x.png "$name/rook-ide.png"
+          tar --zstd -cf "out/$name.tar.zst" "$name"
+          cp target/release/bundle/deb/*.deb "out/$name.deb"
+          (cd out && sha256sum -- * > SHA256SUMS-linux.txt && cat SHA256SUMS-linux.txt && ls -l)
+
+      - name: Try the package
+        run: |
+          apt-get install -y -qq "./out/rook-ide-$VERSION-linux-x64.deb" > /dev/null
+          ! ldd /usr/bin/moon-desktop | grep 'not found'
+          notes='/usr/lib/Rook IDE/notes'
+          cd "$notes"
+          ./node/bin/node -e 'new (require("better-sqlite3"))(":memory:").exec("select 1")'
+          test -x '/usr/lib/Rook IDE/bridge/moon-bridge'
+
+      - uses: actions/upload-artifact@v3
+        env:
+          ACTIONS_RUNTIME_URL: ${{ vars.HUB_URL }}/api/actions_pipeline/
+        with:
+          name: release-linux
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Put it in a draft release
+        if: github.ref_type == 'tag'
+        run: bash .forgejo/draft-release.sh out/*

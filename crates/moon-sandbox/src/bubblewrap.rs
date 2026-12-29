@@ -36,7 +36,7 @@ const ETC: [&str; 16] = [
 
 /// Developer tools kept in the home folder, to read only. Folders that hold
 /// programs and nothing else: `~/.cargo` itself has a sign-in beside its `bin`.
-const HOME_TOOLS: [&str; 11] = [
+const HOME_TOOLS: [&str; 12] = [
 	".bun/bin",
 	".cargo/bin",
 	".deno/bin",
@@ -44,6 +44,7 @@ const HOME_TOOLS: [&str; 11] = [
 	".local/share/mise/installs",
 	".local/share/uv",
 	".nvm/versions",
+	".opencode/bin",
 	".pyenv/versions",
 	".rustup",
 	".volta/tools",
@@ -80,6 +81,9 @@ impl Sandbox {
 		let trial = Job {
 			folders: &[],
 			readable: &[],
+			writable: &[],
+			env: &[],
+			is_offline: false,
 			locked: &[],
 			cwd: Path::new("/tmp"),
 			program: &["true"],
@@ -114,14 +118,23 @@ impl Sandbox {
 		let mut args = Args::default();
 		// A session of its own keeps it off the terminal the app was started
 		// from, and it ends with whoever started it.
-		args.flags(&["--unshare-all", "--share-net", "--die-with-parent", "--new-session"]);
+		args.flags(&["--unshare-all", "--die-with-parent", "--new-session"]);
+		if !job.is_offline {
+			args.flags(&["--share-net"]);
+		}
 		self.system(&mut args);
 		self.home_folder(&mut args);
 		for folder in job.readable {
 			args.mount("--ro-bind-try", folder, folder);
 		}
+		for folder in job.writable {
+			args.mount("--bind", folder, folder);
+		}
 		Locks::new(&mut args).mount(job.folders, job.locked)?;
 		self.variables(&mut args);
+		for (name, value) in job.env {
+			args.variable(name, value.as_os_str());
+		}
 		args.0.extend(["--remount-ro".into(), "/".into()]);
 		args.0.extend(["--chdir".into(), job.cwd.into(), "--".into()]);
 		args.flags(job.program);

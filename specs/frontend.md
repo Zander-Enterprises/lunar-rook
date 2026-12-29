@@ -214,17 +214,25 @@ Planned shape (not yet built): a per-file `ViewPlugin` subscribes to moon-core's
 
 Git blame is shaped the same way: a `ViewPlugin` that reads per-line blame from moon-core and decorates the gutter with a soft right-aligned annotation. Both ride the same infra that discard-changes already uses (workspace state → IPC → rust core → surface).
 
+## Workspace controls
+
+The editor strip toggles the file and chat panels independently and opens the palette. Files and global search preview the highlighted result without opening a tab. Enter opens the result. Diagnostic quick fixes include **Ask Rook**, which prepares an editable draft with the diagnostic and affected code.
+
+## Code graph
+
+A `graph://project` pseudo-tab (`GraphView.svelte`) draws the files of the project as linked dots on a canvas. `graph/layout.ts` moves them, `graph/folders.ts` picks the folders that color them. It is off until the user turns it on for a project ([ADR 0158](decisions/0158-code-graph.md)).
+
 ## Project bars
 
 The sidebar's project bars keep the workspace's folder order, which is saved with it. Drag a project's bar onto another to move it there (above or below, by which half it's dropped on), or right-click it for **Move up** / **Move down**. A project's worktree rows stay under it and don't move on their own. A session whose worktree no longer has a row (merged and removed) shows its running / waiting / finished glyph on its project's row instead. The same menu's **Close all worktrees** discards every worktree of the project at once, keeping their branches: one confirm, and a second listing the worktrees whose uncommitted changes would be lost. A worktree row's right-click offers **Close worktree** and the same **Close all worktrees**.
 
-The project list takes what it needs up to 35% of the sidebar, then scrolls, keeping the active project in view. The "Recent commits" header collapses its list, a per-machine preference.
+The project list takes what it needs up to 35% of the sidebar, then scrolls, keeping the active project in view.
 
 ## File tree
 
-The tree is the sidebar's `Files` tab, open by default ([ADR 0136](decisions/0136-editor-in-the-middle.md)); its `Git` tab shows only what changed, under the commit form. `Ctrl+0` focuses the tree; the status bar's `sidebar` entry and `Sidebar: Show / Hide` toggle the panel.
+The tree is the sidebar's `Files` tab, open by default ([ADR 0136](decisions/0136-editor-in-the-middle.md)); its `Git` tab has filterable Changes and History views. Changes places the commit form below a checklist. Saved text changes against HEAD support line and hunk selection in unified or split view ([ADR 0157](decisions/0157-review-selected-changes.md)). Merge and branch comparison keep their own views. `Ctrl+0` focuses the tree; the status bar's `sidebar` entry and `Sidebar: Show / Hide` toggle the panel.
 
-The bar at the top of the sidebar switches between the `Editor`, `Chat` and `Notes` screens ([ADR 0137](decisions/0137-nav-bar-and-chat-screen.md)); so do the `Screen: …` commands. `Notes` is the owner's Trilium in a web view of its own ([ADR 0138](decisions/0138-notes-screen.md)). `src/lib/screen.svelte.ts` says how to add one.
+The bar at the top of the sidebar switches between the `Editor`, `Chat`, `OpenCode` and `Notes` screens ([ADR 0137](decisions/0137-nav-bar-and-chat-screen.md)); so do the `Screen: …` commands. `OpenCode` is the chat screen with the chats that run in OpenCode ([ADR 0156](decisions/0156-opencode-in-the-chat.md)). `Notes` is the owner's Trilium in a web view of its own ([ADR 0138](decisions/0138-notes-screen.md)). It looks like part of Rook from its first screen: setup and login are black with the Rook logo, and a new database starts in the black theme and compact layout. That styling lives in the fork; inside the notes, Trilium keeps its own logo. `src/lib/screen.svelte.ts` says how to add one.
 
 `@pierre/trees` `FileTree` class is instantiated in `FileTree.svelte`'s `onMount`. Mounted into a div via `tree.render({ containerWrapper })`. Selection and double-click are wired to `workspace.openFile(path)`. The component cleans up via `tree.cleanUp()` in `onDestroy`.
 

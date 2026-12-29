@@ -5,6 +5,7 @@ import type {
 	CoderModelSettings,
 	CoderProviderConfig,
 	CoderProviderLock,
+	CoderSessionSummary,
 	ModelJob,
 	ProviderModelSummary,
 	RouterModel,
@@ -23,12 +24,26 @@ export type Catalogs = Record<string, ProviderModelSummary[] | null>;
 /** An account listing more models than this isn't offered whole. */
 const SHORT_CATALOG = 12;
 
-/** Whether this address is on this machine or network, where a server
- *  needs no key. Mirrors the runner's `is_local_base_url`. */
+/** Whether this address is a computer of the user's own: this one, one at
+ *  home, or one in their Tailscale network. A server there needs no key.
+ *  Mirrors the runner's `is_local_base_url`. */
 export function isLocalUrl(url: string): boolean {
-	const afterScheme = url.includes('://') ? url.slice(url.indexOf('://') + 3) : url;
-	const host = afterScheme.split(/[/:?#]/)[0] ?? '';
-	return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.local');
+	let host: string;
+	try {
+		host = new URL(url.includes('://') ? url : `http://${url}`).hostname;
+	} catch {
+		return false;
+	}
+	if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+		const [first = 0, second = 0] = host.split('.').map(Number);
+		const isPrivate =
+			first === 10 || (first === 172 && second >= 16 && second < 32) || (first === 192 && second === 168);
+		return first === 127 || isPrivate || (first === 100 && second >= 64 && second < 128);
+	}
+	if (host.startsWith('[')) {
+		return host === '[::1]' || /^\[f[cd]/.test(host);
+	}
+	return host === 'localhost' || ['.localhost', '.local', '.ts.net'].some((end) => host.endsWith(end));
 }
 
 /** Whether a chat could use this account now, as far as we can tell. */
@@ -92,26 +107,27 @@ function currentModels(provider: CoderProviderConfig, rows: readonly ProviderMod
 	return provider.kind === 'claude_code' ? slugs.filter((slug) => /^[a-z]+$/.test(slug)) : slugs;
 }
 
-/** The models chosen for a kind of work, the preferred one first. */
+/** The models for a kind of work, the preferred one first: the user's own,
+ *  or while they left it alone the ones that ship. */
 export function modelsForJob(settings: CoderModelSettings, job: ModelJob): ModelRef[] {
-	const listed = (settings.job_models ?? []).find((other) => other.job === job);
-	return (listed?.models ?? []).map(fromPick);
+	const listed = [...(settings.job_models ?? []), ...(settings.defaults?.job_models ?? [])];
+	return (listed.find((other) => other.job === job)?.models ?? []).map(fromPick);
 }
 
-/** `settings` with these models for a kind of work. */
+/** `settings` with these models for a kind of work, or with none for it. */
 export function withModelsForJob(
 	settings: CoderModelSettings,
 	job: ModelJob,
 	refs: readonly ModelRef[],
 ): CoderModelSettings {
 	const others = (settings.job_models ?? []).filter((other) => other.job !== job);
-	const own = refs.length === 0 ? [] : [{ job, models: refs.map(toPick) }];
-	return { ...settings, job_models: [...others, ...own] };
+	return { ...settings, job_models: [...others, { job, models: refs.map(toPick) }] };
 }
 
-/** The list to choose from: the user's own, or while they have none,
- *  every model of the accounts that list only a few, and the chosen
- *  model of the others. The default is always on it. */
+/** The list to choose from: the user's own, or while they have none, the
+ *  models that ship for their accounts. For an account without any: all
+ *  it has if it lists only a few, else its chosen one. The default is
+ *  always on it. */
 export function offeredModels(settings: CoderModelSettings, catalogs: Catalogs, hfSignedIn: boolean): ListedModel[] {
 	const chosen = (settings.model_list ?? []).map(fromPick);
 	const refs = chosen.length > 0 ? chosen : automaticModels(settings, catalogs, hfSignedIn);
@@ -142,8 +158,12 @@ function withDefault(settings: CoderModelSettings, refs: ModelRef[]): ModelRef[]
 }
 
 function automaticModels(settings: CoderModelSettings, catalogs: Catalogs, hfSignedIn: boolean): ModelRef[] {
-	const refs: ModelRef[] = [];
+	const refs = (settings.defaults?.model_list ?? []).map(fromPick);
+	const covered = new Set(refs.map((ref) => shownAccount(settings, ref.account)));
 	for (const provider of distinctAccounts(settings)) {
+		if (covered.has(provider.id)) {
+			continue;
+		}
 		const rows = catalogs[provider.id] ?? [];
 		const slugs =
 			rows.length > 0 && rows.length <= SHORT_CATALOG ? currentModels(provider, rows) : [provider.standard_model];
@@ -238,4 +258,22 @@ function tokens(count: number): string {
 /** Three decimals at most: catalogs carry float noise. */
 function dollars(price: number): string {
 	return `$${parseFloat(price.toFixed(3))}`;
+}
+
+/** The model new OpenCode chats start with: that of its account, else the
+ *  first of its models on the user's list. */
+export function openCodeModel(settings: CoderModelSettings): ModelRef | null {
+	const accounts = settings.providers.filter((p) => p.kind === 'open_code');
+	const own = accounts.find((p) => p.standard_model !== '');
+	if (own !== undefined) {
+		return { account: own.id, model: own.standard_model };
+	}
+	const listed = (settings.model_list ?? []).map(fromPick);
+	return listed.find((ref) => accounts.some((p) => p.id === ref.account) && ref.model !== '') ?? null;
+}
+
+/** The OpenCode chat used last, by its id. */
+export function newestOpenCodeChat(sessions: readonly CoderSessionSummary[]): string | null {
+	const chats = sessions.filter((session) => session.open_code && !session.archived);
+	return chats.toSorted((one, other) => other.updated_at_ms - one.updated_at_ms)[0]?.id ?? null;
 }

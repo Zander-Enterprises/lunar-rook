@@ -1,0 +1,70 @@
+# Builds Rook IDE for Linux on the server's own runner, so that no PC has to.
+# See "Building on the server" in README.md.
+#
+# Forgejo reads this folder instead of `.github/workflows`, whose jobs belong to
+# the project this one is forked from.
+name: Build
+
+on:
+  push:
+    branches: [main, 'build/**']
+    paths-ignore: ['specs/**', '**.md']
+  workflow_dispatch:
+
+# A newer push makes an older build pointless.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The runner gives a job four cores and 4 GB of memory.
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  # Set in the repository's settings, under Actions > Variables.
+  SERVER: ${{ vars.HUB_URL }}
+  TOKEN: ${{ github.token }}
+
+jobs:
+  linux:
+    # Debian 12, whose C library is older than that of the systems it runs on.
+    runs-on: server
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The usual checkout action drops the path from the server's address.
+      - name: Get the code
+        run: |
+          git init -q .
+          sign_in=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$sign_in"
+          git -c "http.extraHeader=Authorization: Basic $sign_in" \
+            fetch -q --depth 1 "$SERVER/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Install what the build needs
+        run: bash .forgejo/install-tools.sh
+
+      - name: Build
+        run: |
+          bun install --frozen-lockfile
+          bun run build:bin
+
+      - name: Pack
+        run: |
+          git rev-parse HEAD > target/release/COMMIT
+          tar --zstd -cf rook-ide-linux.tar.zst -C target/release \
+            moon-desktop moon-bridge companion COMMIT -C ../.. LICENSE NOTICE
+          ls -l rook-ide-linux.tar.zst
+
+      # Version 3 is the one that keeps the path in the server's address. The
+      # runner knows the server by one that jobs can't reach.
+      - uses: actions/upload-artifact@v3
+        env:
+          ACTIONS_RUNTIME_URL: ${{ vars.HUB_URL }}/api/actions_pipeline/
+        with:
+          name: rook-ide-linux
+          path: rook-ide-linux.tar.zst
+          if-no-files-found: error
+          retention-days: 14

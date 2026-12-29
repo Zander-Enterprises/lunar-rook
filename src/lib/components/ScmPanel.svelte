@@ -1193,7 +1193,10 @@
 							onchange={(e) => selection.set([path], e.currentTarget.checked)}
 						/>
 						<button class="entry" title={path} onclick={() => review(path)}
-							><span>{path.split('/').at(-1)}<small>{path.slice(0, path.lastIndexOf('/') + 1) || '/'}</small></span
+							><span
+								>{path.split('/').at(-1)}{#if path.includes('/')}<small
+										>{path.slice(0, path.lastIndexOf('/') + 1)}</small
+									>{/if}</span
 							><strong
 								class:added={entry.status === 'untracked' || entry.status === 'added'}
 								class:deleted={entry.status === 'deleted'}

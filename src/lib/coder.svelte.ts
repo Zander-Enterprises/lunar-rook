@@ -2093,7 +2093,7 @@ export class CoderPanelState {
 		return `${base}#${Date.now().toString(36)}`;
 	}
 
-	/** "Fix in coder" entry-point from the editor's lint tooltip.
+	/** "Ask Rook" entry-point from the editor's lint tooltip.
 	 *  Opens the panel, attaches a snapshot of the diagnostic's
 	 *  range (so the model sees the same code the squiggle covers),
 	 *  and seeds the composer draft with a one-line ask that
@@ -2143,7 +2143,7 @@ export class CoderPanelState {
 		const tagParts = [args.source, args.code].filter((s): s is string => typeof s === 'string' && s.length > 0);
 		const tag = tagParts.length > 0 ? ` [${tagParts.join(' ')}]` : '';
 		const firstLine = args.message.split('\n')[0]?.trim() ?? '';
-		const ask = firstLine.length > 0 ? `Fix${tag}: ${firstLine}` : `Fix this${tag}`;
+		const ask = firstLine.length > 0 ? `Explain and suggest a fix${tag}: ${firstLine}` : `Suggest a fix${tag}`;
 		const newDraft = `${ask} ${token}`;
 		this.draft = this.draft.length === 0 ? newDraft : `${newDraft}\n\n${this.draft}`;
 		this.requestComposerFocus();

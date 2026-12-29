@@ -216,3 +216,26 @@ export function editDelta(row: ToolRow): { added: number; removed: number } {
 	}
 	return { added: after.length - start - end, removed: before.length - start - end };
 }
+
+/** Only count explicit runner summaries. An exit code alone says nothing about the test count. */
+export function testSummary(rows: readonly CoderRow[]): string | null {
+	let passed = 0,
+		failed = 0;
+	for (const row of rows) {
+		if (row.kind !== 'tool' || row.name !== 'bash' || !row.hasResult) {
+			continue;
+		}
+		const output = [stringArg(row.result, 'stdout'), stringArg(row.result, 'stderr')]
+			.join('\n')
+			// oxlint-disable-next-line no-control-regex -- ANSI color escapes surround test counts.
+			.replace(/\u001b\[[\d;]*m/g, '');
+		for (const match of output.matchAll(/^(?:test result: (?:ok|FAILED)\. |[ \t]*Tests[ \t]+)([^\n]*)/gm)) {
+			passed += Number(match[1]?.match(/(\d+) passed/)?.[1] ?? 0);
+			failed += Number(match[1]?.match(/(\d+) failed/)?.[1] ?? 0);
+		}
+	}
+	if (failed) {
+		return `${failed} failed · ${passed} passed`;
+	}
+	return passed ? `${passed} ${passed === 1 ? 'test' : 'tests'} passed` : null;
+}

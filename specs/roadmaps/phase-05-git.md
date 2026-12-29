@@ -259,19 +259,7 @@ The right-side-of-the-folder-bar SCM panel:
   `fs_git_head_commit_message`) and seeds the textarea. The
   bytes are tracked in `amendPrefill` so toggle-off only
   un-prefills when the user never edited them.
-- **AI commit message** sparkle inset top-right of the textarea.
-  `coder_suggest_commit_message` feeds the fast model
-  (`DEFAULT_FAST_MODEL`) with the user's draft + a `git diff
-HEAD --no-color` patch capped at ~64 KB (new
-  `WorkspaceHost::git_diff_patch`). The patch also includes
-  synthesised `new file mode 100644` entries for every untracked,
-  non-ignored file, because the commit path runs `git add -A`
-  before `git commit` — so the model sees the same surface that
-  will actually land in the commit. Binary untracked files surface
-  as the standard `Binary files /dev/null and b/<path> differ`
-  marker instead of dumping raw bytes into the prompt. Response
-  cleaned via `sanitise_commit_message` (single line, drop labels /
-  quotes / trailing period, clamp to 100 chars).
+- **AI commit message** uses the draft and up to 64 kB of the checked changes. The Git sidebar supports file, hunk and line selection with a private index ([ADR 0157](../decisions/0157-review-selected-changes.md)). Merge commits keep the full resolved tree.
 - **AI branch name** sparkle on the branch-name input (same
   surface as the commit-message sparkle, paired with the
   branch-name field). Backed by `WorkspaceHost::git_diff_summary`,
@@ -568,10 +556,7 @@ Architecturally:
 
 ## Still outstanding
 
-- **Per-hunk stage / discard.** Today's `Revert all` /
-  `Discard changes` are file-level only. Per-hunk requires the
-  diff view to surface a chooser; the architecture doesn't
-  preclude it but no one's asked yet.
+- **Per-hunk discard.** The checklist selects hunks for commit ([ADR 0157](../decisions/0157-review-selected-changes.md)). Discard remains file-level.
 - **Unstage.** Discarding a staged-new file currently leaves the
   file on disk but staged. The "discard fully" gesture should
   unstage in the same pass.

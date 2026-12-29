@@ -2,6 +2,7 @@
 	import { pathPicker } from '../pathPicker.svelte';
 	import EditorTabs from './EditorTabs.svelte';
 	import Editor from './Editor.svelte';
+	import GitSelectionDiff from './GitSelectionDiff.svelte';
 	import DiffView from './DiffView.svelte';
 	import ImageView from './ImageView.svelte';
 	import VideoView from './VideoView.svelte';
@@ -270,7 +271,11 @@
 				{/key}
 			{:else if view.file && view.kind === 'diff'}
 				{#key view.file.path}
-					<DiffView file={view.file} {side} />
+					{#if workspace.reviewingSelection(view.file)}
+						<GitSelectionDiff file={view.file} />
+					{:else}
+						<DiffView file={view.file} {side} />
+					{/if}
 				{/key}
 			{:else if view.file && view.kind === 'markdown'}
 				{#key view.file.path}

@@ -11,6 +11,10 @@ we don't host ACP. [ADR 0011](decisions/0011-rename-moon-agent-to-moon-remote.md
 explains why the crate is `moon-coder`. Sub-phase work breakdown:
 [`roadmaps/phase-06-coder.md`](roadmaps/phase-06-coder.md).
 
+## Composer and review
+
+Drop an editor tab, file-tree row or desktop file on the composer. Text drops attach a snapshot up to 200,000 characters. Images use the same model and size checks as paste. The user can remove a chip before sending. Tool screenshots open full-size from the transcript and file activity links to the editor. The Git selection can be attached explicitly as a snapshot. Checking files alone never sends them to a model.
+
 ## Why we own the loop
 
 ACP is a protocol for driving somebody else's agent binary. The

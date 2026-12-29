@@ -101,6 +101,18 @@ export default defineConfig(async ({ command }) => ({
 		// Vite 8 defaults to Oxc-based minification. Disable for tauri debug builds
 		// so source mapping back to TS is one-to-one.
 		minify: !process.env['TAURI_ENV_DEBUG'],
+		// Lightning CSS currently flags the standard ::highlight(name) selectors
+		// used for in-editor search. Keep those rules intact in the local bundle.
+		cssMinify: false,
+		rolldownOptions: {
+			// A local Svelte build spends most of its time compiling components.
+			checks: { pluginTimings: false },
+			output: {
+				codeSplitting: {
+					groups: [{ name: 'file-tree', test: /node_modules[\\/]@pierre[\\/]/ }],
+				},
+			},
+		},
 		// Always emit source maps, release builds included: a production
 		// stack trace like `index-BnGGoVCf.js:2:6013` is undebuggable
 		// without them, and the .map files only cost binary size (the

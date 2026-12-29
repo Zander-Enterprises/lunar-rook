@@ -35,6 +35,14 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 - `editor.save({ id })`
 - `editor.close({ id })`
 
+### Git checklist ([ADR 0157](decisions/0157-review-selected-changes.md))
+
+- `fs_git_review_text({ folder, path }) -> { base, working }` returns a changed file as the last commit has it and as Git would store it now.
+- `fs_git_staged_apart({ folder, picks }) -> string[]` lists the picked files whose staged version a commit would drop. `replaceStaged` below is the user's yes to that.
+- `fs_git_commit_selected({ folder, message, amend, picks, replaceStaged, newBranch }) -> GitCommitResult` commits only checked paths, on a new branch if `newBranch` names one. Its `warning` says what went wrong after the commit was made. Each `GitPick` has a relative path and either a null partial or the reviewed base, working and selected text. Null base or working text means the corresponding file is absent.
+- `fs_git_selected_patch({ folder, picks }) -> string` returns up to 64 kB of the proposed diff. `coder_suggest_commit_message` accepts the same picks, or null for a full working-tree suggestion.
+- `fs_git_undo_commit({ folder, branch, sha })` checks the named branch and short HEAD before undoing a local single-parent commit.
+
 ### `pr.*` (ADR 0113)
 
 - `pr_current() -> PullRequestDetail | null` — the open GitHub PR for the active folder's branch: description, state, review decision, checks and the review threads. `null` when there is no PR, the remote isn't GitHub, or `gh` can't answer.

@@ -1,3 +1,5 @@
+import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
+import { GitSelection } from './gitSelection.svelte';
 import { fileUrl, subscribe } from './transport';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { confirm, save as saveDialog } from '@tauri-apps/plugin-dialog';
@@ -320,6 +322,21 @@ function pinInbox(state: FolderState): void {
 	}
 }
 
+/** Whether committing `picks` drops staged versions that are neither committed
+ *  nor on disk any more, as an agent can leave them. `null` when the user
+ *  wants to keep those. */
+async function mayReplaceStaged(folder: string, picks: GitPick[]): Promise<boolean | null> {
+	const apart = await ipc.fs.gitStagedApart(folder, picks);
+	if (apart.length === 0) {
+		return false;
+	}
+	const isFine = await confirm(
+		`Staged and then changed again:\n\n${apart.join('\n')}\n\nCommitting drops the staged version and uses the file as it is now.`,
+		{ title: 'Drop the staged version?', kind: 'warning' },
+	);
+	return isFine ? true : null;
+}
+
 class FolderState {
 	// Raw: always replaced whole, and a deep proxy over tens of thousands
 	// of entries makes every pass over them many times slower.
@@ -365,6 +382,7 @@ class FolderState {
 	// as `previewModes`. Transient by design: cleared on close /
 	// folder swap / session restore (we don't persist it; diff mode
 	// is a glance gesture, not a property of the file).
+	readonly gitSelection = new GitSelection();
 	diffModes = $state<Set<string>>(new Set());
 
 	// Per-folder counter for `Untitled-N` IDs. Per-folder so each
@@ -1222,6 +1240,27 @@ class WorkspaceState {
 		}
 	}
 
+	// A sticky default comparison falls back to HEAD when there is no merge base.
+	get canSelectChanges() {
+		return this.defaultBranchMergeBase === null && !this.gitMergeState.inProgress;
+	}
+
+	reviewingSelection(file: OpenFile | null) {
+		return (
+			!!file &&
+			this.scmFilterOn &&
+			this.sidePanelVisible &&
+			this.canSelectChanges &&
+			!file.isDirty &&
+			this.scmFilterPaths.includes(file.path)
+		);
+	}
+
+	private readonly emptySelection = new GitSelection();
+	get gitSelection() {
+		return this.activeFolderState?.gitSelection ?? this.emptySelection;
+	}
+
 	private get diffModes(): Set<string> {
 		return this.activeFolderState?.diffModes ?? new Set();
 	}
@@ -1887,6 +1926,8 @@ class WorkspaceState {
 			// remote.
 			this.gitExistingPrUrl = null;
 			this.gitExistingPrUrlBranch = null;
+			// The other project's changes, which could be ticked here.
+			this.gitStatusEntries = [];
 		}
 		const tAdoptBlame = performance.now();
 		this.workspace = snapshot.folders.length === 0 ? null : snapshot;
@@ -3245,7 +3286,7 @@ class WorkspaceState {
 	}
 
 	/**
-	 * Stage every working-tree change and commit with `message`.
+	 * Commit the selected working-tree files with `message`.
 	 * `amend` rewrites HEAD instead of creating a new commit; an
 	 * empty message in amend mode falls through to git's
 	 * `--no-edit` (preserve the previous subject). The SCM panel
@@ -3262,9 +3303,24 @@ class WorkspaceState {
 			return false;
 		}
 		try {
-			const result = await ipc.fs.gitCommit(trimmed, amend);
+			const selection = this.gitSelection;
+			const folder = this.activeFolderPath;
+			if (!folder || !this.canSelectChanges) {
+				this.flash('Switch to HEAD to commit selected changes.');
+				return false;
+			}
+			const branch = this.gitBranch.name;
+			const canUndo = !amend && !!this.gitBranch.headShortSha;
+			const picks = selection.picks(this.scmFilterPaths);
+			const replacesStaged = await mayReplaceStaged(folder, picks);
+			if (replacesStaged === null) {
+				return false;
+			}
+			const result = await ipc.fs.gitCommitSelected(folder, trimmed, amend, picks, replacesStaged, null);
+			selection.lastCommit = canUndo && branch ? { branch, sha: result.shortSha, message: trimmed } : null;
+			selection.committed(picks);
 			const verb = amend ? 'Amended' : 'Committed';
-			this.flash(`${verb} ${result.shortSha}: ${result.summary}`);
+			this.flash(result.warning ?? `${verb} ${result.shortSha}: ${result.summary}`);
 			await this.refreshGitBranch();
 			void this.refreshActiveFolder();
 			// Tie the visible coder session to the branch this commit
@@ -3284,7 +3340,7 @@ class WorkspaceState {
 	 * the working-tree + staged changes with `message`. Used by
 	 * the SCM panel's "Commit to new branch…" inline form. Branch
 	 * validation, conflict checks, and rollback-on-failure all
-	 * live server-side in `git_commit_on_new_branch`; we just
+	 * live server-side in `git_commit_selected`; we just
 	 * surface success / failure via the same flash + refresh
 	 * pattern as `commitChanges`.
 	 */
@@ -3320,8 +3376,28 @@ class WorkspaceState {
 			return false;
 		}
 		try {
-			const result = await ipc.fs.gitCommitOnNewBranch(trimmedBranch, trimmedMessage);
-			this.flash(`Committed ${result.shortSha} on ${trimmedBranch}: ${result.summary}`);
+			const selection = this.gitSelection;
+			const folder = this.activeFolderPath;
+			if (!folder || !this.canSelectChanges) {
+				this.flash('Switch to HEAD to commit selected changes.');
+				return false;
+			}
+			const picks = selection.picks(this.scmFilterPaths);
+			const replacesStaged = await mayReplaceStaged(folder, picks);
+			if (replacesStaged === null) {
+				return false;
+			}
+			const result = await ipc.fs.gitCommitSelected(
+				folder,
+				trimmedMessage,
+				false,
+				picks,
+				replacesStaged,
+				trimmedBranch,
+			);
+			selection.lastCommit = null;
+			selection.committed(picks);
+			this.flash(result.warning ?? `Committed ${result.shortSha} on ${trimmedBranch}: ${result.summary}`);
 			await this.refreshGitBranch();
 			void this.refreshActiveFolder();
 			// Same as `commitChanges`: tie the visible session to the
@@ -3827,11 +3903,16 @@ class WorkspaceState {
 			this.workspace?.active_folder !== null && this.workspace !== null
 				? (this.folderStates.get(this.workspace.active_folder ?? '') ?? null)
 				: null;
+		// The answer can come after a switch to another project.
+		const folder = this.activeFolderPath;
 		const useDefaultBaseline = fs?.compareBaseline === 'default';
 		let usedDefaultBaseline = false;
 		if (useDefaultBaseline) {
 			try {
 				const diff = await ipc.fs.gitDefaultBranchDiff();
+				if (folder !== this.activeFolderPath) {
+					return;
+				}
 				if (diff !== null) {
 					this.gitStatusEntries = diff.entries;
 					if (fs !== null) {
@@ -3839,27 +3920,18 @@ class WorkspaceState {
 						fs.defaultBranchName = diff.defaultBranchRef;
 					}
 					usedDefaultBaseline = true;
-				} else if (fs !== null) {
-					fs.defaultBranchMergeBase = null;
-					fs.defaultBranchName = null;
 				}
 			} catch {
-				// Same fallback discipline as `gitStatusEntries`
-				// below — silently degrade rather than toasting
-				// a tree-cosmetics error. The branch-vs-main
-				// view appears empty until the next refresh.
-				if (fs !== null) {
-					fs.defaultBranchMergeBase = null;
-					fs.defaultBranchName = null;
-				}
+				// Fall back to HEAD if the comparison is unavailable.
 			}
-		} else if (fs !== null) {
-			fs.defaultBranchMergeBase = null;
-			fs.defaultBranchName = null;
 		}
 		if (!usedDefaultBaseline) {
 			try {
-				this.gitStatusEntries = await ipc.fs.gitStatusEntries([...paths]);
+				const entries = await ipc.fs.gitStatusEntries([...paths]);
+				if (folder !== this.activeFolderPath) {
+					return;
+				}
+				this.gitStatusEntries = entries;
 			} catch {
 				// Non-fatal — we'd rather leave the tree untinted
 				// than noise up the toast for a git probe
@@ -3868,6 +3940,10 @@ class WorkspaceState {
 				// legitimate filesystem error worth ignoring for
 				// tree cosmetics.
 				this.gitStatusEntries = [];
+			}
+			if (fs) {
+				fs.defaultBranchMergeBase = null;
+				fs.defaultBranchName = null;
 			}
 		}
 		// Clear any reviewed-file marks whose file changed since it

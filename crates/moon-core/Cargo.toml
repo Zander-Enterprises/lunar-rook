@@ -34,5 +34,4 @@ which = { workspace = true }
 url = { workspace = true }
 reqwest = { workspace = true }
 
-[dev-dependencies]
 tempfile = { workspace = true }

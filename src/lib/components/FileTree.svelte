@@ -2130,6 +2130,21 @@
 		return mode === active;
 	}
 
+	function prepareDrag(event: PointerEvent) {
+		const row = event
+			.composedPath()
+			.find((node): node is HTMLElement => node instanceof HTMLElement && node.hasAttribute('data-item-path'));
+		if (row) {
+			row.draggable = !row.dataset.itemPath?.endsWith('/');
+		}
+	}
+	function startFileDrag(event: DragEvent) {
+		const path = pathFromComposedClick(event);
+		if (path && !path.endsWith('/')) {
+			event.dataTransfer?.setData('application/x-moon-file', path);
+		}
+	}
+
 	function pathFromComposedClick(event: MouseEvent): string | null {
 		for (const node of event.composedPath()) {
 			if (!(node instanceof Element)) {
@@ -2269,6 +2284,8 @@
 	bind:this={treeMount}
 	onkeydown={onKeyDown}
 	ondblclick={onDblClick}
+	onpointerdown={prepareDrag}
+	ondragstart={startFileDrag}
 	onclick={onTreeClick}
 	oncontextmenu={onTreeContextMenu}
 ></div>

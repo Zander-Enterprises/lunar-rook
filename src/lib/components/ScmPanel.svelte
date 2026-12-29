@@ -1151,13 +1151,15 @@
 		{#if selection.lastCommit && selection.lastCommit.branch === branch.name && selection.lastCommit.sha === branch.headShortSha && (!branch.hasUpstream || branch.ahead > 0)}
 			<button class="filter" disabled={busy} onclick={undoCommit}>Undo commit {selection.lastCommit.sha}</button>
 		{/if}
-		<input
-			class="filter"
-			bind:value={filter}
-			placeholder={historyOpen ? 'Filter commits' : 'Filter files'}
-			aria-label={historyOpen ? 'Filter commits' : 'Filter files'}
-		/>
-		{#if !historyOpen}
+		{#if historyOpen || paths.length > 0}
+			<input
+				class="filter"
+				bind:value={filter}
+				placeholder={historyOpen ? 'Filter commits' : 'Filter files'}
+				aria-label={historyOpen ? 'Filter commits' : 'Filter files'}
+			/>
+		{/if}
+		{#if !historyOpen && paths.length > 0}
 			<label class="total"
 				><input
 					type="checkbox"
@@ -1165,7 +1167,9 @@
 					indeterminate={!allSelected && selected.length > 0}
 					disabled={busy || !paths.length}
 					onchange={(e) => selection.set(paths, e.currentTarget.checked)}
-				/>{paths.length} changed {paths.length === 1 ? 'file' : 'files'}</label
+				/>{selected.length === paths.length
+					? `${paths.length} changed ${paths.length === 1 ? 'file' : 'files'}`
+					: `${selected.length} of ${paths.length} files to commit`}</label
 			>
 		{/if}
 		<div class="changes-list">
@@ -1189,7 +1193,10 @@
 							onchange={(e) => selection.set([path], e.currentTarget.checked)}
 						/>
 						<button class="entry" title={path} onclick={() => review(path)}
-							><span>{path.split('/').at(-1)}<small>{path.slice(0, path.lastIndexOf('/') + 1) || '/'}</small></span
+							><span
+								>{path.split('/').at(-1)}{#if path.includes('/')}<small
+										>{path.slice(0, path.lastIndexOf('/') + 1)}</small
+									>{/if}</span
 							><strong
 								class:added={entry.status === 'untracked' || entry.status === 'added'}
 								class:deleted={entry.status === 'deleted'}
@@ -1197,12 +1204,22 @@
 							></button
 						>
 					</div>
-				{:else}<small>{filter ? 'No matching files' : 'No local changes'}</small>{/each}
+				{:else}
+					{#if paths.length > 0}
+						<small>No matching files</small>
+					{:else}
+						<div class="nothing">
+							<p>No changes to commit</p>
+							{#if !amend && !mergeMode}
+								<button type="button" disabled={busy} onclick={() => void setAmend(true)}>Edit the last commit</button>
+							{/if}
+						</div>
+					{/if}
+				{/each}
 			{/if}
 		</div>
-		{#if !historyOpen}<small>{selected.length} of {paths.length} files selected</small>{/if}
 	{/if}
-	{#if !selectable || !historyOpen}
+	{#if !selectable || (!historyOpen && (paths.length > 0 || amend || mergeMode))}
 		<div class="composer">
 			<textarea
 				bind:this={textarea}
@@ -1463,7 +1480,22 @@
 		gap: 8px;
 		font-size: var(--m-text-sm);
 	}
-	.switcher button,
+	.switcher {
+		gap: 2px;
+	}
+	.switcher button {
+		height: 26px;
+		padding: 0 var(--m-space-2);
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: transparent;
+		color: var(--m-fg-muted);
+		font: inherit;
+		cursor: pointer;
+	}
+	.switcher button:hover:not(:disabled) {
+		color: var(--m-fg);
+	}
 	.entry {
 		background: none;
 		color: var(--m-fg);
@@ -1478,7 +1510,34 @@
 		margin-left: auto;
 	}
 	.switcher button[aria-pressed='true'] {
-		border-bottom: 2px solid var(--m-accent);
+		background: var(--m-bg-3);
+		color: var(--m-fg);
+	}
+	.nothing {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		gap: var(--m-space-2);
+		padding: var(--m-space-4) var(--m-space-2);
+		color: var(--m-fg-muted);
+		font-size: var(--m-text-sm);
+		text-align: center;
+	}
+	.nothing p {
+		margin: 0;
+	}
+	.nothing button {
+		height: 26px;
+		padding: 0 var(--m-space-3);
+		border: 0;
+		border-radius: var(--m-radius-md);
+		background: var(--m-bg-2);
+		color: var(--m-fg);
+		font: inherit;
+		cursor: pointer;
+	}
+	.nothing button:hover:not(:disabled) {
+		background: var(--m-bg-3);
 	}
 	.change,
 	.total {

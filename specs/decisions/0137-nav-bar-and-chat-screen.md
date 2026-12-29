@@ -9,10 +9,12 @@ such screens are expected. There was no place to switch between them.
 
 ## Decision
 
-- A thin bar at the top of the sidebar holds one icon button per
-  **screen**: `Editor` and `Chat`. The inbox button follows them, so it is
-  there on every screen. All are one size and packed to the left, so none
-  moves when a screen gives the bar another width.
+- A thin bar across the top of the window holds one icon button per
+  **screen**: `Editor` and `Chat`. The inbox button follows them. All are one
+  size and packed to the left. A search box in the middle opens the command
+  palette.
+- The bar was first a part of the sidebar. Changed on 2026-12-29: a narrow
+  sidebar cut the last buttons off, and hiding it hid the bar.
 - Left of them, an icon opens a menu of the workspaces, with
   `New workspace…` and the full switcher. Before, only shortcuts and the
   empty editor led there.

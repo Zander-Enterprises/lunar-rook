@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The model settings: a page each for the models, the accounts they come
+	// The settings: a page each for the models, the accounts they come
 	// from, instructions, tools, and the rest. Changes save as they are made.
 	import { onMount } from 'svelte';
 	import { coder } from '../coder.svelte';
@@ -84,7 +84,7 @@
 		class="card"
 		role="dialog"
 		aria-modal="true"
-		aria-label="Model settings"
+		aria-label="Settings"
 		tabindex="-1"
 		bind:this={card}
 		onkeydown={onKeyDown}

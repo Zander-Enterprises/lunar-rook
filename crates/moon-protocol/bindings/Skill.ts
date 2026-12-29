@@ -9,6 +9,14 @@ export type Skill = { name: string,
  */
 description: string, 
 /**
- * The repository it came from.
+ * The repository the user added it from.
  */
-source: string | null, };
+source: string | null, 
+/**
+ * Agents have it. The user can turn each one off.
+ */
+is_on: boolean, 
+/**
+ * It comes with the app (ADR 0161).
+ */
+is_shipped: boolean, };

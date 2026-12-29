@@ -9,6 +9,7 @@
 	import Splash from './lib/components/Splash.svelte';
 	import Welcome from './lib/components/Welcome.svelte';
 	import BranchSwitcher from './lib/components/BranchSwitcher.svelte';
+	import CoderModelSettingsModal from './lib/components/CoderModelSettingsModal.svelte';
 	import CommandPalette from './lib/components/CommandPalette.svelte';
 	import CompanionModal from './lib/components/CompanionModal.svelte';
 	import RemoteConnect from './lib/components/RemoteConnect.svelte';
@@ -16,6 +17,7 @@
 	import { pathPicker } from './lib/pathPicker.svelte';
 	import RemoteStatusOverlay from './lib/components/RemoteStatusOverlay.svelte';
 	import CoderColumn from './lib/components/CoderColumn.svelte';
+	import NavBar from './lib/components/NavBar.svelte';
 	import NotesScreen from './lib/components/NotesScreen.svelte';
 	import ResizeHandle from './lib/components/ResizeHandle.svelte';
 	import BottomPanel from './lib/components/BottomPanel.svelte';
@@ -551,6 +553,7 @@
 	     middle, the agent on the right. On the Chat screen the agent has
 	     the middle to itself; the editor and the terminals are hidden,
 	     not unmounted, so they are as they were on the way back. -->
+	<NavBar />
 	<div class="app" inert={screen.current === 'notes'}>
 		{#if workspace.sidePanelVisible}
 			<aside class="sidebar" bind:this={sidebarEl} style:width="{sidebarWidth.px}px">
@@ -639,6 +642,9 @@
 	<WorkspacePicker />
 	<WorkspaceCreate />
 	<RemoteConnect />
+	{#if coder.settings !== null}
+		<CoderModelSettingsModal addKind={coder.settings.addKind} onClose={() => (coder.settings = null)} />
+	{/if}
 	{#if companion.modalOpen}
 		<CompanionModal />
 	{/if}
@@ -652,7 +658,7 @@
 <style>
 	.app {
 		display: flex;
-		height: calc(100vh - 24px);
+		height: calc(100vh - var(--m-nav-height) - 24px);
 		overflow: hidden;
 		background: var(--m-bg);
 	}

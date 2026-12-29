@@ -1,7 +1,8 @@
 //! Skills every agent has (ADR 0151). A skill is a folder with a `SKILL.md`
-//! that says how to do one kind of work. The user adds them from a GitHub
-//! repository. They are kept in one folder, laid out as a Claude Code plugin,
-//! so that Claude's chats read the same ones.
+//! that says how to do one kind of work. Some come with the app (ADR 0161), and
+//! the user adds more from GitHub. They are kept in one folder, laid out as a
+//! Claude Code plugin, so that Claude's chats read the same ones. Those that are
+//! turned off lie in a folder beside it, where no agent finds them.
 
 use std::fs;
 use std::io;
@@ -12,18 +13,25 @@ use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use tokio::process::Command;
 
 use crate::error::CoderError;
+use crate::shipped_skills;
 
 const SKILL_FILE: &str = "SKILL.md";
 /// Beside a skill's own files: the repository it came from.
 const SOURCE_FILE: &str = ".source";
+/// What that says for a skill that came with the app.
+const SHIPPED: &str = "the app";
+/// Which of the app's skills were put in place last.
+const SHIPPED_VERSION_FILE: &str = ".shipped";
 /// How long GitHub gets to send a repository.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How far down a repository skills are looked for.
 const MOST_LEVELS: usize = 6;
 /// The most one skill may bring.
 const MOST_BYTES: u64 = 20 * 1024 * 1024;
-/// The most of a description that agents read, in characters.
+/// The most of a description that agents read, in characters, and of all
+/// together: with many skills each gets less.
 const DESCRIPTION_CHARS: usize = 600;
+const ALL_DESCRIPTIONS_CHARS: usize = 10_000;
 
 /// The folder of the skills.
 #[derive(Clone, Debug)]
@@ -45,6 +53,22 @@ impl Skills {
 		self.root.join("skills")
 	}
 
+	fn turned_off(&self) -> PathBuf {
+		self.root.join("off")
+	}
+
+	fn folder(&self, is_on: bool) -> PathBuf {
+		match is_on {
+			true => self.added(),
+			false => self.turned_off(),
+		}
+	}
+
+	/// Whether agents have any.
+	pub fn is_any_on(&self) -> bool {
+		self.list().iter().any(|skill| skill.is_on)
+	}
+
 	/// Where the repository looked at last is, until one is added from it.
 	fn download(&self) -> PathBuf {
 		self.root.join(".download")
@@ -52,40 +76,123 @@ impl Skills {
 
 	/// The skills there are, by name.
 	pub fn list(&self) -> Vec<Skill> {
-		let Ok(entries) = fs::read_dir(self.added()) else {
-			return Vec::new();
-		};
-		let mut skills: Vec<Skill> = entries
-			.flatten()
-			.filter_map(|entry| {
-				let text = fs::read_to_string(entry.path().join(SKILL_FILE)).ok()?;
-				let source = fs::read_to_string(entry.path().join(SOURCE_FILE)).ok();
-				Some(Skill {
-					name: entry.file_name().to_str()?.to_owned(),
-					description: header(&text, "description").unwrap_or_default(),
-					source: source.map(|source| source.trim().to_owned()),
-				})
-			})
-			// A folder still being copied.
-			.filter(|skill| !skill.name.starts_with('.'))
+		let mut skills: Vec<Skill> = [true, false]
+			.into_iter()
+			.flat_map(|is_on| self.list_in(is_on))
 			.collect();
 		skills.sort_by(|one, other| one.name.cmp(&other.name));
 		skills
 	}
 
+	fn list_in(&self, is_on: bool) -> Vec<Skill> {
+		let entries = fs::read_dir(self.folder(is_on)).into_iter().flatten().flatten();
+		entries
+			.filter_map(|entry| {
+				let text = fs::read_to_string(entry.path().join(SKILL_FILE)).ok()?;
+				let source = fs::read_to_string(entry.path().join(SOURCE_FILE)).ok();
+				let source = source.map(|source| source.trim().to_owned());
+				Some(Skill {
+					name: entry.file_name().to_str()?.to_owned(),
+					description: header(&text, "description").unwrap_or_default(),
+					is_on,
+					is_shipped: source.as_deref() == Some(SHIPPED),
+					source: source.filter(|source| source != SHIPPED),
+				})
+			})
+			// A folder still being copied.
+			.filter(|skill| !skill.name.starts_with('.'))
+			.collect()
+	}
+
+	/// Puts the skills that come with the app in place, once for each version of
+	/// them. One that is off stays off, and one that the user added under the
+	/// same name stays theirs.
+	pub fn bring_shipped(&self) -> io::Result<()> {
+		fs::create_dir_all(&self.root)?;
+		// Several windows can start at once.
+		let lock = fs::File::create(self.root.join(".lock"))?;
+		lock.lock()?;
+		let version = self.root.join(SHIPPED_VERSION_FILE);
+		if fs::read_to_string(&version).is_ok_and(|there| there == shipped_skills::VERSION) {
+			return Ok(());
+		}
+		let there = self.list();
+		let names = shipped_skills::names();
+		for name in &names {
+			let before = there.iter().find(|skill| skill.name == *name);
+			if before.is_none_or(|skill| skill.is_shipped) {
+				self.unpack(name, before.is_none_or(|skill| skill.is_on))?;
+			}
+		}
+		for gone in there
+			.iter()
+			.filter(|skill| skill.is_shipped && !names.contains(skill.name.as_str()))
+		{
+			remove(&self.folder(gone.is_on).join(&gone.name))?;
+		}
+		self.make_plugin()?;
+		fs::write(version, shipped_skills::VERSION)
+	}
+
+	/// Writes one of the app's skills, in the place of what was there.
+	fn unpack(&self, name: &str, is_on: bool) -> io::Result<()> {
+		let copy = self.folder(is_on).join(format!(".{name}"));
+		remove(&copy)?;
+		for (path, content) in shipped_skills::files_of(name) {
+			let file = copy.join(path);
+			fs::create_dir_all(file.parent().unwrap_or(&copy))?;
+			if path == SKILL_FILE {
+				let text = with_plain_header(name, &String::from_utf8_lossy(content));
+				fs::write(&file, text)?;
+				continue;
+			}
+			fs::write(&file, content)?;
+			#[cfg(unix)]
+			if content.starts_with(b"#!") {
+				use std::os::unix::fs::PermissionsExt;
+				fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
+			}
+		}
+		fs::write(copy.join(SOURCE_FILE), SHIPPED)?;
+		let place = self.folder(is_on).join(name);
+		remove(&place)?;
+		fs::rename(copy, place)
+	}
+
+	/// Turns skills on or off. Chats notice with their next turn.
+	pub fn set_on(&self, names: &[String], is_on: bool) -> Result<Vec<Skill>, CoderError> {
+		let there = self.list();
+		for name in names {
+			let skill = there
+				.iter()
+				.find(|skill| skill.name == *name)
+				.ok_or_else(|| failed(format!("there is no skill named {name}")))?;
+			if skill.is_on == is_on {
+				continue;
+			}
+			let to = self.folder(is_on);
+			let moved = fs::create_dir_all(&to)
+				.and_then(|()| remove(&to.join(name)))
+				.and_then(|()| fs::rename(self.folder(!is_on).join(name), to.join(name)));
+			moved.map_err(|err| failed(format!("{name} was not changed: {err}")))?;
+		}
+		Ok(self.list())
+	}
+
 	/// What agents are told of them. Empty while there are none.
 	pub fn prompt_section(&self) -> String {
-		let skills = self.list();
+		let skills = self.list_in(true);
 		if skills.is_empty() {
 			return String::new();
 		}
-		let mut section = String::from(
-			"\n## Skills\n\nThe user added these for every project. Each is a file that says how to do one kind of work. When a request fits one, read its file with `read_file` first and follow it. Paths in it are relative to its own folder.\n\n",
+		let most = DESCRIPTION_CHARS.min(ALL_DESCRIPTIONS_CHARS / skills.len());
+		let mut section = format!(
+			"\n## Skills\n\nThe user has these for every project. Each is a folder in `{}` whose file `{SKILL_FILE}` says how to do one kind of work. When a request fits one, read that file with `read_file` first and follow it. Paths in it are relative to its own folder.\n\n",
+			self.added().display()
 		);
 		for skill in skills {
-			let file = self.added().join(&skill.name).join(SKILL_FILE);
-			let description: String = skill.description.chars().take(DESCRIPTION_CHARS).collect();
-			section.push_str(&format!("- **{}** (`{}`): {description}\n", skill.name, file.display()));
+			let description: String = skill.description.chars().take(most).collect();
+			section.push_str(&format!("- **{}**: {description}\n", skill.name));
 		}
 		section
 	}
@@ -148,7 +255,9 @@ impl Skills {
 				let name = name_of(path, &text)?;
 				Some(OfferedSkill {
 					path: path.strip_prefix(&download).ok()?.to_str()?.to_owned(),
-					is_added: self.added().join(&name).exists(),
+					is_added: [true, false]
+						.iter()
+						.any(|is_on| self.folder(*is_on).join(&name).exists()),
 					name,
 					description: header(&text, "description").unwrap_or_default(),
 					other_files: count_files(path).saturating_sub(1),
@@ -189,6 +298,7 @@ impl Skills {
 		let text = fs::read_to_string(&file)?;
 		fs::write(file, with_plain_header(&skill.name, &text))?;
 		fs::write(copy.join(SOURCE_FILE), source)?;
+		remove(&self.turned_off().join(&skill.name))?;
 		let place = self.added().join(&skill.name);
 		remove(&place)?;
 		fs::rename(copy, place)
@@ -203,11 +313,23 @@ impl Skills {
 		fs::write(folder.join("plugin.json"), about)
 	}
 
+	/// Removes one that the user added.
 	pub fn remove(&self, name: &str) -> Result<Vec<Skill>, CoderError> {
-		if !self.list().iter().any(|skill| skill.name == name) {
-			return Err(failed(format!("there is no skill named {name}")));
+		let there = self.list();
+		let skill = there
+			.iter()
+			.find(|skill| skill.name == name)
+			.ok_or_else(|| failed(format!("there is no skill named {name}")))?;
+		if skill.is_shipped {
+			return Err(failed(format!("{name} comes with the app; turn it off instead")));
 		}
-		remove(&self.added().join(name)).map_err(|err| failed(format!("{name} was not removed: {err}")))?;
+		// The app's own of that name comes back, if it has one.
+		let has_shipped = shipped_skills::names().contains(name);
+		let removed = remove(&self.folder(skill.is_on).join(name)).and_then(|()| match has_shipped {
+			true => self.unpack(name, skill.is_on),
+			false => Ok(()),
+		});
+		removed.map_err(|err| failed(format!("{name} was not removed: {err}")))?;
 		Ok(self.list())
 	}
 }
@@ -543,7 +665,7 @@ mod tests {
 		assert!(scene.skills.root().join(".claude-plugin/plugin.json").exists());
 		let told = scene.skills.prompt_section();
 		assert!(
-			told.contains("Does one.") && told.contains(folder.join(SKILL_FILE).to_str().unwrap()),
+			told.contains("Does one.") && told.contains(folder.parent().unwrap().to_str().unwrap()),
 			"{told}"
 		);
 		assert!(scene.look().await[0].is_added);
@@ -551,6 +673,93 @@ mod tests {
 		assert!(scene.skills.remove("../skills").is_err());
 		assert!(scene.skills.remove("one-thing").unwrap().is_empty());
 		assert!(!folder.exists());
+	}
+
+	#[test]
+	fn the_apps_skills_come_once_and_stay_as_the_user_left_them() {
+		let folder = tempfile::tempdir().unwrap();
+		let skills = Skills::new(folder.path().join("skills"));
+		skills.bring_shipped().unwrap();
+		let all = skills.list();
+		assert_eq!(all.len(), shipped_skills::names().len());
+		assert!(all.len() > 40 && all.iter().all(|skill| skill.is_on && skill.is_shipped));
+		assert!(all.iter().all(|skill| !skill.description.is_empty()), "{all:?}");
+		assert!(skills.prompt_section().contains("- **animate**: "));
+		assert!(skills.prompt_section().len() < ALL_DESCRIPTIONS_CHARS * 2);
+
+		let after = skills.set_on(&["animate".into()], false).unwrap();
+		let animate = after.iter().find(|skill| skill.name == "animate").unwrap();
+		assert!(!animate.is_on);
+		assert!(!skills.prompt_section().contains("- **animate**"));
+		// Out of the folder that Claude Code reads.
+		assert!(!skills.root().join("skills/animate").exists());
+		assert!(skills.remove("animate").is_err(), "it is turned off, not removed");
+		assert!(skills.set_on(&["../x".into()], false).is_err());
+
+		// An update of the app: a new text, and one skill is no more.
+		let place = skills.root().join("off/animate");
+		fs::write(place.join(SKILL_FILE), "---\nname: animate\ndescription: Old.\n---\n").unwrap();
+		fs::create_dir_all(skills.root().join("skills/gone")).unwrap();
+		fs::write(
+			skills.root().join("skills/gone").join(SKILL_FILE),
+			"---\nname: gone\n---\n",
+		)
+		.unwrap();
+		fs::write(skills.root().join("skills/gone").join(SOURCE_FILE), SHIPPED).unwrap();
+		skills.bring_shipped().unwrap();
+		assert!(
+			skills.list().iter().any(|skill| skill.name == "gone"),
+			"the same version changes nothing"
+		);
+		fs::write(skills.root().join(SHIPPED_VERSION_FILE), "older").unwrap();
+		skills.bring_shipped().unwrap();
+		let updated = skills.list();
+		assert_eq!(updated, after);
+
+		skills.set_on(&["animate".into()], true).unwrap();
+		assert_eq!(skills.list(), all);
+	}
+
+	#[tokio::test]
+	async fn a_skill_of_the_users_goes_before_the_apps_of_that_name() {
+		let scene = Scene::new();
+		scene.file("animate/SKILL.md", "---\nname: animate\ndescription: Mine.\n---\n");
+		scene.look().await;
+		scene.skills.add(&["animate".into()]).unwrap();
+		scene.skills.bring_shipped().unwrap();
+		let mine = |skills: &Skills| skills.list().into_iter().find(|skill| skill.name == "animate").unwrap();
+		assert_eq!(mine(&scene.skills).description, "Mine.");
+		scene.skills.set_on(&["animate".into()], false).unwrap();
+		assert!(scene.look().await[0].is_added);
+		scene.skills.remove("animate").unwrap();
+		let shipped = mine(&scene.skills);
+		assert!(shipped.is_shipped && !shipped.is_on && shipped.description != "Mine.");
+		// Adding it again takes the place of the one that is off.
+		scene.look().await;
+		scene.skills.add(&["animate".into()]).unwrap();
+		assert_eq!(
+			(mine(&scene.skills).is_on, mine(&scene.skills).is_shipped),
+			(true, false)
+		);
+	}
+
+	#[cfg(unix)]
+	#[test]
+	fn the_apps_scripts_can_be_started() {
+		use std::os::unix::fs::PermissionsExt;
+		let folder = tempfile::tempdir().unwrap();
+		let skills = Skills::new(folder.path().join("skills"));
+		skills.bring_shipped().unwrap();
+		let script = shipped_skills::FILES
+			.iter()
+			.find(|(_, text)| text.starts_with(b"#!"))
+			.unwrap()
+			.0;
+		let mode = fs::metadata(skills.root().join("skills").join(script))
+			.unwrap()
+			.permissions()
+			.mode();
+		assert_eq!(mode & 0o111, 0o111, "{script}");
 	}
 
 	#[tokio::test]

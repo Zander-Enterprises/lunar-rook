@@ -7,11 +7,10 @@
 </script>
 
 <script lang="ts">
-	// The Notes screen: the nav bar, and room for the notes' own view, which
-	// the desktop shell lays over it (ADR 0138).
+	// The Notes screen: room for the notes' own view, which the desktop shell
+	// lays over it (ADR 0138).
 	import type { Attachment } from 'svelte/attachments';
 	import { formatError } from '../protocol';
-	import NavBar from './NavBar.svelte';
 
 	/** Points checked per side for something lying over the notes. */
 	const GRID = 12;
@@ -78,7 +77,6 @@
 </script>
 
 <div class="notes">
-	<NavBar />
 	<div class="room" {@attach room}>
 		{#if error !== null}
 			<p class="error" role="alert">{error}</p>
@@ -94,7 +92,7 @@
 	   dialogs. */
 	.notes {
 		position: fixed;
-		inset: 0 0 24px;
+		inset: var(--m-nav-height) 0 24px;
 		z-index: 20;
 		display: flex;
 		flex-direction: column;

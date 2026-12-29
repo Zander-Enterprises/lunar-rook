@@ -90,6 +90,7 @@ impl AppCore {
 	/// runtime.
 	pub fn spawn_pumps(&self) {
 		graph::spawn(self);
+		self.coder.bring_skills();
 		logs::spawn_event_pump(self.events.clone(), self.logs.clone());
 		coder::spawn_event_pump(self.events.clone(), self.coder.clone());
 		browser::spawn_tabs_pump(self.events.clone(), &self.coder);

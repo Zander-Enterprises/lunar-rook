@@ -696,7 +696,8 @@
 		display: flex;
 		align-items: flex-start;
 		justify-content: center;
-		padding-top: 80px;
+		/* Opens over the search box of the nav bar. */
+		padding-top: 4px;
 	}
 	.palette {
 		width: min(640px, 90vw);

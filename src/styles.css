@@ -18,6 +18,7 @@
 
 /* Theme tokens. Override in light mode by toggling the `.light` class on :root. */
 :root {
+	--m-nav-height: 36px;
 	/* Tells the user agent which palette to use for *native* widgets
 	   (the `<select>` dropdown menu, scrollbars, form-control chrome,
 	   the focus-ring color). Without it WebKitGTK renders form

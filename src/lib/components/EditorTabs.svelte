@@ -722,9 +722,6 @@
 				onclick={() => workspace.toggleSidePanel()}
 				><svg viewBox="0 0 20 20"><rect x="2" y="3" width="16" height="14" rx="2" /><path d="M8 3v14" /></svg></button
 			>
-			<button title="Command palette (Ctrl K)" aria-label="Command palette" onclick={() => palette.show('commands', '')}
-				><svg viewBox="0 0 20 20"><circle cx="8" cy="8" r="6" /><path d="m13 13 5 5" /></svg></button
-			>
 			<button
 				title="Code graph"
 				aria-label="Code graph"

@@ -5,6 +5,7 @@ import type { ProjectGraph } from '../../crates/moon-protocol/bindings/ProjectGr
 import { call, local } from './transport';
 
 import type {
+	BaseInstructions,
 	AppInfo,
 	AppState,
 	BrowserTab,
@@ -587,6 +588,10 @@ export const ipc = {
 		listSkills: () => call<Skill[]>('coder_list_skills'),
 		lookForSkills: (link: string) => call<OfferedSkill[]>('coder_look_for_skills', { link }),
 		addSkills: (paths: string[]) => call<Skill[]>('coder_add_skills', { paths }),
+		setSkillsOn: (names: string[], on: boolean) => call<Skill[]>('coder_set_skills_on', { names, on }),
+		getBaseInstructions: () => call<BaseInstructions>('coder_get_base_instructions'),
+		/** Without a text, the app's own are back. */
+		setBaseInstructions: (text: string | null) => call<BaseInstructions>('coder_set_base_instructions', { text }),
 		removeSkill: (name: string) => call<Skill[]>('coder_remove_skill', { name }),
 		/** What the user asked to have remembered (ADR 0155). */
 		listNotes: () => call<MemoryNote[]>('coder_list_notes'),

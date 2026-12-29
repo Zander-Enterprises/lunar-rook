@@ -1,9 +1,8 @@
 <script lang="ts">
-	// The left panel: the screen buttons and the projects, then the active
-	// project's files or git, or on the Chat screen its sessions.
+	// The left panel: the projects, then the active project's files or git,
+	// or on the Chat screen its sessions.
 	import FilesPanel from './FilesPanel.svelte';
 	import FolderBars from './FolderBars.svelte';
-	import NavBar from './NavBar.svelte';
 	import ScmPanel from './ScmPanel.svelte';
 	import SessionList from './SessionList.svelte';
 	import { screen } from '../screen.svelte';
@@ -57,7 +56,6 @@
 
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="sidebar" data-region="files" tabindex="-1" onkeydown={onKeyDown}>
-	<NavBar />
 	{#if !onChat}
 		<div class="tabs" role="tablist" aria-label="Sidebar">
 			<button

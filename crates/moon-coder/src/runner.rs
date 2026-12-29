@@ -58,6 +58,7 @@ use crate::subagent::{build_subagent_spec, run_subagent, task_tool_definition};
 use crate::tools::{CoderMode, ToolContext, ToolRegistry};
 use host_command::{is_host_command_card, owner_asker};
 use moon_core::WorkspaceFolderEntry;
+use moon_protocol::coder_instructions::BaseInstructions;
 use moon_protocol::coder_models::{CoderProviderLock, JobModels, ModelJob, SubagentModelPick};
 use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use serde_json::json;
@@ -1947,6 +1948,33 @@ impl CoderHandle {
 	/// turn on.
 	pub fn add_skills(&self, paths: &[String]) -> Result<Vec<Skill>, CoderError> {
 		self.state.tools.skills.add(paths)
+	}
+
+	/// Puts the skills that come with the app in place (ADR 0161), on a thread
+	/// of its own since it writes files.
+	pub fn bring_skills(&self) {
+		let skills = self.state.tools.skills.clone();
+		tokio::task::spawn_blocking(move || {
+			if let Err(err) = skills.bring_shipped() {
+				tracing::warn!(error = %err, "the skills that come with the app are not in place");
+			}
+		});
+	}
+
+	pub fn set_skills_on(&self, names: &[String], is_on: bool) -> Result<Vec<Skill>, CoderError> {
+		self.state.tools.skills.set_on(names, is_on)
+	}
+
+	/// The instructions every chat starts from (ADR 0162).
+	pub fn base_instructions(&self) -> BaseInstructions {
+		self.state.tools.instructions.read()
+	}
+
+	/// Replaces them, or with none goes back to the app's. Chats pick the
+	/// change up on their next turn.
+	pub fn set_base_instructions(&self, text: Option<&str>) -> Result<BaseInstructions, CoderError> {
+		let saved = self.state.tools.instructions.set(text);
+		saved.map_err(|err| CoderError::Internal(format!("the instructions were not saved: {err}")))
 	}
 
 	pub fn remove_skill(&self, name: &str) -> Result<Vec<Skill>, CoderError> {
@@ -11832,7 +11860,10 @@ async fn refresh_system_prompt(
 		&state.folder_summaries,
 		container_mode,
 		manages_workers,
-		&instructions,
+		Own {
+			base: Some(&state.tools.instructions),
+			workspace: &instructions,
+		},
 	)
 	.await;
 	let notes = state.notes_for(routing_path).await;
@@ -11905,6 +11936,15 @@ async fn kick_off_summary_refresh(state: &Arc<CoderState>, _sink: &FolderEventSi
 	}
 }
 
+/// The user's own words in a system prompt.
+#[derive(Clone, Copy, Default)]
+struct Own<'a> {
+	/// For every project.
+	base: Option<&'a crate::instructions::Instructions>,
+	/// For this workspace.
+	workspace: &'a str,
+}
+
 /// Build the parent's system prompt. Sections are concatenated in
 /// this order:
 ///
@@ -11935,7 +11975,7 @@ async fn compose_system_prompt(
 	summaries: &Arc<FolderSummaryService>,
 	container_mode: bool,
 	manages_workers: bool,
-	workspace_instructions: &str,
+	own: Own<'_>,
 ) -> String {
 	let base = PHASE_6_0_SYSTEM_PROMPT;
 	let mut out = String::with_capacity(base.len() + 4096);
@@ -11951,8 +11991,15 @@ async fn compose_system_prompt(
 		out.push_str(crate::coordinator::WORKERS_PROMPT_SECTION);
 	}
 
+	let rules = match active_path {
+		Some(active) => read_agent_rules(Utf8Path::new(active)).await,
+		None => None,
+	};
+	if let Some(base) = own.base {
+		out.push_str(&base.prompt_section(rules.as_deref()));
+	}
 	if let Some(active) = active_path {
-		if let Some(rules) = read_agent_rules(Utf8Path::new(active)).await {
+		if let Some(rules) = rules {
 			out.push('\n');
 			out.push_str("## Project rules\n\n");
 			out.push_str(
@@ -11994,7 +12041,7 @@ async fn compose_system_prompt(
 	// What the user wrote for this workspace in the coder settings.
 	// Last of the instruction layers: it is theirs, and it spans
 	// projects whose own rules know nothing of each other.
-	if let Some(instructions) = capped_instructions(workspace_instructions) {
+	if let Some(instructions) = capped_instructions(own.workspace) {
 		out.push('\n');
 		out.push_str("## Workspace instructions\n\n");
 		out.push_str(
@@ -14838,7 +14885,16 @@ mod tests {
 			Utf8PathBuf::from_path_buf(cache.path().to_path_buf()).unwrap(),
 		));
 		let scratch = Utf8PathBuf::from("/home/dev");
-		let prompt = compose_system_prompt(&[], None, Some(scratch.as_path()), &summaries, false, true, "").await;
+		let prompt = compose_system_prompt(
+			&[],
+			None,
+			Some(scratch.as_path()),
+			&summaries,
+			false,
+			true,
+			Own::default(),
+		)
+		.await;
 		assert!(prompt.contains("## No folders bound"));
 		assert!(prompt.contains("/home/dev"));
 		assert!(!prompt.contains("## Bound folders"));
@@ -14853,17 +14909,62 @@ mod tests {
 		));
 		let with = |text: &'static str| {
 			let summaries = summaries.clone();
-			async move { compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, text).await }
+			async move {
+				compose_system_prompt(
+					&[],
+					Some("/proj"),
+					None,
+					&summaries,
+					false,
+					true,
+					Own {
+						base: None,
+						workspace: text,
+					},
+				)
+				.await
+			}
 		};
 		let prompt = with("  Keep PR descriptions short.\n").await;
 		assert!(prompt.contains("## Workspace instructions\n\n"));
 		assert!(prompt.ends_with("Keep PR descriptions short.\n"));
 		// A worker gets them too.
-		let worker = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, false, "Be brief.").await;
+		let worker = compose_system_prompt(
+			&[],
+			Some("/proj"),
+			None,
+			&summaries,
+			false,
+			false,
+			Own {
+				base: None,
+				workspace: "Be brief.",
+			},
+		)
+		.await;
 		assert!(worker.ends_with("Be brief.\n"));
 		// Nothing written, no section; and the prompt is the same as before.
 		assert!(!with("").await.contains("## Workspace instructions"));
 		assert_eq!(with(" \n").await, with("").await);
+	}
+
+	#[tokio::test]
+	async fn the_base_instructions_come_before_the_projects_rules() {
+		let place = tempfile::TempDir::new().unwrap();
+		let summaries = Arc::new(FolderSummaryService::new(
+			Utf8PathBuf::from_path_buf(place.path().join("cache")).unwrap(),
+		));
+		let base = crate::instructions::Instructions::new(place.path().join("instructions.md"));
+		base.set(Some("Test first.")).unwrap();
+		std::fs::write(place.path().join("AGENTS.md"), "Use tabs.").unwrap();
+		let own = Own {
+			base: Some(&base),
+			workspace: "Be brief.",
+		};
+		let project = place.path().to_str().unwrap();
+		let prompt = compose_system_prompt(&[], Some(project), None, &summaries, false, true, own).await;
+		let at = |text: &str| prompt.find(text).unwrap_or_else(|| panic!("no {text}"));
+		assert!(at("Test first.") < at("Use tabs.") && at("Use tabs.") < at("Be brief."));
 	}
 
 	#[tokio::test]
@@ -14872,8 +14973,8 @@ mod tests {
 		let summaries = Arc::new(FolderSummaryService::new(
 			Utf8PathBuf::from_path_buf(cache.path().to_path_buf()).unwrap(),
 		));
-		let with = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, "").await;
-		let without = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, false, "").await;
+		let with = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, Own::default()).await;
+		let without = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, false, Own::default()).await;
 		assert!(with.contains("\n## Workers\n"));
 		assert!(with.contains("spawn_worker"));
 		assert!(!without.contains("## Workers"));
@@ -14897,7 +14998,7 @@ mod tests {
 		let summaries = Arc::new(FolderSummaryService::new(
 			Utf8PathBuf::from_path_buf(cache.path().to_path_buf()).unwrap(),
 		));
-		let prompt = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, "").await;
+		let prompt = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, Own::default()).await;
 		assert!(!prompt.contains("## No folders bound"));
 	}
 
@@ -14926,7 +15027,16 @@ mod tests {
 			.unwrap();
 		let folders = registry.folders().await;
 
-		let prompt = compose_system_prompt(&folders, Some(wt.as_str()), None, &summaries, false, true, "").await;
+		let prompt = compose_system_prompt(
+			&folders,
+			Some(wt.as_str()),
+			None,
+			&summaries,
+			false,
+			true,
+			Own::default(),
+		)
+		.await;
 		assert!(
 			prompt.contains("## Personal coder instructions"),
 			"fallback section missing"
@@ -14935,7 +15045,16 @@ mod tests {
 
 		// Worktree-local copy takes precedence.
 		std::fs::write(wt.join(".moon/AGENTS.md").as_std_path(), "worktree-local rules\n").unwrap();
-		let prompt = compose_system_prompt(&folders, Some(wt.as_str()), None, &summaries, false, true, "").await;
+		let prompt = compose_system_prompt(
+			&folders,
+			Some(wt.as_str()),
+			None,
+			&summaries,
+			false,
+			true,
+			Own::default(),
+		)
+		.await;
 		assert!(prompt.contains("worktree-local rules"));
 		assert!(!prompt.contains("parent personal rules"));
 	}

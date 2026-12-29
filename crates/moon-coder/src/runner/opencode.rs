@@ -251,12 +251,13 @@ pub(super) async fn run_opencode_turn(
 	// With a project's settings, OpenCode ignores its AGENTS.md as well.
 	let rules = read_agent_rules(&routing_path).await;
 	let personal = read_personal_instructions(&routing_path).await;
+	let base = state.tools.instructions.prompt_section(rules.as_deref());
 	let rules = [rules, personal]
 		.into_iter()
 		.flatten()
 		.map(|rules| format!("\n## Project rules\n\n{rules}\n"));
 	let instructions = format!(
-		"{SANDBOX_NOTE}\n{}{}{}",
+		"{SANDBOX_NOTE}\n{base}{}{}{}",
 		rules.collect::<String>(),
 		state.tools.skills.prompt_section(),
 		state.notes_for(&routing_path).await

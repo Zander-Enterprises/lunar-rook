@@ -11,6 +11,10 @@ The Notes screen of the Linux packages runs a fork of Trilium Notes
 Public License, version 3. Its source is at
 https://github.com/Zander-Enterprises/trilium
 
+The skills in crates/moon-coder/skills/ are from
+https://github.com/Zander-Enterprises/zans-skills, under the Mozilla Public
+License 2.0. Those by other authors keep their own licenses, in their folders.
+
 ----------------------------------------------------------------------
 
 MIT License

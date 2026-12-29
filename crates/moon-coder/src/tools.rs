@@ -42,6 +42,7 @@ use crate::browser_tabs::BrowserTabRegistry;
 use crate::error::CoderError;
 use crate::graph::CodeGraphs;
 use crate::inference::ToolDefinition;
+use crate::instructions::Instructions;
 use crate::mcp::{McpManager, McpMount, McpRoot, McpSpawnKind, McpSpawnTarget};
 use crate::sandbox::{has_its_own, WorkspaceSandbox};
 use crate::skills::Skills;
@@ -1296,6 +1297,8 @@ pub struct ToolRegistry {
 	pub(crate) sandbox: WorkspaceSandbox,
 	/// The skills every agent has (ADR 0151).
 	pub(crate) skills: Skills,
+	/// The instructions every chat starts from (ADR 0162).
+	pub(crate) instructions: Instructions,
 	/// What uses what in a project, on supported workspaces (ADR 0158).
 	pub(crate) graphs: CodeGraphs,
 }
@@ -1329,6 +1332,7 @@ impl ToolRegistry {
 		// Beside the workspaces, since they belong to none of them.
 		let skills = workspaces_dir.with_file_name("skills").into_std_path_buf();
 		let graphs = workspaces_dir.with_file_name("graphs").into_std_path_buf();
+		let instructions = workspaces_dir.with_file_name("instructions.md").into_std_path_buf();
 		let sandbox = WorkspaceSandbox::showing(skills.clone());
 		Self {
 			workspaces,
@@ -1342,6 +1346,7 @@ impl ToolRegistry {
 			graphs: CodeGraphs::new(graphs, sandbox.clone()),
 			sandbox,
 			skills: Skills::new(skills),
+			instructions: Instructions::new(instructions),
 		}
 	}
 
@@ -6342,7 +6347,10 @@ mod tests {
 			let args = serde_json::json!({ "path": file.to_str().unwrap() });
 			let read = tools.read_file(&args, &cx).await.expect("reads");
 			assert!(read["content"].as_str().unwrap().contains("How."));
-			assert!(tools.skills.prompt_section().contains(file.to_str().unwrap()));
+			assert!(tools
+				.skills
+				.prompt_section()
+				.contains(place.path().join("skills").to_str().unwrap()));
 		}
 
 		#[cfg(target_os = "linux")]

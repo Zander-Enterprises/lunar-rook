@@ -320,7 +320,7 @@ pub(super) async fn run_claude_code_turn(
 		args.extend(["--model".to_owned(), model.trim().to_owned()]);
 	}
 	// The skills every agent has, in the form Claude Code reads (ADR 0151).
-	if !state.tools.skills.list().is_empty() {
+	if state.tools.skills.is_any_on() {
 		let folder = state.tools.skills.root().to_string_lossy().into_owned();
 		args.extend(["--plugin-dir".to_owned(), folder]);
 	}
@@ -340,6 +340,12 @@ pub(super) async fn run_claude_code_turn(
 	}
 	if state.tools.sandbox.takes(&folder_entry) {
 		notes.push(SANDBOX_NOTE.to_owned());
+	}
+	// Claude Code reads the project's rules itself.
+	let rules = read_agent_rules(&routing_path).await;
+	let base = state.tools.instructions.prompt_section(rules.as_deref());
+	if !base.is_empty() {
+		notes.push(base);
 	}
 	let remembered = state.notes_for(&routing_path).await;
 	if !remembered.is_empty() {

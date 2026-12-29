@@ -411,8 +411,14 @@ async fn a_message_sent_while_it_answers_is_answered_next_and_the_turn_ends() {
 		return;
 	};
 	let coder = scene.coder.clone();
+	let mut events = coder.subscribe();
+	// Sent once the shell runs, so it lands mid-answer on any machine.
 	tokio::spawn(async move {
-		tokio::time::sleep(Duration::from_millis(3500)).await;
+		while let Ok(envelope) = events.recv().await {
+			if matches!(envelope.event, CoderEvent::ToolCall { .. }) {
+				break;
+			}
+		}
 		coder.send("And this too.".into(), Vec::new()).await.unwrap();
 	});
 	let seen = scene.send("Wait a bit.", None).await;

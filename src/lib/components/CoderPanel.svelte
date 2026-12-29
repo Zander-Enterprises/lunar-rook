@@ -4992,34 +4992,43 @@
 		width: min(260px, 100%);
 	}
 	.connect-other {
-		height: 32px;
+		min-height: 32px;
 		border: 0;
-		border-radius: var(--m-radius-md);
-		background: var(--m-bg-3);
+		border-radius: var(--m-radius-pill);
+		color: var(--m-fg-muted);
+	}
+	.connect-other:hover {
 		color: var(--m-fg);
-		font-size: var(--m-text-md);
-		cursor: pointer;
 	}
 	.empty-lede {
-		font-size: var(--m-text-md);
+		font-size: var(--m-text-prose);
+		letter-spacing: -0.024em;
 		color: var(--m-fg-muted);
 		margin: 0;
 		max-width: 32ch;
 		line-height: 1.5;
+		text-wrap: balance;
 	}
 	.primary {
-		font: inherit;
 		background: var(--m-accent);
 		color: var(--m-bg);
-		border: 0;
-		border-radius: var(--m-radius-md);
-		padding: 0 var(--m-space-4);
-		cursor: pointer;
-		height: 32px;
-		font-weight: 600;
+		border-radius: var(--m-radius-pill);
+		padding: 6px var(--m-space-4);
+		min-height: 36px;
+		font-weight: 560;
+		letter-spacing: -0.02em;
 	}
 	.primary:hover:not(:disabled) {
 		background: var(--m-accent-strong);
+	}
+	.connect .primary {
+		background: var(--m-bg);
+		border-color: var(--m-border-strong);
+		color: var(--m-fg);
+	}
+	.connect .primary:hover:not(:disabled) {
+		background: var(--m-wash-hover);
+		border-color: var(--m-fg-subtle);
 	}
 	.primary:disabled {
 		cursor: not-allowed;
@@ -6186,12 +6195,12 @@
 		display: flex;
 		flex-direction: column;
 		background: var(--m-bg-2);
-		border: 1px solid transparent;
-		border-radius: 16px;
+		border: 1px solid var(--m-border-strong);
+		border-radius: var(--m-radius-lg);
 		transition: border-color 120ms ease;
 	}
 	.composer-box:focus-within {
-		border-color: var(--m-border-strong);
+		border-color: var(--m-focus);
 	}
 	/* Same fade as under the header, for the transcript's lower edge. */
 	.composer::before {

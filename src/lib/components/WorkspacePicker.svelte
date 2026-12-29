@@ -223,8 +223,8 @@
 	.modal {
 		background: var(--m-bg-1);
 		border: 1px solid var(--m-border-strong);
-		border-radius: 8px;
-		box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+		border-radius: var(--m-radius-lg);
+		box-shadow: var(--m-shadow-pop);
 		padding: 12px;
 		width: min(540px, 92vw);
 		display: flex;
@@ -236,15 +236,15 @@
 	input {
 		background: var(--m-bg-2);
 		border: 1px solid var(--m-border);
-		border-radius: 6px;
+		border-radius: var(--m-radius-md);
 		padding: 8px 10px;
 		font-size: 13px;
 		color: var(--m-fg);
 		font-family: inherit;
 	}
 	input:focus {
-		outline: 2px solid var(--m-accent);
-		outline-offset: -1px;
+		outline: 2px solid var(--m-focus);
+		outline-offset: 2px;
 	}
 	.error {
 		margin: 0;

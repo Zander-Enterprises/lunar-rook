@@ -165,12 +165,15 @@
 		width: 32px;
 		height: 26px;
 		padding: 0;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		color: var(--m-fg-muted);
 	}
-	.trigger:hover,
+	.trigger:hover {
+		background: var(--m-wash-hover);
+		color: var(--m-fg);
+	}
 	.trigger.open {
-		background: var(--m-bg-3);
+		background: var(--m-wash-selected);
 		color: var(--m-fg);
 	}
 	.trigger :global(svg),
@@ -213,7 +216,10 @@
 	.item:hover,
 	.item:focus-visible {
 		background: var(--m-bg-3);
-		outline: none;
+	}
+	.item:focus-visible {
+		outline: 2px solid var(--m-focus);
+		outline-offset: -2px;
 	}
 	.dot {
 		flex: none;

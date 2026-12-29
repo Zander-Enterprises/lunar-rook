@@ -338,7 +338,7 @@
 		display: inline-flex;
 		align-items: center;
 		max-width: 220px;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		height: 26px;
 		flex-shrink: 0;
 	}
@@ -362,7 +362,7 @@
 		cursor: pointer;
 		text-align: left;
 		height: 100%;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 	}
 	.tab-row.active .tab-select,
 	.tab-row:hover .tab-select {
@@ -385,6 +385,7 @@
 		text-overflow: ellipsis;
 	}
 	.tab-exit {
+		font-family: var(--m-font-mono);
 		flex: 0 0 auto;
 		color: var(--m-warning);
 		font-variant-numeric: tabular-nums;
@@ -400,7 +401,7 @@
 		margin-right: var(--m-space-1);
 		padding: 0;
 		border: none;
-		border-radius: var(--m-radius-sm);
+		border-radius: var(--m-radius-pill);
 		background: transparent;
 		color: var(--m-fg-subtle);
 		font-size: 14px;

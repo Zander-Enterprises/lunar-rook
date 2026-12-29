@@ -704,8 +704,8 @@
 		max-height: 60vh;
 		background: var(--m-bg-2);
 		border: 1px solid var(--m-border-strong);
-		border-radius: 8px;
-		box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+		border-radius: var(--m-radius-lg);
+		box-shadow: var(--m-shadow-pop);
 		display: flex;
 		flex-direction: column;
 		overflow: hidden;
@@ -716,6 +716,9 @@
 		gap: 8px;
 		padding: 10px 12px;
 		border-bottom: 1px solid var(--m-border);
+	}
+	.row:focus-within {
+		border-bottom-color: var(--m-focus);
 	}
 	.prefix {
 		color: var(--m-fg-subtle);
@@ -852,12 +855,14 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 12px;
-		padding: 6px 14px;
+		margin: 0 6px;
+		padding: 6px 8px;
+		border-radius: var(--m-radius-md);
 		cursor: pointer;
 		color: var(--m-fg-muted);
 	}
 	.result.selected {
-		background: var(--m-bg-3);
+		background: var(--m-wash-selected);
 		color: var(--m-fg);
 	}
 	.result .title {
@@ -989,9 +994,9 @@
 		gap: 6px;
 	}
 	.modes button {
-		padding: 2px 6px;
+		padding: 2px 8px;
 		border: 1px solid var(--m-border);
-		border-radius: 4px;
+		border-radius: var(--m-radius-pill);
 		color: var(--m-fg-muted);
 		font-size: 11px;
 	}

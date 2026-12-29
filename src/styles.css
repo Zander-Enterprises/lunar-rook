@@ -30,21 +30,25 @@
 
 	/* Surfaces */
 	--m-bg: #000;
-	--m-bg-1: #000;
-	--m-bg-2: #171717;
-	--m-bg-3: #232323;
+	--m-bg-1: #040405;
+	--m-bg-2: #141518;
+	--m-bg-3: #23252a;
 	--m-bg-overlay: rgba(255, 255, 255, 0.04);
-	--m-border: #222;
-	--m-border-strong: #3d3d3d;
+	--m-border: #28292d;
+	--m-border-strong: #414349;
 
 	/* Text */
-	--m-fg: #ededed;
-	--m-fg-muted: #a1a1a1;
-	--m-fg-subtle: #7d7d7d;
+	--m-fg: #f6f8fb;
+	--m-fg-muted: #aeb1bb;
+	--m-fg-subtle: #90949f;
+
+	/* Navigation and keyboard focus stay distinct from workspace colours. */
+	--m-current: #9eeab7;
+	--m-focus: #b9d7ff;
 
 	/* Accents */
-	--m-accent: #fafafa;
-	--m-accent-strong: #d4d4d4;
+	--m-accent: #f6f8fb;
+	--m-accent-strong: #d9e0ea;
 	--m-success: #62c073;
 	--m-warning: #f2a700;
 	--m-danger: #ff6166;
@@ -76,7 +80,7 @@
 	   touched. */
 	--m-radius-sm: 6px;
 	--m-radius-md: 8px;
-	--m-radius-lg: 12px;
+	--m-radius-lg: 15px;
 	--m-radius-pill: 999px;
 	/* What shows behind the panels, and the status bar's surface. */
 	--m-canvas: var(--m-bg);
@@ -186,6 +190,8 @@
 
 :root.light {
 	color-scheme: light;
+	--m-current: #147444;
+	--m-focus: #175eb4;
 	/* Workspace scheme light variants (ADR 0047): every token the
 	   workspace generator writes has a `*-light` twin; the light
 	   values below are the pre-hydrate fallbacks matching the
@@ -278,7 +284,7 @@ button:hover {
 }
 
 button:focus-visible {
-	outline: 1px solid var(--m-accent);
+	outline: 2px solid var(--m-focus);
 	outline-offset: 1px;
 }
 

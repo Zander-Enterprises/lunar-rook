@@ -9,7 +9,7 @@
 </script>
 
 <div class="splash" aria-hidden="true">
-	<img src="/lunar-rook.svg" alt="" width="96" height="96" />
+	<div class="rook-mark" aria-hidden="true"></div>
 	<div class="wordmark">Rook IDE</div>
 	<div class="bar"><span class="bar-fill"></span></div>
 </div>
@@ -26,10 +26,10 @@
 		background: var(--m-bg);
 	}
 	.wordmark {
-		font-size: 22px;
-		font-weight: 600;
-		letter-spacing: -0.01em;
-		color: var(--m-fg-muted);
+		font-size: 28px;
+		font-weight: 530;
+		line-height: 1.08;
+		letter-spacing: -0.045em;
 	}
 	.bar {
 		width: 140px;

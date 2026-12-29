@@ -851,7 +851,7 @@
 		margin: 0 var(--m-space-1);
 		padding: 0;
 		border: none;
-		border-radius: var(--m-radius-sm);
+		border-radius: var(--m-radius-pill);
 		background: transparent;
 		color: var(--m-fg-subtle);
 		font: inherit;
@@ -890,7 +890,7 @@
 		gap: var(--m-space-1);
 		padding: 0 var(--m-space-1) 0 10px;
 		border: none;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		background: transparent;
 		color: var(--m-fg-muted);
 		font-size: var(--m-text-sm);
@@ -902,6 +902,10 @@
 		user-select: none;
 		-webkit-user-select: none;
 		flex-shrink: 0;
+	}
+	.tab:focus-visible {
+		outline: 2px solid var(--m-focus);
+		outline-offset: -2px;
 	}
 	.tab:hover {
 		color: var(--m-fg);
@@ -923,11 +927,9 @@
 	.tab.pinned:hover {
 		background: var(--m-bg-2);
 	}
-	.tab.pinned.active {
-		background: var(--m-bg-2);
-	}
+	.tab.pinned.active,
 	.tab.active {
-		background: var(--m-bg-2);
+		background: var(--m-bg-3);
 		color: var(--m-fg);
 	}
 	/* The same tab is "active" in the unfocused split: it goes muted, so
@@ -962,6 +964,7 @@
 	}
 	.name {
 		font-family: var(--m-font-ui);
+		letter-spacing: -0.016em;
 	}
 	/* Inline rename input standing in for the tab label. Slightly
 	   wider than the typical name so the caret isn't crammed against
@@ -1000,7 +1003,7 @@
 		justify-content: center;
 		width: 18px;
 		height: 18px;
-		border-radius: var(--m-radius-sm);
+		border-radius: var(--m-radius-pill);
 		color: var(--m-fg-subtle);
 		font-size: 14px;
 		line-height: 1;
@@ -1036,7 +1039,7 @@
 		color: var(--m-fg-muted);
 		background: transparent;
 		border: none;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		padding: 0 10px;
 		cursor: pointer;
 		user-select: none;
@@ -1062,7 +1065,7 @@
 		color: var(--m-fg-muted);
 		background: transparent;
 		border: none;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		padding: 0;
 		cursor: pointer;
 		user-select: none;

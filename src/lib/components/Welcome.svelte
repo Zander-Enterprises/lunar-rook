@@ -41,7 +41,7 @@
 
 <div class="welcome">
 	<div class="card">
-		<img src="/lunar-rook.svg" alt="" width="96" height="96" />
+		<div class="rook-mark" aria-hidden="true"></div>
 		<h1>{workspace.workspaceName ?? 'Rook IDE'}</h1>
 		{#if hasFolders}
 			<p class="subtitle">No file open.</p>
@@ -86,30 +86,41 @@
 
 <style>
 	.welcome {
+		container-type: inline-size;
 		flex: 1;
 		display: flex;
-		align-items: center;
-		justify-content: center;
-		padding: 32px;
+		min-width: 0;
+		min-height: 0;
+		overflow: auto;
+		padding: 24px 12px;
 	}
 	.card {
 		text-align: center;
-		max-width: 460px;
+		margin: auto;
+		width: min(400px, 100%);
+		min-width: 0;
 		display: flex;
 		flex-direction: column;
 		align-items: center;
 		gap: var(--m-space-3);
 	}
+	.rook-mark {
+		max-width: 100%;
+	}
 	h1 {
 		margin: 0;
-		font-size: 22px;
-		font-weight: 600;
-		letter-spacing: -0.01em;
+		font-size: 30px;
+		font-weight: 530;
+		line-height: 1.08;
+		letter-spacing: -0.05em;
+		overflow-wrap: anywhere;
 	}
 	.subtitle {
 		margin: 0;
 		color: var(--m-fg-muted);
-		font-size: var(--m-text-md);
+		font-size: var(--m-text-prose);
+		letter-spacing: -0.024em;
+		line-height: 1.5;
 	}
 	.actions {
 		display: flex;
@@ -118,36 +129,39 @@
 	}
 	.browser-open {
 		display: flex;
+		flex-wrap: wrap;
+		justify-content: center;
 		gap: var(--m-space-2);
 		width: 100%;
 		margin-top: var(--m-space-2);
 	}
 	.browser-open input {
-		flex: 1;
+		flex: 1 1 150px;
 		min-width: 0;
 		font: inherit;
 		font-size: var(--m-text-md);
 		color: var(--m-fg);
 		background: var(--m-bg-2);
-		border: 1px solid transparent;
-		border-radius: var(--m-radius-md);
+		border: 1px solid var(--m-border-strong);
+		border-radius: var(--m-radius-pill);
 		padding: 0 var(--m-space-3);
-		height: 32px;
+		height: 36px;
 	}
 	.browser-open input:focus {
-		outline: none;
-		border-color: var(--m-accent);
+		outline: 2px solid var(--m-focus);
+		outline-offset: 2px;
 	}
 	.primary {
 		background: var(--m-accent);
 		color: var(--m-bg);
-		font-weight: 600;
-		border-radius: var(--m-radius-md);
+		font-weight: 560;
+		letter-spacing: -0.02em;
+		border-radius: var(--m-radius-pill);
 		padding: 0 var(--m-space-4);
 		border: 0;
 		font-family: inherit;
 		cursor: pointer;
-		height: 32px;
+		height: 36px;
 		font-size: var(--m-text-md);
 	}
 	.primary:hover {
@@ -161,7 +175,9 @@
 		font-size: var(--m-text-sm);
 		color: var(--m-fg-muted);
 		margin-top: var(--m-space-4);
-		min-width: 280px;
+		width: min(316px, 100%);
+		border-top: 1px solid var(--m-border);
+		padding-top: var(--m-space-3);
 	}
 	.shortcut {
 		display: flex;
@@ -169,20 +185,27 @@
 		gap: var(--m-space-3);
 		padding: 0 var(--m-space-2);
 		border-radius: var(--m-radius-md);
-		height: 30px;
+		min-height: 32px;
 	}
-	.shortcut:hover {
-		background: var(--m-bg-1);
+	.shortcut:has(button:hover) {
+		background: var(--m-wash-hover);
 	}
 	kbd {
 		font-family: var(--m-font-mono);
 		font-size: var(--m-text-xs);
-		background: transparent;
-		padding: 0;
-		color: var(--m-fg-subtle);
-		min-width: 96px;
+		background: var(--m-bg-1);
+		border: 1px solid var(--m-border);
+		border-radius: var(--m-radius-sm);
+		padding: 2px 6px;
+		color: var(--m-fg-muted);
+		white-space: nowrap;
 		text-align: right;
 		order: 1;
+	}
+	.link,
+	.link-static {
+		letter-spacing: -0.016em;
+		overflow-wrap: anywhere;
 	}
 	.link {
 		flex: 1;
@@ -196,11 +219,41 @@
 		padding: 0;
 	}
 	.link:hover {
+		background: transparent;
 		color: var(--m-accent);
 	}
 	.link-static {
 		flex: 1;
 		text-align: left;
 		color: var(--m-fg-muted);
+	}
+	@container (max-width: 320px) {
+		.card {
+			gap: var(--m-space-2);
+		}
+		.rook-mark {
+			width: 120px;
+		}
+		h1 {
+			font-size: 24px;
+		}
+		.shortcuts {
+			margin-top: var(--m-space-2);
+			padding-top: var(--m-space-2);
+		}
+		.shortcut {
+			min-height: var(--m-row-h);
+		}
+	}
+	@container (max-width: 245px) {
+		.shortcut {
+			flex-direction: column;
+			gap: var(--m-space-1);
+			padding: var(--m-space-1) 0;
+		}
+		.link,
+		.link-static {
+			text-align: center;
+		}
 	}
 </style>

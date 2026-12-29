@@ -134,21 +134,26 @@
 		height: 28px;
 		padding: 0 var(--m-space-3);
 		border: 0;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		background: transparent;
 		color: var(--m-fg-muted);
 		font-size: var(--m-text-md);
-		font-weight: 500;
+		font-weight: 530;
+		letter-spacing: -0.024em;
 		cursor: pointer;
 	}
 	.tab:hover {
+		background: var(--m-wash-hover);
 		color: var(--m-fg);
 	}
 	.tab.active {
-		background: var(--m-bg-3);
+		background: var(--m-wash-selected);
+		box-shadow: inset 0 0 0 1px var(--m-border-strong);
 		color: var(--m-fg);
 	}
 	.count {
+		font-family: var(--m-font-mono);
+		letter-spacing: normal;
 		color: var(--m-fg-muted);
 		font-size: var(--m-text-xs);
 		font-variant-numeric: tabular-nums;

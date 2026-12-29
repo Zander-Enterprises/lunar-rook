@@ -94,17 +94,30 @@
 		height: 26px;
 		padding: 0;
 		border: 0;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		background: transparent;
 		color: var(--m-fg-muted);
 		cursor: pointer;
 	}
 	.screens > button:hover {
+		background: var(--m-wash-hover);
 		color: var(--m-fg);
 	}
 	.screens > button.active {
-		background: var(--m-bg-3);
+		background: var(--m-wash-selected);
 		color: var(--m-fg);
+	}
+	.screens > button[aria-current] {
+		position: relative;
+	}
+	.screens > button[aria-current]::before {
+		content: '';
+		position: absolute;
+		left: 3px;
+		width: 4px;
+		height: 4px;
+		border-radius: 50%;
+		background: var(--m-current);
 	}
 	.search {
 		display: flex;
@@ -113,9 +126,9 @@
 		min-width: 0;
 		height: 26px;
 		padding: 0 var(--m-space-2);
-		border: 0;
-		border-radius: var(--m-radius-md);
-		background: var(--m-bg-2);
+		border: 1px solid var(--m-border-strong);
+		border-radius: var(--m-radius-pill);
+		background: var(--m-bg);
 		color: var(--m-fg-muted);
 		font: inherit;
 		font-size: var(--m-text-sm);
@@ -123,11 +136,12 @@
 		cursor: pointer;
 	}
 	.search:hover {
-		background: var(--m-bg-3);
+		background: var(--m-wash-hover);
 		color: var(--m-fg);
 	}
 	.search span {
 		flex: 1;
+		letter-spacing: -0.024em;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;

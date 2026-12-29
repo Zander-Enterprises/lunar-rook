@@ -84,8 +84,8 @@
 	.modal {
 		background: var(--m-bg-1);
 		border: 1px solid var(--m-border-strong);
-		border-radius: 8px;
-		box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+		border-radius: var(--m-radius-lg);
+		box-shadow: var(--m-shadow-pop);
 		padding: 20px 22px;
 		width: min(440px, 92vw);
 		display: flex;
@@ -96,9 +96,13 @@
 	h2 {
 		margin: 0;
 		font-size: 16px;
-		font-weight: 600;
+		font-weight: 530;
+		line-height: 1.08;
+		letter-spacing: -0.045em;
 	}
 	.hint {
+		letter-spacing: -0.024em;
+		line-height: 1.5;
 		margin: 0;
 		font-size: 12px;
 		color: var(--m-fg-muted);
@@ -106,15 +110,15 @@
 	input {
 		background: var(--m-bg-2);
 		border: 1px solid var(--m-border);
-		border-radius: 6px;
+		border-radius: var(--m-radius-md);
 		padding: 8px 10px;
 		font-size: 13px;
 		color: var(--m-fg);
 		font-family: inherit;
 	}
 	input:focus {
-		outline: 2px solid var(--m-accent);
-		outline-offset: -1px;
+		outline: 2px solid var(--m-focus);
+		outline-offset: 2px;
 	}
 	.error {
 		margin: 0;
@@ -130,7 +134,7 @@
 	button {
 		font-size: 13px;
 		padding: 6px 12px;
-		border-radius: 6px;
+		border-radius: var(--m-radius-pill);
 		border: 1px solid transparent;
 		font-family: inherit;
 		cursor: pointer;
@@ -151,7 +155,7 @@
 	.primary {
 		background: var(--m-accent);
 		color: var(--m-bg);
-		font-weight: 600;
+		font-weight: 560;
 	}
 	.primary:hover:not(:disabled) {
 		background: var(--m-accent-strong);

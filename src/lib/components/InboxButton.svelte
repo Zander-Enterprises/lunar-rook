@@ -41,16 +41,17 @@
 		height: 26px;
 		padding: 0;
 		border: 0;
-		border-radius: var(--m-radius-md);
+		border-radius: var(--m-radius-pill);
 		background: transparent;
 		color: var(--m-fg-muted);
 		cursor: pointer;
 	}
 	.inbox-button:hover {
+		background: var(--m-wash-hover);
 		color: var(--m-fg);
 	}
 	.inbox-button.active {
-		background: var(--m-bg-3);
+		background: var(--m-wash-selected);
 		color: var(--m-fg);
 	}
 	/* On the corner, so a count does not change the button's size. */

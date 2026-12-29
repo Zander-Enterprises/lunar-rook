@@ -1,3 +1,4 @@
+import type { RookCall } from '../../crates/moon-protocol/bindings/RookCall';
 import type { RookSession } from '../../crates/moon-protocol/bindings/RookSession';
 import type { RookWorkspace } from '../../crates/moon-protocol/bindings/RookWorkspace';
 
@@ -6,6 +7,12 @@ export type Target = { host: string | null; space: RookWorkspace; session: RookS
 
 export function targetKey({ host, space, session }: Target): string {
 	return JSON.stringify([host, space.id, session.id]);
+}
+
+/** One line for a collapsed tool call: the tool, how often, and what it acted on. */
+export function callLabel(call: RookCall): string {
+	const times = call.count > 1 ? ` ×${call.count}` : '';
+	return `${call.name}${times}${call.target ? ` ${call.target}` : ''}${call.failed ? ' (failed)' : ''}`;
 }
 
 export function status(s: RookSession): string {

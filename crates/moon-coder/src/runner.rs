@@ -25,6 +25,7 @@
 mod canopy;
 pub use canopy::Refusal as CanopyRefusal;
 mod host_command;
+mod overseer;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -235,6 +236,9 @@ struct CoderState {
 	claude_grants: std::sync::Mutex<HashMap<String, claude_code::Grants>>,
 	/// See [`TurnSettled`].
 	turn_settled: broadcast::Sender<TurnSettled>,
+	/// Set in the Canopy popup only: its chat oversees sessions with the
+	/// overseer tools and has no others (ADR 0170).
+	overseer: std::sync::OnceLock<crate::overseer::SharedOverseer>,
 	/// Per-folder session + turn state. Lazy-created on the first
 	/// command that targets a given folder; survives across
 	/// folder switches so background turns aren't interrupted.
@@ -1528,6 +1532,7 @@ impl CoderHandle {
 				claude_usage: std::sync::Mutex::new(HashMap::new()),
 				claude_grants: std::sync::Mutex::new(HashMap::new()),
 				turn_settled,
+				overseer: std::sync::OnceLock::new(),
 				sessions_by_folder: Arc::new(RwLock::new(HashMap::new())),
 				workspaces,
 				workspaces_dir,
@@ -4411,6 +4416,22 @@ impl CoderHandle {
 		}
 	}
 
+	/// The code graph's answer for `name` in the bound folder `folder`, for
+	/// Canopy to route work without reading files. `None` is the active folder.
+	pub async fn code_graph_in(&self, folder: Option<&str>, name: &str) -> Result<serde_json::Value, CoderError> {
+		let (_, path) = self.state.folder_session_or_active(folder).await?;
+		let entry = self
+			.state
+			.folder_entry_for(path.as_str())
+			.await
+			.ok_or(CoderError::NoActiveFolder)?;
+		self
+			.state
+			.tools
+			.code_graph(&serde_json::json!({ "name": name }), &entry)
+			.await
+	}
+
 	pub async fn open_session(&self, id: String) -> Result<SessionSummary, CoderError> {
 		let (summary, _) = self.open_session_impl(None, id, true, None).await?;
 		Ok(summary)
@@ -6110,6 +6131,12 @@ impl CoderHandle {
 
 	/// Subscribe to turn settlements of user-facing sessions; see
 	/// [`TurnSettled`].
+	/// Makes every chat of this process an overseer's: it gets the tools of
+	/// [`crate::overseer`] and no code tools. Set once, by the Canopy popup.
+	pub fn set_overseer(&self, overseer: crate::overseer::SharedOverseer) {
+		let _ = self.state.overseer.set(overseer);
+	}
+
 	pub fn subscribe_turn_settled(&self) -> broadcast::Receiver<TurnSettled> {
 		self.state.turn_settled.subscribe()
 	}
@@ -7853,6 +7880,12 @@ fn spawn_turn_loop(
 					};
 					let cloud = service.as_ref().map(|_| state.inference.cloud().clone());
 					let turn = async {
+						// Those programs bring their own file and shell tools.
+						if state.overseer.get().is_some() && (open_code.is_some() || delegated.is_some()) {
+							return Err(CoderError::Internal(
+								"Canopy needs a model that Rook runs itself: Claude Code and OpenCode chats have file and shell tools of their own. Pick another account in Models.".into(),
+							));
+						}
 						if let Some(service) = &service {
 							host_command::allow_cloud(&state, &rt_for_turn, &sink_for_turn, &source, service, &cancel_outer).await?;
 						}
@@ -8289,6 +8322,11 @@ async fn run_turn(
 	if manages_workers {
 		let offered = state.models.read().await.offered();
 		tool_defs.extend(crate::coordinator::worker_tool_definitions(&offered));
+	}
+	// Canopy's chat gets the overseer tools instead of all of the above.
+	if state.overseer.get().is_some() {
+		tool_defs = crate::overseer::tool_definitions();
+		tool_defs.extend(state.tools.look_definitions());
 	}
 	// Compose a fresh system prompt and overwrite the session's
 	// `messages[0]`: the base prompt plus a "Bound folders"
@@ -9067,7 +9105,11 @@ async fn dispatch_tool_calls(
 			started_at_ms: Some(current_time_ms()),
 		});
 		let dispatched_at = std::time::Instant::now();
-		let outcome = if call.function.name == "task" {
+		// Looking at the screen is Canopy's one tool beside these (ADR 0172).
+		let outcome = if let Some(chat_overseer) = state.overseer.get().filter(|_| call.function.name != crate::look::TOOL)
+		{
+			overseer::dispatch(state, rt, sink, cancel, chat_overseer, &call.function.name, &args).await
+		} else if call.function.name == "task" {
 			handle_task(state, rt, sink, &*cx, &call.id, &args).await
 		} else if call.function.name == "check" && names_own_subagent(state, rt, &args).await {
 			// `check` / `stop` on a sub-agent id (ADR 0102); process
@@ -11990,6 +12032,17 @@ async fn refresh_system_prompt(
 	force_host_bash: bool,
 	manages_workers: bool,
 ) {
+	// Canopy's chat is told only what an overseer is, not a coder's rules.
+	if state.overseer.get().is_some() {
+		let mut session = rt.session.lock().await;
+		let prompt = crate::overseer::PROMPT.to_owned();
+		if let Some(ChatMessage::System { content }) = session.messages.first_mut() {
+			*content = prompt;
+		} else {
+			session.messages.insert(0, ChatMessage::System { content: prompt });
+		}
+		return;
+	}
 	let folders = state.workspaces.folders().await;
 	let container_mode = if scratch {
 		false

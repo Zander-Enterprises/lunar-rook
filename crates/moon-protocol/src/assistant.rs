@@ -20,6 +20,26 @@ pub enum RookAction {
 		workspace: String,
 		id: String,
 	},
+	/// One message or tool call of a session, in full but capped. `item` is
+	/// `ask`, `answer` or a call id from the digest.
+	Detail {
+		workspace: String,
+		id: String,
+		item: String,
+	},
+	/// A new session in a project of the workspace, started with `text`,
+	/// without moving the owner's open chat.
+	Start {
+		workspace: String,
+		project: String,
+		text: String,
+	},
+	/// The workspace's code graph answer for `name` in `project`.
+	Graph {
+		workspace: String,
+		project: String,
+		name: String,
+	},
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -28,7 +48,7 @@ pub struct RookSession {
 	pub id: String,
 	pub title: String,
 	pub project: String,
-	pub preview: Option<String>,
+	pub digest: Option<RookDigest>,
 	pub running: bool,
 	pub failed: bool,
 	pub interrupted: bool,
@@ -37,13 +57,52 @@ pub struct RookSession {
 	pub updated_at_ms: i64,
 }
 
-#[derive(Debug, Serialize, Deserialize, TS)]
+/// What a session did, small enough to read at a glance. Never a transcript:
+/// the caps are in ADR 0170.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct RookDigest {
+	/// The last thing the owner asked, cut short.
+	pub ask: String,
+	/// The last answer, cut short.
+	pub answer: String,
+	/// Tool calls, newest last, the same call on the same target counted once.
+	pub calls: Vec<RookCall>,
+	/// Calls older than those in `calls`.
+	pub earlier_calls: u32,
+	pub files_changed: Vec<String>,
+	pub files_changed_more: u32,
+	/// `approval` or `question` while one waits for the owner. Only the owner
+	/// answers it; nothing here can.
+	pub waiting: Option<String>,
+	pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[ts(export)]
+pub struct RookCall {
+	/// The last call of this kind on this target, to ask for in full.
+	pub id: String,
+	pub name: String,
+	/// A path, or the start of a command. Never the content.
+	pub target: String,
+	pub count: u32,
+	pub failed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct RookWorkspace {
 	pub id: String,
 	pub name: String,
 	pub error: Option<String>,
 	pub sessions: Vec<RookSession>,
+	/// The text answer of `Detail` and `Graph`, capped.
+	#[serde(default)]
+	pub text: Option<String>,
+	/// The names of the workspace's projects, for `List`.
+	#[serde(default)]
+	pub projects: Vec<String>,
 }
 
 /// Only the local Canopy socket accepts these. Keep them out of RookAction,

@@ -390,6 +390,20 @@ impl BridgeRpcHandler for BridgeRpc {
 					.map_err(|e| e.to_string())?;
 				to_value(&sessions)
 			}
+			"coder_code_graph" => {
+				#[derive(serde::Deserialize)]
+				struct Params {
+					#[serde(default)]
+					folder: Option<String>,
+					name: String,
+				}
+				let p: Params = parse_params(params)?;
+				self
+					.coder
+					.code_graph_in(p.folder.as_deref(), &p.name)
+					.await
+					.map_err(|e| e.to_string())
+			}
 			"coder_running_sessions" => {
 				let p: FolderParams = parse_params(params)?;
 				// Seed for the phone's session-list "running" pip —
@@ -1442,6 +1456,7 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 	"coder_sign_in_start",
 	"coder_list_sessions",
 	"coder_running_sessions",
+	"coder_code_graph",
 	"coder_active_session",
 	"workspace_snapshot",
 	"workspace_remove_folder",

@@ -5,7 +5,16 @@
 	import { ipc } from '../ipc';
 	import { formatError } from '../protocol';
 	import { workspace } from '../state.svelte';
-	import { findSessions, status, targetKey, type Machine, type Target, type SessionRequest } from '../rook-assistant';
+	import {
+		callLabel,
+		findSessions,
+		status,
+		targetKey,
+		type Machine,
+		type Target,
+		type SessionRequest,
+	} from '../rook-assistant';
+	import type { RookDigest } from '../../../crates/moon-protocol/bindings/RookDigest';
 	import RefreshIcon from './icons/RefreshIcon.svelte';
 	import MicIcon from './icons/MicIcon.svelte';
 
@@ -16,11 +25,57 @@
 	let search = $state('');
 	let runningOnly = $state(false);
 	let selected = $state('');
-	let preview = $state('');
+	let digest = $state<RookDigest | null>(null);
+	let digestNote = $state('');
+	let detail = $state('');
+	let starting = $state(false);
+	let startSpace = $state('');
+	let startProject = $state('');
+	let startText = $state('');
+	const local = $derived(machines.find((m) => m.host === null)?.spaces.filter((s) => !s.error) ?? []);
+	const startProjects = $derived(local.find((s) => s.id === startSpace)?.projects ?? []);
+
+	async function openDetail(target: Target, item: string) {
+		detail = 'Reading…';
+		try {
+			const result = await ipc.assistant.run(target.host, {
+				kind: 'detail',
+				workspace: target.space.id,
+				id: target.session.id,
+				item,
+			});
+			detail = result[0]?.text ?? '';
+		} catch (err) {
+			detail = formatError(err);
+		}
+	}
+
+	async function startSession() {
+		busy = true;
+		try {
+			await ipc.assistant.run(null, {
+				kind: 'start',
+				workspace: startSpace,
+				project: startProject,
+				text: startText.trim(),
+			});
+			startText = '';
+			starting = false;
+			workspace.flash('Session started');
+			await refresh();
+		} catch (err) {
+			workspace.flash(formatError(err));
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function select(target: Target) {
 		const key = targetKey(target);
 		selected = selected === key ? '' : key;
-		preview = '';
+		digest = null;
+		digestNote = '';
+		detail = '';
 		if (!selected || target.space.error) {
 			return;
 		}
@@ -31,11 +86,12 @@
 				id: target.session.id,
 			});
 			if (selected === key) {
-				preview = result[0]?.sessions[0]?.preview ?? 'No recent answer.';
+				digest = result[0]?.sessions[0]?.digest ?? null;
+				digestNote = digest ? '' : 'Nothing to show yet.';
 			}
 		} catch (err) {
 			if (selected === key) {
-				preview = formatError(err);
+				digestNote = formatError(err);
 			}
 		}
 	}
@@ -227,6 +283,32 @@
 			>Running {running}</button
 		>
 	</div>
+	{#if local.length}
+		<div class="start">
+			<button
+				type="button"
+				aria-expanded={starting}
+				onclick={() => {
+					starting = !starting;
+					startSpace ||= local[0]?.id ?? '';
+					startProject ||= local[0]?.projects[0] ?? '';
+				}}>New session</button
+			>
+			{#if starting}
+				<select aria-label="Workspace" bind:value={startSpace} onchange={() => (startProject = startProjects[0] ?? '')}>
+					{#each local as space (space.id)}<option value={space.id}>{space.name}</option>{/each}
+				</select>
+				<select aria-label="Project" bind:value={startProject}>
+					{#each startProjects as project (project)}<option value={project}>{project}</option>{/each}
+				</select>
+				<textarea rows="3" aria-label="First message" placeholder="What should it do?" bind:value={startText}
+				></textarea>
+				<button type="button" class="send" disabled={busy || !startText.trim()} onclick={() => void startSession()}
+					>Start</button
+				>
+			{/if}
+		</div>
+	{/if}
 	<div class="list">
 		{#each matches as target (targetKey(target))}
 			{@const key = targetKey(target)}
@@ -249,8 +331,43 @@
 					<div class="details">
 						{#if target.space.error}
 							<p>Open {target.space.name} in Rook on {target.host ?? 'this PC'} to manage this session.</p>
+						{:else if digest}
+							<div class="digest">
+								{#if digest.waiting}<p class="waiting">
+										Waiting for you: {digest.waiting}. Only you can answer it.
+									</p>{/if}
+								{#if digest.ask}<p><strong>Asked</strong> {digest.ask}</p>{/if}
+								{#if digest.answer}
+									<p>
+										<button type="button" class="link" onclick={() => void openDetail(target, 'answer')}>Answer</button>
+										{digest.answer}
+									</p>
+								{/if}
+								{#if digest.calls.length}
+									<ul class="calls">
+										{#if digest.earlier_calls}<li>{digest.earlier_calls} earlier calls</li>{/if}
+										{#each digest.calls as call (call.id)}
+											<li>
+												<button type="button" class="link" onclick={() => void openDetail(target, call.id)}
+													>{callLabel(call)}</button
+												>
+											</li>
+										{/each}
+									</ul>
+								{/if}
+								{#if digest.files_changed.length}
+									<p>
+										<strong>Changed</strong>
+										{digest.files_changed.join(', ')}{digest.files_changed_more
+											? ` and ${digest.files_changed_more} more`
+											: ''}
+									</p>
+								{/if}
+								{#each digest.errors as error (error)}<p class="failed">{error}</p>{/each}
+							</div>
+							{#if detail}<pre class="preview">{detail}</pre>{/if}
 						{:else}
-							<p class="preview">{preview || 'Reading latest answer…'}</p>
+							<p>{digestNote || 'Reading summary…'}</p>
 						{/if}
 						{#if !s.archived && !target.space.error}
 							<textarea
@@ -454,6 +571,29 @@
 	.failed,
 	.stop {
 		color: var(--m-danger);
+	}
+	.start {
+		padding: 0 10px 8px;
+		display: grid;
+		gap: 6px;
+	}
+	.start .send {
+		background: var(--m-fg);
+		color: var(--m-bg-1);
+		padding: 4px 12px;
+	}
+	.calls {
+		list-style: none;
+		margin: 0;
+		padding: 0 8px;
+		font-size: var(--m-text-xs);
+	}
+	.link {
+		color: var(--m-accent);
+		text-align: left;
+	}
+	.waiting {
+		color: var(--m-accent);
 	}
 	.preview {
 		white-space: pre-wrap;

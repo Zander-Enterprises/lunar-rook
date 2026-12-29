@@ -39,6 +39,7 @@ pub mod mcp;
 mod memory;
 pub mod models;
 mod offered_models;
+pub mod overseer;
 pub mod pr_groups;
 pub mod prompts;
 pub mod providers;

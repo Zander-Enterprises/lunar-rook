@@ -236,6 +236,11 @@ consent, Claude Code permissions and agents' questions. Each card has the
 options and text field the IDE gives it, and an answer is the same as one given
 in the IDE. See [ADR 0171](decisions/0171-canopy-answers-every-request.md).
 
+Canopy's own chat has no file, shell or edit tools. It lists sessions, reads a
+short digest of one, sends it a message, stops it (after the owner's yes), starts
+a new one in a project, and asks a project's code graph where things are. It
+cannot answer a card. See [ADR 0170](decisions/0170-canopy-oversees-sessions.md).
+
 Canopy alone has the tool `look_at_screen` and a Look button. Each look asks
 the owner, refuses password prompts and fullscreen windows, and shows the
 picture only to a model on this PC, which it deletes first. See

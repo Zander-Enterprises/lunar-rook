@@ -1,0 +1,421 @@
+//! Canopy's own chat oversees sessions instead of touching code (ADR 0170).
+//! Its tool set is these seven tools and nothing else: it starts and watches
+//! Rook sessions, and those sessions do the work.
+
+use std::sync::Arc;
+
+use moon_protocol::assistant::{RookAction, RookWorkspace};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::error::CoderError;
+use crate::inference::ToolDefinition;
+
+pub const LIST: &str = "list_sessions";
+pub const DIGEST: &str = "session_digest";
+pub const DETAIL: &str = "session_detail";
+pub const SEND: &str = "send_to_session";
+pub const STOP: &str = "stop_session";
+pub const START: &str = "start_session";
+pub const GRAPH: &str = "project_graph";
+
+/// Most sessions one listing names. A busy PC has hundreds, and the model
+/// needs the live ones and the latest.
+const MAX_LISTED: usize = 25;
+const TITLE_CHARS: usize = 60;
+
+/// What the desktop or the headless workspace answers to a session action.
+/// Implemented where the sockets to the workspace processes are known.
+#[async_trait::async_trait]
+pub trait Overseer: Send + Sync {
+	async fn act(&self, action: RookAction) -> Result<Vec<RookWorkspace>, String>;
+}
+
+pub type SharedOverseer = Arc<dyn Overseer>;
+
+/// What Canopy is told it is.
+pub const PROMPT: &str = "You are Canopy, Rook's overseer. The owner talks to you; you route what they say to the Rook sessions that need it. You have no access to files, shell or code. You open sessions of Rook in the right workspace and project, and they do the work while you oversee.\n\n\
+- `list_sessions` first, to see which workspaces, projects and sessions exist. Reuse a running session on the same topic by sending to it before you start a new one.\n\
+- `session_digest` is the way to watch a session: status, last ask, last answer, tool calls as names and targets, files changed, whether it waits for the owner. Ask for `session_detail` of one item only when the digest is not enough. Never ask for more than you need; the owner pays for every token you read.\n\
+- `project_graph` tells you where something lives in a project and what uses it, so you can say where a change belongs. It is the only way you look at code.\n\
+- `start_session` needs the workspace, the project and a first message that stands alone: the session knows nothing of this chat. Say what is wanted and why.\n\
+- `send_to_session` talks to a session as the owner would. `stop_session` asks the owner first; use it only when they ask or the session is clearly wrong.\n\n\
+Answer in a few short lines. Say which session you used and what it is doing. Report what a session said, not what you guess. When a digest says a session waits for an approval or a question, tell the owner; only they can answer it.";
+
+pub fn tool_definitions() -> Vec<ToolDefinition> {
+	let workspace = json!({"type":"string","description":"Workspace id from `list_sessions`."});
+	let session = json!({"type":"string","description":"Session id from `list_sessions`."});
+	let project = json!({"type":"string","description":"Project name from `list_sessions`. May be left out when the workspace has one project."});
+	vec![
+		ToolDefinition::function(
+			LIST,
+			"The sessions of every Rook workspace open on this PC, with the projects each has. Running ones come first. Titles only: use `session_digest` to see what one did.",
+			json!({"type":"object","properties":{"running_only":{"type":"boolean","description":"Only sessions that are working now."}}}),
+		),
+		ToolDefinition::function(
+			DIGEST,
+			"A short summary of one session: its status, the last thing it was asked, its last answer, what it did (tool names and targets, repeats counted), files changed, whether it waits for the owner, and errors. Cheap; use it instead of reading the session.",
+			json!({"type":"object","properties":{"workspace":workspace,"session":session},"required":["workspace","session"]}),
+		),
+		ToolDefinition::function(
+			DETAIL,
+			"The whole text, cut at a few thousand characters, of one item of a session: `ask`, `answer`, or a call `id` from the digest. Use it only when the digest is not enough.",
+			json!({"type":"object","properties":{"workspace":workspace,"session":session,"item":{"type":"string","description":"`ask`, `answer` or a call id."}},"required":["workspace","session","item"]}),
+		),
+		ToolDefinition::function(
+			SEND,
+			"Send a message to a session, as the owner would type it. It reaches the session at once, also while it works. A message is never an answer to an approval or a question the session has put to the owner: only the owner answers those.",
+			json!({"type":"object","properties":{"workspace":workspace,"session":session,"text":{"type":"string"}},"required":["workspace","session","text"]}),
+		),
+		ToolDefinition::function(
+			STOP,
+			"Stop the turn a session is working on. The owner is asked first; without their yes nothing is stopped.",
+			json!({"type":"object","properties":{"workspace":workspace,"session":session},"required":["workspace","session"]}),
+		),
+		ToolDefinition::function(
+			START,
+			"Open a new Rook session in a project and send it a first message. The owner's own chat is not moved. The message must stand alone: the session has not seen this conversation.",
+			json!({"type":"object","properties":{"workspace":workspace,"project":project,"text":{"type":"string","description":"What the session should do, and why."}},"required":["workspace","text"]}),
+		),
+		ToolDefinition::function(
+			GRAPH,
+			"Where a function, type or file of a project is, what uses it and what it uses, from the project's code graph. Use it to decide which project or area a request belongs to. Returns a cut-down answer.",
+			json!({"type":"object","properties":{"workspace":workspace,"project":project,"name":{"type":"string","description":"A name such as `load_settings`, or a file's path below the project."}},"required":["workspace","name"]}),
+		),
+	]
+}
+
+pub fn is_tool(name: &str) -> bool {
+	tool_definitions().iter().any(|def| def.function.name == name)
+}
+
+#[derive(Deserialize)]
+struct Args {
+	#[serde(default)]
+	workspace: String,
+	#[serde(default)]
+	session: String,
+	#[serde(default)]
+	project: String,
+	#[serde(default)]
+	item: String,
+	#[serde(default)]
+	text: String,
+	#[serde(default)]
+	name: String,
+	#[serde(default)]
+	running_only: bool,
+}
+
+fn parse(tool: &'static str, args: &Value) -> Result<Args, CoderError> {
+	serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args(tool, err.to_string()))
+}
+
+fn failed(tool: &'static str) -> impl Fn(String) -> CoderError {
+	move |why| CoderError::tool_failed(tool, why)
+}
+
+/// Runs one overseer tool. Stopping is confirmed by the owner before this.
+pub(crate) async fn run(overseer: &dyn Overseer, name: &str, args: &Value) -> Result<Value, CoderError> {
+	let tool = [LIST, DIGEST, DETAIL, SEND, STOP, START, GRAPH]
+		.into_iter()
+		.find(|known| *known == name)
+		.ok_or_else(|| CoderError::tool_failed("canopy", format!("there is no tool `{name}`")))?;
+	let args = parse(tool, args)?;
+	let (workspace, session) = (args.workspace.clone(), args.session);
+	let action = match tool {
+		LIST => RookAction::List,
+		DIGEST => RookAction::Inspect { workspace, id: session },
+		DETAIL => RookAction::Detail {
+			workspace,
+			id: session,
+			item: args.item,
+		},
+		SEND => RookAction::Send {
+			workspace,
+			id: session,
+			text: args.text,
+		},
+		STOP => RookAction::Stop { workspace, id: session },
+		START => RookAction::Start {
+			workspace,
+			project: args.project,
+			text: args.text,
+		},
+		_ => RookAction::Graph {
+			workspace,
+			project: args.project,
+			name: args.name,
+		},
+	};
+	let reply = overseer.act(action).await.map_err(failed(tool))?;
+	Ok(match tool {
+		LIST => listing(&reply, args.running_only),
+		DIGEST | START => sessions_json(&reply),
+		DETAIL | GRAPH => json!({ "text": reply.into_iter().find_map(|w| w.text).unwrap_or_default() }),
+		_ => json!({ "ok": true }),
+	})
+}
+
+/// What the owner is asked before `stop_session` runs: the session's title
+/// and project, read from the workspace itself, never from the model.
+pub(crate) async fn stop_question(overseer: &dyn Overseer, args: &Value) -> Result<String, CoderError> {
+	let args = parse(STOP, args)?;
+	let found = overseer
+		.act(RookAction::Inspect {
+			workspace: args.workspace,
+			id: args.session,
+		})
+		.await
+		.map_err(failed(STOP))?;
+	let session = found
+		.into_iter()
+		.flat_map(|workspace| workspace.sessions)
+		.next()
+		.ok_or_else(|| CoderError::tool_failed(STOP, "that session is not available"))?;
+	Ok(format!(
+		"Stop the working session \"{}\" in {}?",
+		cut(&session.title, TITLE_CHARS),
+		cut(&session.project, TITLE_CHARS)
+	))
+}
+
+/// One line of at most `max` characters, an ellipsis showing it was cut.
+pub fn cut(text: &str, max: usize) -> String {
+	let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+	if line.chars().count() <= max {
+		return line;
+	}
+	let mut short: String = line.chars().take(max.saturating_sub(1)).collect();
+	short.push('…');
+	short
+}
+
+fn status(session: &moon_protocol::assistant::RookSession) -> &'static str {
+	match (session.running, session.failed, session.interrupted) {
+		(true, ..) => "running",
+		(_, true, _) => "failed",
+		(_, _, true) => "interrupted",
+		_ => "idle",
+	}
+}
+
+fn listing(reply: &[RookWorkspace], running_only: bool) -> Value {
+	let mut rows: Vec<(&RookWorkspace, &moon_protocol::assistant::RookSession)> = reply
+		.iter()
+		.flat_map(|workspace| workspace.sessions.iter().map(move |session| (workspace, session)))
+		.filter(|(_, session)| !session.archived && (!running_only || session.running))
+		.collect();
+	rows.sort_by(|a, b| {
+		b.1
+			.running
+			.cmp(&a.1.running)
+			.then_with(|| b.1.updated_at_ms.cmp(&a.1.updated_at_ms))
+	});
+	let more = rows.len().saturating_sub(MAX_LISTED);
+	rows.truncate(MAX_LISTED);
+	let workspaces: Vec<Value> = reply
+		.iter()
+		.map(|workspace| {
+			let sessions: Vec<Value> = rows
+				.iter()
+				.filter(|(owner, _)| owner.id == workspace.id)
+				.map(|(_, session)| {
+					json!({
+						"id": session.id,
+						"title": cut(&session.title, TITLE_CHARS),
+						"project": session.project,
+						"status": status(session),
+					})
+				})
+				.collect();
+			json!({
+				"id": workspace.id,
+				"name": workspace.name,
+				"projects": workspace.projects,
+				"error": workspace.error,
+				"sessions": sessions,
+			})
+		})
+		.collect();
+	json!({ "workspaces": workspaces, "more_sessions": more })
+}
+
+fn sessions_json(reply: &[RookWorkspace]) -> Value {
+	let sessions: Vec<Value> = reply
+		.iter()
+		.flat_map(|workspace| &workspace.sessions)
+		.map(|session| {
+			json!({
+				"id": session.id,
+				"title": cut(&session.title, TITLE_CHARS),
+				"project": session.project,
+				"status": status(session),
+				"digest": session.digest,
+			})
+		})
+		.collect();
+	json!({ "sessions": sessions })
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use moon_protocol::assistant::RookSession;
+	use std::sync::Mutex;
+
+	struct Fake {
+		seen: Mutex<Vec<RookAction>>,
+		reply: Vec<RookWorkspace>,
+	}
+
+	#[async_trait::async_trait]
+	impl Overseer for Fake {
+		async fn act(&self, action: RookAction) -> Result<Vec<RookWorkspace>, String> {
+			self.seen.lock().unwrap().push(action);
+			Ok(self.reply.clone())
+		}
+	}
+
+	fn session(id: &str, running: bool, updated: i64) -> RookSession {
+		RookSession {
+			id: id.into(),
+			title: "A very long title ".repeat(10),
+			project: "app".into(),
+			digest: None,
+			running,
+			failed: false,
+			interrupted: false,
+			archived: false,
+			updated_at_ms: updated,
+		}
+	}
+
+	fn workspace(sessions: Vec<RookSession>) -> RookWorkspace {
+		RookWorkspace {
+			id: "w".into(),
+			name: "Work".into(),
+			error: None,
+			sessions,
+			text: Some("graph text".into()),
+			projects: vec!["app".into()],
+		}
+	}
+
+	fn fake(sessions: Vec<RookSession>) -> Fake {
+		Fake {
+			seen: Mutex::new(Vec::new()),
+			reply: vec![workspace(sessions)],
+		}
+	}
+
+	#[test]
+	fn canopy_has_the_oversight_tools_and_no_code_tools() {
+		let names: Vec<_> = tool_definitions().into_iter().map(|d| d.function.name).collect();
+		assert_eq!(names, [LIST, DIGEST, DETAIL, SEND, STOP, START, GRAPH]);
+		for code_tool in [
+			"read_file",
+			"write_file",
+			"edit_file",
+			"bash",
+			"grep",
+			"list_dir",
+			"code_graph",
+			"task",
+			"spawn_worker",
+			"mcp_call",
+			"web_fetch",
+		] {
+			assert!(!is_tool(code_tool), "{code_tool}");
+		}
+	}
+
+	/// Approvals and questions are answered by the owner's click alone
+	/// (`CanopyRequest::Decide`, ADR 0171). No tool may reach that path.
+	#[tokio::test]
+	async fn no_tool_can_answer_an_approval_or_a_question() {
+		let overseer = fake(vec![session("s1", true, 1)]);
+		let args = json!({"workspace":"w","session":"s1","item":"answer","text":"yes","project":"app","name":"n"});
+		for tool in tool_definitions().iter().map(|d| d.function.name.clone()) {
+			run(&overseer, &tool, &args).await.unwrap();
+		}
+		let allowed = ["list", "inspect", "detail", "send", "stop", "start", "graph"];
+		for action in overseer.seen.lock().unwrap().iter() {
+			let kind = serde_json::to_value(action).unwrap()["kind"]
+				.as_str()
+				.unwrap()
+				.to_owned();
+			assert!(allowed.contains(&kind.as_str()), "{kind}");
+		}
+		let decide = moon_protocol::assistant::CanopyRequest::Decide {
+			workspace: "w".into(),
+			session: "s1".into(),
+			call_id: "c".into(),
+			answers: Vec::new(),
+		};
+		let sent = serde_json::to_value(decide).unwrap();
+		assert!(serde_json::from_value::<RookAction>(sent).is_err());
+		for name in ["decide", "answer", "respond", "approve", "allow", "deny"] {
+			assert!(
+				tool_definitions().iter().all(|d| !d.function.name.contains(name)),
+				"{name}"
+			);
+		}
+	}
+
+	#[tokio::test]
+	async fn each_tool_maps_to_one_action_and_unknown_tools_are_refused() {
+		let overseer = fake(vec![session("s1", true, 1)]);
+		let args = json!({"workspace":"w","session":"s1","item":"answer","text":"hi","project":"app","name":"load"});
+		for tool in [DIGEST, DETAIL, SEND, STOP, START, GRAPH] {
+			run(&overseer, tool, &args).await.unwrap();
+		}
+		let seen = overseer.seen.lock().unwrap().clone();
+		assert!(matches!(&seen[0], RookAction::Inspect { workspace, id } if workspace == "w" && id == "s1"));
+		assert!(matches!(&seen[1], RookAction::Detail { item, .. } if item == "answer"));
+		assert!(matches!(&seen[2], RookAction::Send { text, .. } if text == "hi"));
+		assert!(matches!(&seen[3], RookAction::Stop { id, .. } if id == "s1"));
+		assert!(matches!(&seen[4], RookAction::Start { project, text, .. } if project == "app" && text == "hi"));
+		assert!(matches!(&seen[5], RookAction::Graph { name, .. } if name == "load"));
+		let refused = run(&overseer, "bash", &json!({"command":"ls"})).await;
+		assert!(refused.is_err());
+		assert_eq!(
+			overseer.seen.lock().unwrap().len(),
+			6,
+			"bash never reached the workspace"
+		);
+	}
+
+	#[tokio::test]
+	async fn the_listing_is_short_and_puts_running_sessions_first() {
+		let many: Vec<_> = (0..40).map(|n| session(&format!("s{n}"), n == 39, n)).collect();
+		let overseer = fake(many);
+		let listed = run(&overseer, LIST, &json!({})).await.unwrap();
+		let sessions = listed["workspaces"][0]["sessions"].as_array().unwrap();
+		assert_eq!(sessions.len(), MAX_LISTED);
+		assert_eq!(sessions[0]["id"], "s39");
+		assert_eq!(sessions[0]["status"], "running");
+		assert_eq!(sessions[1]["id"], "s38");
+		assert_eq!(listed["more_sessions"], 40 - MAX_LISTED);
+		assert!(sessions[0]["title"].as_str().unwrap().chars().count() <= TITLE_CHARS);
+		let running = run(&overseer, LIST, &json!({"running_only":true})).await.unwrap();
+		assert_eq!(running["workspaces"][0]["sessions"].as_array().unwrap().len(), 1);
+	}
+
+	#[tokio::test]
+	async fn the_owner_is_asked_about_the_session_the_workspace_names() {
+		let overseer = fake(vec![session("s1", true, 1)]);
+		let asked = stop_question(&overseer, &json!({"workspace":"w","session":"s1"}))
+			.await
+			.unwrap();
+		assert!(asked.starts_with("Stop the working session \"A very long"));
+		assert!(asked.ends_with("in app?"));
+		let nothing = Fake {
+			seen: Mutex::new(Vec::new()),
+			reply: vec![workspace(vec![])],
+		};
+		assert!(stop_question(&nothing, &json!({"workspace":"w","session":"x"}))
+			.await
+			.is_err());
+	}
+}

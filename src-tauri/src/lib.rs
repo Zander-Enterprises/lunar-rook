@@ -410,6 +410,13 @@ pub fn run() {
 			if matches!(mode, AppMode::Workspace { .. }) {
 				coder.start_sandbox();
 			}
+			#[cfg(unix)]
+			if popup {
+				coder.set_overseer(std::sync::Arc::new(commands::rook_assistant::LocalOverseer {
+					config_dir: config_dir.clone(),
+					workspaces_dir: resolve_workspaces_dir().map_err(|err| format!("no workspaces dir: {err}"))?,
+				}));
+			}
 			let events: std::sync::Arc<dyn moon_app::EventSink> =
 				std::sync::Arc::new(events::TauriEvents(app.handle().clone()));
 			// The setup hook isn't on the tokio runtime the watcher

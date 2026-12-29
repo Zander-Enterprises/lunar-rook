@@ -1,5 +1,7 @@
 # ADR 0165 — Rook assistant popup and local speech
 
+Extended by [ADR 0170](0170-canopy-oversees-sessions.md): the popup's chat oversees sessions with a digest instead of a preview.
+
 ## Context
 
 The owner wants to steer Rook sessions across PCs without moving the active chat or sending microphone recordings off the desktop. The editor, navigation and normal startup should stay as they are.

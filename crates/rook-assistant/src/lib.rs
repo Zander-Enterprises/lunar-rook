@@ -3,6 +3,7 @@
 #![cfg(unix)]
 
 mod canopy;
+pub mod digest;
 pub use canopy::{canopy, listen_canopy};
 
 use anyhow::{bail, ensure, Context, Result};
@@ -11,6 +12,7 @@ use moon_coder::{CoderEvent, CoderHandle, SessionSummary};
 use moon_core::WorkspaceRegistry;
 use moon_protocol::assistant::{RookAction, RookSession, RookWorkspace};
 use moon_protocol::workspace::{validate_workspace_id, FolderOrigin, WorkspaceMeta};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,6 +20,8 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::time::timeout;
 
 const LIMIT: u64 = 65536;
+// Events read to build a digest. Local to the workspace process: only the digest leaves it.
+const HISTORY_EVENTS: usize = 300;
 const WAIT: Duration = Duration::from_secs(12);
 
 fn socket(dir: &Utf8Path, id: &str) -> Result<Utf8PathBuf> {
@@ -31,7 +35,7 @@ fn summary(s: SessionSummary, project: &str, running: bool) -> RookSession {
 		id: s.id,
 		title: s.title,
 		project: project.to_owned(),
-		preview: None,
+		digest: None,
 		failed: s.last_error,
 		interrupted: s.interrupted,
 		archived: s.archived,
@@ -57,20 +61,20 @@ async fn saved(dir: &Utf8Path, id: &str) -> Result<Vec<RookSession>> {
 }
 
 fn check(action: &RookAction, workspace_id: &str) -> Result<()> {
-	match action {
+	let (workspace, id, text, name) = match action {
 		RookAction::List => return Ok(()),
-		RookAction::Inspect { workspace, id }
-		| RookAction::Send { workspace, id, .. }
-		| RookAction::Stop { workspace, id } => {
-			ensure!(
-				workspace == workspace_id && !id.is_empty(),
-				"Wrong workspace or empty session id"
-			);
-		}
-	}
-	if let RookAction::Send { text, .. } = action {
-		ensure!(!text.trim().is_empty(), "Message is empty");
-	}
+		RookAction::Inspect { workspace, id } | RookAction::Stop { workspace, id } => (workspace, id.as_str(), "-", "-"),
+		RookAction::Send { workspace, id, text } => (workspace, id.as_str(), text.as_str(), "-"),
+		RookAction::Detail { workspace, id, item } => (workspace, id.as_str(), "-", item.as_str()),
+		RookAction::Start { workspace, text, .. } => (workspace, "-", text.as_str(), "-"),
+		RookAction::Graph { workspace, name, .. } => (workspace, "-", "-", name.as_str()),
+	};
+	ensure!(
+		workspace == workspace_id && !id.is_empty(),
+		"Wrong workspace or empty session id"
+	);
+	ensure!(!text.trim().is_empty(), "Message is empty");
+	ensure!(!name.trim().is_empty(), "Name is empty");
 	Ok(())
 }
 
@@ -102,100 +106,253 @@ async fn desktop(path: &Utf8Path, method: &str, params: serde_json::Value) -> Re
 	Ok(reply.ok.unwrap_or_default())
 }
 
-async fn handle(source: Source<'_>, action: RookAction) -> Result<Vec<RookSession>> {
-	use serde_json::json;
-	let snapshot: moon_protocol::workspace::Workspace = match source {
-		Source::Headless(_, registry) => registry.snapshot().await,
-		Source::Desktop(socket) => serde_json::from_value(desktop(socket, "workspace_snapshot", json!({})).await?)?,
-	};
-	check(&action, &snapshot.id)?;
+impl Source<'_> {
+	async fn snapshot(&self) -> Result<moon_protocol::workspace::Workspace> {
+		match self {
+			Source::Headless(_, registry) => Ok(registry.snapshot().await),
+			Source::Desktop(socket) => Ok(serde_json::from_value(
+				desktop(socket, "workspace_snapshot", serde_json::json!({})).await?,
+			)?),
+		}
+	}
+
+	async fn sessions(&self, folder: Option<&str>) -> Result<(Vec<SessionSummary>, Vec<String>)> {
+		match self {
+			Source::Headless(coder, _) => Ok((
+				coder.list_sessions_in(folder).await?,
+				coder.running_sessions_in(folder).await,
+			)),
+			Source::Desktop(socket) => {
+				let params = serde_json::json!({"folder":folder});
+				Ok((
+					serde_json::from_value(desktop(socket, "coder_list_sessions", params.clone()).await?)?,
+					serde_json::from_value(desktop(socket, "coder_running_sessions", params).await?)?,
+				))
+			}
+		}
+	}
+
+	// Observe mounts a cold session without moving the owner's active chat.
+	async fn events(&self, folder: Option<&str>, id: &str, max_events: usize) -> Result<Vec<CoderEvent>> {
+		match self {
+			Source::Headless(coder, _) => Ok(
+				coder
+					.observe_session_in(folder, id.to_owned(), Some(max_events))
+					.await?
+					.events,
+			),
+			Source::Desktop(socket) => {
+				let params = serde_json::json!({"folder":folder,"id":id,"max_events":max_events});
+				let mut view = desktop(socket, "coder_open_session", params).await?;
+				Ok(serde_json::from_value(view["events"].take())?)
+			}
+		}
+	}
+
+	async fn send(&self, id: &str, text: &str) -> Result<()> {
+		match self {
+			Source::Headless(coder, _) => {
+				coder.send_to_as_user(id, text.to_owned(), Vec::new()).await?;
+			}
+			Source::Desktop(socket) => {
+				desktop(socket, "coder_send", serde_json::json!({"session_id":id,"text":text})).await?;
+			}
+		}
+		Ok(())
+	}
+
+	async fn abort(&self, id: &str) -> Result<()> {
+		match self {
+			Source::Headless(coder, _) => coder.abort_session(id).await,
+			Source::Desktop(socket) => {
+				desktop(socket, "coder_abort", serde_json::json!({"session_id":id})).await?;
+			}
+		}
+		Ok(())
+	}
+
+	// A blank session that is not made the visible one, so the owner's chat stays put.
+	async fn new_session(&self, folder: Option<&str>) -> Result<SessionSummary> {
+		match self {
+			Source::Headless(coder, _) => Ok(coder.new_session_in(folder).await?),
+			Source::Desktop(socket) => Ok(serde_json::from_value(
+				desktop(socket, "coder_new_session", serde_json::json!({"folder":folder})).await?,
+			)?),
+		}
+	}
+
+	async fn graph(&self, folder: Option<&str>, name: &str) -> Result<serde_json::Value> {
+		match self {
+			Source::Headless(coder, _) => Ok(coder.code_graph_in(folder, name).await?),
+			Source::Desktop(socket) => {
+				desktop(
+					socket,
+					"coder_code_graph",
+					serde_json::json!({"folder":folder,"name":name}),
+				)
+				.await
+			}
+		}
+	}
+}
+
+/// What one workspace answers: sessions, and for `Detail` and `Graph` a text.
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Outcome {
+	sessions: Vec<RookSession>,
+	text: Option<String>,
+	projects: Vec<String>,
+}
+
+impl Outcome {
+	fn sessions(sessions: Vec<RookSession>) -> Self {
+		Self {
+			sessions,
+			..Self::default()
+		}
+	}
+
+	fn text(text: String) -> Self {
+		Self {
+			text: Some(text),
+			..Self::default()
+		}
+	}
+}
+
+struct Project {
+	/// None for the scratch space of a workspace without folders.
+	path: Option<String>,
+	name: String,
+}
+
+fn projects_of(snapshot: moon_protocol::workspace::Workspace) -> Vec<Project> {
 	let mut projects = snapshot
 		.folders
 		.into_iter()
 		.filter(|f| f.origin == FolderOrigin::UserPicked)
-		.map(|f| (Some(f.path), f.name))
+		.map(|f| Project {
+			path: Some(f.path),
+			name: f.name,
+		})
 		.collect::<Vec<_>>();
 	if projects.is_empty() {
-		projects.push((None, "Scratch".to_owned()));
+		projects.push(Project {
+			path: None,
+			name: "Scratch".to_owned(),
+		});
 	}
+	projects
+}
+
+// A project is named by its folder name or its path. A workspace with one
+// project needs no name.
+fn find_project<'a>(projects: &'a [Project], wanted: &str) -> Result<&'a Project> {
+	let wanted = wanted.trim();
+	let found = projects
+		.iter()
+		.find(|p| p.name == wanted || p.path.as_deref() == Some(wanted))
+		.or_else(|| projects.first().filter(|_| wanted.is_empty() && projects.len() == 1));
+	found.with_context(|| {
+		let names = projects.iter().map(|p| p.name.as_str()).collect::<Vec<_>>();
+		format!("Unknown project `{wanted}`. This workspace has: {}", names.join(", "))
+	})
+}
+
+async fn start(source: &Source<'_>, projects: &[Project], project: &str, text: &str) -> Result<Outcome> {
+	let target = find_project(projects, project)?;
+	let created = source.new_session(target.path.as_deref()).await?;
+	source.send(&created.id, text).await?;
+	Ok(Outcome::sessions(vec![summary(created, &target.name, true)]))
+}
+
+async fn graph(source: &Source<'_>, projects: &[Project], project: &str, name: &str) -> Result<Outcome> {
+	let target = find_project(projects, project)?;
+	let answer = source.graph(target.path.as_deref(), name).await?;
+	Ok(Outcome::text(digest::cut_block(
+		&answer.to_string(),
+		digest::GRAPH_CHARS,
+	)))
+}
+
+// Finds the session in whichever project holds it, then acts on it.
+async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookAction) -> Result<Outcome> {
 	let mut rows = Vec::new();
-	for (path, project) in projects {
-		let folder = path.as_deref();
-		let (summaries, running): (Vec<SessionSummary>, Vec<String>) = match source {
-			Source::Headless(coder, _) => (
-				coder.list_sessions_in(folder).await?,
-				coder.running_sessions_in(folder).await,
-			),
-			Source::Desktop(socket) => {
-				let params = json!({"folder":folder});
-				(
-					serde_json::from_value(desktop(socket, "coder_list_sessions", params.clone()).await?)?,
-					serde_json::from_value(desktop(socket, "coder_running_sessions", params).await?)?,
-				)
-			}
-		};
-		for s in summaries {
-			let live = running.contains(&s.id);
-			let id = match &action {
-				RookAction::List => {
-					rows.push(summary(s, &project, live));
+	for project in projects {
+		let folder = project.path.as_deref();
+		let (summaries, running) = source.sessions(folder).await?;
+		for found in summaries {
+			let live = running.contains(&found.id);
+			let wanted = match action {
+				RookAction::Send { id, .. }
+				| RookAction::Stop { id, .. }
+				| RookAction::Inspect { id, .. }
+				| RookAction::Detail { id, .. } => id,
+				_ => {
+					rows.push(summary(found, &project.name, live));
 					continue;
 				}
-				RookAction::Send { id, .. } | RookAction::Stop { id, .. } | RookAction::Inspect { id, .. } => id,
 			};
-			if s.id != *id {
-				continue;
+			if found.id == *wanted {
+				return act_on(source, folder, found, &project.name, live, action).await;
 			}
-			if matches!(action, RookAction::Stop { .. }) {
-				ensure!(live, "Session is no longer running");
-				match source {
-					Source::Headless(coder, _) => coder.abort_session(id).await,
-					Source::Desktop(socket) => {
-						desktop(socket, "coder_abort", json!({"session_id":id})).await?;
-					}
-				}
-				return Ok(vec![]);
-			}
-			// Observe mounts a cold session without moving the owner's active chat.
-			let events: Vec<CoderEvent> = match source {
-				Source::Headless(coder, _) => coder.observe_session_in(folder, id.clone(), Some(40)).await?.events,
-				Source::Desktop(socket) => {
-					let mut view = desktop(
-						socket,
-						"coder_open_session",
-						json!({"folder":folder,"id":id,"max_events":40}),
-					)
-					.await?;
-					serde_json::from_value(view["events"].take())?
-				}
-			};
-			if let RookAction::Send { text, .. } = &action {
-				ensure!(!s.archived, "Unarchive the session before sending");
-				match source {
-					Source::Headless(coder, _) => {
-						coder.send_to_as_user(id, text.clone(), Vec::new()).await?;
-					}
-					Source::Desktop(socket) => {
-						desktop(socket, "coder_send", json!({"session_id":id,"text":text})).await?;
-					}
-				}
-				return Ok(vec![]);
-			}
-			let mut info = summary(s, &project, live);
-			info.preview = events.into_iter().rev().find_map(|event| match event {
-				CoderEvent::AssistantMessageEnd { text, .. } if !text.trim().is_empty() => {
-					Some(text.chars().take(2000).collect())
-				}
-				_ => None,
-			});
-			return Ok(vec![info]);
 		}
 	}
 	ensure!(matches!(action, RookAction::List), "Session is no longer available");
-	Ok(rows)
+	Ok(Outcome {
+		sessions: rows,
+		projects: projects.iter().map(|project| project.name.clone()).collect(),
+		..Outcome::default()
+	})
 }
 
-type Reply = Result<Vec<RookSession>, String>;
+async fn act_on(
+	source: &Source<'_>,
+	folder: Option<&str>,
+	found: SessionSummary,
+	project: &str,
+	live: bool,
+	action: &RookAction,
+) -> Result<Outcome> {
+	match action {
+		RookAction::Stop { .. } => {
+			ensure!(live, "Session is no longer running");
+			source.abort(&found.id).await?;
+			Ok(Outcome::default())
+		}
+		RookAction::Send { text, .. } => {
+			// Mounts the session if it is cold, so the message has somewhere to land.
+			source.events(folder, &found.id, 1).await?;
+			ensure!(!found.archived, "Unarchive the session before sending");
+			source.send(&found.id, text).await?;
+			Ok(Outcome::default())
+		}
+		RookAction::Detail { item, .. } => {
+			let events = source.events(folder, &found.id, HISTORY_EVENTS).await?;
+			Ok(Outcome::text(digest::detail(&events, item)?))
+		}
+		_ => {
+			let events = source.events(folder, &found.id, HISTORY_EVENTS).await?;
+			let mut info = summary(found, project, live);
+			info.digest = Some(digest::digest(&events));
+			Ok(Outcome::sessions(vec![info]))
+		}
+	}
+}
+
+async fn handle(source: Source<'_>, action: RookAction) -> Result<Outcome> {
+	let snapshot = source.snapshot().await?;
+	check(&action, &snapshot.id)?;
+	let projects = projects_of(snapshot);
+	match &action {
+		RookAction::Start { project, text, .. } => start(&source, &projects, project, text).await,
+		RookAction::Graph { project, name, .. } => graph(&source, &projects, project, name).await,
+		_ => on_session(&source, &projects, &action).await,
+	}
+}
+
+type Reply = Result<Outcome, String>;
 
 async fn serve(mut stream: UnixStream, coder: CoderHandle, registry: Arc<WorkspaceRegistry>) -> Result<()> {
 	let mut data = Vec::new();
@@ -242,7 +399,7 @@ where
 	}
 }
 
-async fn call(path: &Utf8Path, action: &RookAction) -> Result<Vec<RookSession>> {
+async fn call(path: &Utf8Path, action: &RookAction) -> Result<Outcome> {
 	let data = serde_json::to_vec(action)?;
 	ensure!(data.len() as u64 <= LIMIT, "Message too long");
 	let mut stream = match UnixStream::connect(path).await {
@@ -265,6 +422,14 @@ async fn call(path: &Utf8Path, action: &RookAction) -> Result<Vec<RookSession>> 
 	serde_json::from_slice::<Reply>(&response)?.map_err(anyhow::Error::msg)
 }
 
+// Send and Stop answer with nothing; the rest bring something back to read.
+fn returns_data(action: &RookAction) -> bool {
+	!matches!(
+		action,
+		RookAction::List | RookAction::Send { .. } | RookAction::Stop { .. }
+	)
+}
+
 pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookAction) -> Result<Vec<RookWorkspace>> {
 	let mut results = Vec::new();
 	let mut jobs = tokio::task::JoinSet::new();
@@ -285,22 +450,24 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 	while let Some(job) = jobs.join_next().await {
 		let (meta, result) = job?;
 		if !matches!(action, RookAction::List) {
-			let sessions = result?;
-			if matches!(action, RookAction::Inspect { .. }) {
+			let outcome = result?;
+			if returns_data(&action) {
 				return Ok(vec![RookWorkspace {
 					id: meta.id,
 					name: meta.name,
-					sessions,
+					sessions: outcome.sessions,
 					error: None,
+					text: outcome.text,
+					projects: Vec::new(),
 				}]);
 			}
 			return Ok(Vec::new());
 		}
-		let (sessions, error) = match result {
-			Ok(rows) => (rows, None),
+		let (sessions, projects, error) = match result {
+			Ok(outcome) => (outcome.sessions, outcome.projects, None),
 			Err(err) => {
 				let rows = saved(dir, &meta.id).await.unwrap_or_default();
-				(rows, Some(err.to_string()))
+				(rows, Vec::new(), Some(err.to_string()))
 			}
 		};
 		results.push(RookWorkspace {
@@ -308,6 +475,8 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 			name: meta.name,
 			sessions,
 			error,
+			text: None,
+			projects,
 		});
 	}
 	if !matches!(action, RookAction::List) {
@@ -369,7 +538,10 @@ mod tests {
 				} else {
 					assert!(matches!(action,RookAction::Send { id, text, .. } if id=="s1" && text=="hello\nworld"));
 				}
-				stream.write_all(br#"{"Ok":[]}"#).await.unwrap();
+				stream
+					.write_all(br#"{"Ok":{"sessions":[],"text":null}}"#)
+					.await
+					.unwrap();
 			}
 		});
 		let catalog = vec![meta("closed"), meta("live")];
@@ -456,5 +628,235 @@ mod tests {
 				("coder_abort".into(), json!({"session_id":"target"}))
 			]
 		);
+	}
+
+	// Serves the desktop RPCs of one workspace and records every call.
+	async fn desktop_double(
+		root: &Utf8Path,
+		reply: impl Fn(&str, &serde_json::Value) -> serde_json::Value + Send + 'static,
+		calls: usize,
+	) -> tokio::task::JoinHandle<Vec<(String, serde_json::Value)>> {
+		use moon_protocol::focus_socket::{encode_rpc_response, RpcRequest, RpcResponse};
+		use tokio::io::{AsyncBufReadExt, BufReader};
+		std::fs::create_dir_all(root.join("live/run")).unwrap();
+		let listener = UnixListener::bind(root.join("live/run/instance.sock")).unwrap();
+		tokio::spawn(async move {
+			let mut seen = Vec::new();
+			while seen.len() < calls {
+				let (mut stream, _) = listener.accept().await.unwrap();
+				let mut lines = BufReader::new(&mut stream).lines();
+				lines.next_line().await.unwrap();
+				let req: RpcRequest = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+				let answer = reply(&req.method, &req.params);
+				seen.push((req.method, req.params));
+				stream
+					.write_all(&encode_rpc_response(&RpcResponse::ok(answer)))
+					.await
+					.unwrap();
+			}
+			seen
+		})
+	}
+
+	fn snapshot() -> serde_json::Value {
+		serde_json::json!({"id":"live","folders":[{"path":"/p/app","name":"app","host":"local","origin":{"kind":"user_picked"}}]})
+	}
+
+	#[tokio::test]
+	async fn inspect_sends_a_digest_and_never_the_transcript() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let huge = "z".repeat(200_000);
+		let events = serde_json::json!([
+			{"kind":"user_message","id":"u","text":"fix it"},
+			{"kind":"tool_call","id":"c1","name":"read_file","args":{"path":"a.rs"}},
+			{"kind":"tool_result","id":"c1","result":huge,"is_error":false},
+			{"kind":"assistant_message_end","id":"a","text":huge}
+		]);
+		let server = desktop_double(
+			root,
+			move |method, _| match method {
+				"workspace_snapshot" => snapshot(),
+				"coder_list_sessions" => serde_json::json!([{"id":"s1","title":"T","created_at_ms":1,"updated_at_ms":1}]),
+				"coder_running_sessions" => serde_json::json!(["s1"]),
+				"coder_open_session" => serde_json::json!({"events":events}),
+				other => panic!("Unexpected {other}"),
+			},
+			4,
+		)
+		.await;
+		let action = RookAction::Inspect {
+			workspace: "live".into(),
+			id: "s1".into(),
+		};
+		let rows = dispatch(root, vec![meta("live")], action).await.unwrap();
+		server.await.unwrap();
+		let wire = serde_json::to_string(&rows).unwrap();
+		assert!(wire.len() < 2000, "{} bytes crossed", wire.len());
+		let digest = rows[0].sessions[0].digest.as_ref().unwrap();
+		assert_eq!(digest.ask, "fix it");
+		assert_eq!(digest.calls[0].target, "a.rs");
+		assert!(rows[0].sessions[0].running);
+	}
+
+	#[tokio::test]
+	async fn detail_and_graph_answers_are_capped() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let huge = "q".repeat(100_000);
+		let events = serde_json::json!([
+			{"kind":"tool_call","id":"c1","name":"read_file","args":{"path":"a.rs"}},
+			{"kind":"tool_result","id":"c1","result":huge,"is_error":false}
+		]);
+		let graph = serde_json::json!({"matches":[{"is":huge}],"found":1});
+		let server = desktop_double(
+			root,
+			move |method, _| match method {
+				"workspace_snapshot" => snapshot(),
+				"coder_list_sessions" => serde_json::json!([{"id":"s1","title":"T","created_at_ms":1,"updated_at_ms":1}]),
+				"coder_running_sessions" => serde_json::json!([]),
+				"coder_open_session" => serde_json::json!({"events":events}),
+				"coder_code_graph" => graph.clone(),
+				other => panic!("Unexpected {other}"),
+			},
+			6,
+		)
+		.await;
+		let detail = RookAction::Detail {
+			workspace: "live".into(),
+			id: "s1".into(),
+			item: "c1".into(),
+		};
+		let rows = dispatch(root, vec![meta("live")], detail).await.unwrap();
+		assert!(rows[0].text.as_ref().unwrap().chars().count() <= digest::DETAIL_CHARS + 10);
+		let graph = RookAction::Graph {
+			workspace: "live".into(),
+			project: "app".into(),
+			name: "load".into(),
+		};
+		let rows = dispatch(root, vec![meta("live")], graph).await.unwrap();
+		assert!(rows[0].text.as_ref().unwrap().chars().count() <= digest::GRAPH_CHARS + 10);
+		let seen = server.await.unwrap();
+		assert_eq!(
+			seen.last().unwrap(),
+			&(
+				"coder_code_graph".to_owned(),
+				serde_json::json!({"folder":"/p/app","name":"load"})
+			)
+		);
+	}
+
+	#[tokio::test]
+	async fn start_opens_a_session_in_the_named_project_then_sends_the_first_message() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let server = desktop_double(
+			root,
+			|method, _| match method {
+				"workspace_snapshot" => snapshot(),
+				"coder_new_session" => serde_json::json!({"id":"new","title":"","created_at_ms":1,"updated_at_ms":1}),
+				"coder_send" => serde_json::json!(null),
+				other => panic!("Unexpected {other}"),
+			},
+			3,
+		)
+		.await;
+		let start = |project: &str| RookAction::Start {
+			workspace: "live".into(),
+			project: project.into(),
+			text: "do the thing".into(),
+		};
+		let rows = dispatch(root, vec![meta("live")], start("app")).await.unwrap();
+		assert_eq!(rows[0].sessions[0].id, "new");
+		assert!(rows[0].sessions[0].running);
+		let seen = server.await.unwrap();
+		assert_eq!(
+			seen[1],
+			("coder_new_session".to_owned(), serde_json::json!({"folder":"/p/app"}))
+		);
+		assert_eq!(
+			seen[2],
+			(
+				"coder_send".to_owned(),
+				serde_json::json!({"session_id":"new","text":"do the thing"})
+			)
+		);
+	}
+
+	#[tokio::test]
+	async fn start_refuses_an_unknown_project_before_creating_anything() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let server = desktop_double(
+			root,
+			|method, _| match method {
+				"workspace_snapshot" => snapshot(),
+				other => panic!("Unexpected {other}"),
+			},
+			1,
+		)
+		.await;
+		let action = RookAction::Start {
+			workspace: "live".into(),
+			project: "nope".into(),
+			text: "x".into(),
+		};
+		let err = dispatch(root, vec![meta("live")], action).await.unwrap_err();
+		assert!(err.to_string().contains("Unknown project `nope`") && err.to_string().contains("app"));
+		server.await.unwrap();
+	}
+
+	// The headless path: a real coder and workspace registry, no desktop.
+	#[tokio::test]
+	async fn headless_workspace_lists_starts_and_looks_up_without_a_desktop() {
+		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+		let folder_dir = tempfile::tempdir().unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
+		let registry = Arc::new(WorkspaceRegistry::new("headless".into()));
+		registry.add_folder(folder.clone()).await.unwrap();
+		registry.set_active_folder(folder.as_str()).await.unwrap();
+		let data = tempfile::tempdir().unwrap();
+		let at = |name: &str| Utf8PathBuf::from_path_buf(data.path().join(name)).unwrap();
+		let coder = CoderHandle::new(
+			registry.clone(),
+			at("workspaces"),
+			at("coder-sessions"),
+			at("summaries"),
+			moon_coder::CoderModels::default(),
+			Arc::new(moon_terminal::TerminalRegistry::default()),
+		)
+		.unwrap();
+		let source = || Source::Headless(&coder, &registry);
+		let project = folder.file_name().unwrap().to_owned();
+
+		let graph = RookAction::Graph {
+			workspace: "headless".into(),
+			project: project.clone(),
+			name: "x".into(),
+		};
+		let err = handle(source(), graph).await.unwrap_err();
+		assert!(err.to_string().to_lowercase().contains("sandbox"), "{err}");
+
+		let wrong = RookAction::Inspect {
+			workspace: "other".into(),
+			id: "s".into(),
+		};
+		assert!(handle(source(), wrong).await.is_err());
+
+		let listed = handle(source(), RookAction::List).await.unwrap();
+		assert_eq!(listed.projects, std::slice::from_ref(&project));
+		assert!(listed.sessions.is_empty());
+
+		// The chat the owner has open stays the visible one.
+		let open_chat = || async { coder.active_session().await.map(|s| s.id) };
+		let before = open_chat().await;
+		let start = RookAction::Start {
+			workspace: "headless".into(),
+			project,
+			text: "hello".into(),
+		};
+		// Without an account the turn fails, but the session was opened in the project.
+		let _ = handle(source(), start).await;
+		assert_eq!(open_chat().await, before);
 	}
 }

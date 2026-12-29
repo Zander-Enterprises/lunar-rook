@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sessionRequest, findSessions, status, targetKey, type Machine } from './rook-assistant';
+import { callLabel, sessionRequest, findSessions, status, targetKey, type Machine } from './rook-assistant';
 
 function machine(host: string | null, running: boolean): Machine {
 	return {
@@ -9,6 +9,8 @@ function machine(host: string | null, running: boolean): Machine {
 				id: 'main',
 				name: 'Main',
 				error: null,
+				text: null,
+				projects: ['Lunar'],
 				sessions: [
 					{
 						id: 'same-id',
@@ -19,7 +21,7 @@ function machine(host: string | null, running: boolean): Machine {
 						archived: false,
 						interrupted: false,
 						updated_at_ms: running ? 12 : 42,
-						preview: null,
+						digest: null,
 					},
 				],
 			},
@@ -60,5 +62,12 @@ describe('typed and dictated session commands', () => {
 		expect(sessionRequest('Check session release')).toEqual({ query: 'release', running: false });
 		expect(sessionRequest('Tell Jim to call me')).toBeNull();
 		expect(sessionRequest('Show me how to build sessions')).toBeNull();
+	});
+
+	it('names a collapsed call by tool, count and target', () => {
+		expect(callLabel({ id: '1', name: 'read_file', target: 'src/a.rs', count: 3, failed: false })).toBe(
+			'read_file ×3 src/a.rs',
+		);
+		expect(callLabel({ id: '2', name: 'bash', target: '', count: 1, failed: true })).toBe('bash (failed)');
 	});
 });

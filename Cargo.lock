@@ -5315,9 +5315,13 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "camino",
+ "keyring",
  "moon-coder",
  "moon-core",
+ "moon-gate",
  "moon-protocol",
+ "moon-terminal",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

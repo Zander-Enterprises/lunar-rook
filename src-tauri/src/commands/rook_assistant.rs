@@ -174,3 +174,25 @@ pub async fn rook_popup_model(
 	// The normal settings reader also refreshes accounts and their per-provider models.
 	moon_app::coder::coder_get_model_settings(core).await
 }
+
+/// Lets Canopy's own chat reach the workspaces on this PC through the same
+/// restricted actions as its session list (ADR 0170).
+#[cfg(unix)]
+pub struct LocalOverseer {
+	pub config_dir: camino::Utf8PathBuf,
+	pub workspaces_dir: camino::Utf8PathBuf,
+}
+
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl moon_coder::overseer::Overseer for LocalOverseer {
+	async fn act(&self, action: RookAction) -> Result<Vec<RookWorkspace>, String> {
+		let catalog = moon_core::app_state::load(&self.config_dir)
+			.await
+			.map_err(|err| err.to_string())?
+			.workspaces;
+		rook_assistant::dispatch(&self.workspaces_dir, catalog, action)
+			.await
+			.map_err(|err| err.to_string())
+	}
+}

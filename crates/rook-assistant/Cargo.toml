@@ -13,8 +13,12 @@ moon-coder = { workspace = true }
 camino = { workspace = true }
 tokio = { workspace = true }
 anyhow = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+moon-terminal = { workspace = true }
+moon-gate = { workspace = true }
+keyring = { workspace = true }

@@ -6,6 +6,7 @@
 	import type { GraphUpdate } from '../../../crates/moon-protocol/bindings/GraphUpdate';
 	import type { ProjectGraph } from '../../../crates/moon-protocol/bindings/ProjectGraph';
 	import { folderOf, mainFolders, type Folder } from '../graph/folders';
+	import { LabelSpace } from '../graph/labels';
 	import { GraphLayout } from '../graph/layout';
 	import { ipc } from '../ipc';
 	import { formatError } from '../protocol';
@@ -248,6 +249,7 @@
 		pen.textAlign = 'center';
 		pen.font = `11px ${style.fontFamily}`;
 		const size = Math.sqrt(Math.min(zoom, 2));
+		const named: number[] = [];
 		layout.dots.forEach((dot, at) => {
 			if (!isShown(at)) {
 				return;
@@ -257,13 +259,23 @@
 			pen.beginPath();
 			pen.arc(x(at), y(at), dot.radius * size, 0, Math.PI * 2);
 			pen.fill();
-			const isNamed = focus !== null || term !== '' || inside !== null ? isLit(at) : dot.radius * zoom > 9;
-			if (isNamed) {
-				pen.globalAlpha = at === focus ? 1 : 0.8;
-				pen.fillStyle = ink;
-				pen.fillText(dot.name, x(at), y(at) + dot.radius * size + 12);
+			if (focus !== null || term !== '' || inside !== null ? isLit(at) : dot.radius * zoom > 9) {
+				named.push(at);
 			}
 		});
+		// The largest first, and none over another.
+		const order = (at: number): number => (at === focus ? Infinity : (layout.dots[at]?.radius ?? 0));
+		named.sort((one, other) => order(other) - order(one));
+		const taken = new LabelSpace();
+		pen.fillStyle = ink;
+		for (const at of named) {
+			const { name, radius } = layout.dots[at] ?? { name: '', radius: 0 };
+			const [middle, base] = [x(at), y(at) + radius * size + 12];
+			if (taken.take(middle, base, pen.measureText(name).width)) {
+				pen.globalAlpha = at === focus ? 1 : 0.8;
+				pen.fillText(name, middle, base);
+			}
+		}
 		pen.globalAlpha = 1;
 	}
 
@@ -470,6 +482,7 @@
 		{/if}
 
 		<div class="foot" role="status">
+			<button type="button" onclick={() => void turn(false)}>Turn off</button>
 			{#if error !== null}
 				<span role="alert">{error}</span>
 			{:else if isIndexing}
@@ -479,7 +492,6 @@
 			{:else}
 				{inside.graph.symbols.length} functions and types
 			{/if}
-			<button type="button" onclick={() => void turn(false)}>Turn off</button>
 		</div>
 		<div class="zoom">
 			<button type="button" class="fit" onclick={fitAll}>Fit</button>

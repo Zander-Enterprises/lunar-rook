@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { folderOf, mainFolders } from './folders';
+import { LabelSpace } from './labels';
 import { GraphLayout } from './layout';
 
 const items = (...keys: string[]) => keys.map((key) => ({ key, name: key }));
@@ -108,5 +109,17 @@ describe('mainFolders', () => {
 		expect(folderOf('src/a/1', folders)).toBe(2);
 		expect(folderOf('src/x', folders)).toBe(1);
 		expect(folderOf('readme', folders)).toBe(0);
+	});
+});
+
+describe('LabelSpace', () => {
+	it('takes a name only where no other is', () => {
+		const space = new LabelSpace();
+		expect(space.take(100, 100, 60)).toBe(true);
+		expect(space.take(130, 104, 60)).toBe(false);
+		expect(space.take(130, 90, 60)).toBe(false);
+		// Beside it, below it, and where the refused one would have been.
+		expect(space.take(180, 100, 60)).toBe(true);
+		expect(space.take(100, 130, 60)).toBe(true);
 	});
 });

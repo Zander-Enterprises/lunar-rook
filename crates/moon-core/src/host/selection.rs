@@ -1,6 +1,8 @@
 //! Commits only what the user checked, through a Git index of its own, so that
 //! what others have staged stays as it is (ADR 0157).
 
+mod lock;
+
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -10,6 +12,8 @@ use super::{
 	classify_via_git_status, GitCommitResult, GitFileStatus, GitPick, GitReviewText, MoonError, MoonResult, ShellTarget,
 	Utf8Path,
 };
+
+use lock::SharedIndex;
 
 /// How often, and how long apart, the shared index is tried while another
 /// program holds it.
@@ -104,37 +108,22 @@ impl<'a> Repository<'a> {
 
 	/// The files whose staged version is not the one in `tree`.
 	fn staged_since(&self, tree: &str) -> MoonResult<HashSet<String>> {
-		self.names(&["diff-index", "--cached", "--no-renames", "--name-only", "-z", tree])
+		self.names(&[
+			"diff-index",
+			"--cached",
+			"--ita-invisible-in-index",
+			"--no-renames",
+			"--name-only",
+			"-z",
+			tree,
+		])
 	}
 
-	/// Brings the shared index from the commit `from` to `to`, for the files
-	/// that differ between them. One that somebody staged since stays staged,
-	/// unless it is among `always`.
-	fn bring_index(&self, from: &str, to: &str, always: &HashSet<&str>) -> MoonResult<()> {
-		let staged = self.staged_since(from)?;
-		let mut entries = Vec::new();
-		let mut missing = always.clone();
-		let raw = checked(self.git(None).args(["diff-tree", "-r", "-z", "--no-renames", from, to]))?;
-		let mut parts = fields(&raw);
-		while let (Some(about), Some(path)) = (parts.next(), parts.next()) {
-			let mut about = about.split(' ');
-			let (Some(mode), Some(id)) = (about.nth(1), about.nth(1)) else {
-				return Err(MoonError::io("Git described a change in an unknown way"));
-			};
-			let is_always = missing.remove(path);
-			if is_always || !staged.contains(path) {
-				entries.push(entry(mode, id, path));
-			}
-		}
-		if !missing.is_empty() {
-			let there = self.tree(to)?;
-			let gone = "0".repeat(to.len());
-			entries.extend(missing.into_iter().map(|path| match there.get(path) {
-				Some((mode, id)) => entry(mode, id, path),
-				None => entry("0", &gone, path),
-			}));
-		}
-		self.write_entries(&entries, None)
+	/// The files that are committed but on purpose not on disk.
+	fn left_out(&self) -> MoonResult<HashSet<String>> {
+		let listed = checked(self.git(None).args(["ls-files", "-t", "-z"]))?;
+		let left_out = fields(&listed).filter_map(|line| line.strip_prefix("S "));
+		Ok(left_out.map(str::to_owned).collect())
 	}
 
 	/// Every file of a commit, with its mode and id.
@@ -160,28 +149,37 @@ impl<'a> Repository<'a> {
 		Ok(fields(&listed).filter_map(read).collect())
 	}
 
-	fn write_entries(&self, entries: &[String], index: Option<&str>) -> MoonResult<()> {
+	fn write_entries(&self, entries: &[String], index: &str) -> MoonResult<()> {
 		if entries.is_empty() {
 			return Ok(());
 		}
 		let args = ["update-index", "-z", "--add", "--replace", "--index-info"];
-		let mut tries = 0;
-		loop {
-			let written = fed(self.git(index).args(args), entries.concat().as_bytes());
-			tries += 1;
-			match written {
-				Err(err) if tries < INDEX_TRIES && err.to_string().contains("index.lock") => {
-					std::thread::sleep(INDEX_PAUSE);
-				}
-				written => return written.map(drop),
-			}
+		fed(self.git(Some(index)).args(args), entries.concat().as_bytes()).map(drop)
+	}
+
+	/// `git update-index` with `options` for `paths`.
+	fn give_paths(&self, options: &[&str], paths: &[&str], index: &str) -> MoonResult<()> {
+		if paths.is_empty() {
+			return Ok(());
 		}
+		let listed: String = paths.iter().flat_map(|path| [*path, "\0"]).collect();
+		let mut git = self.git(Some(index));
+		git.args(["update-index", "-z"]).args(options).arg("--stdin");
+		fed(&mut git, listed.as_bytes()).map(drop)
 	}
 }
 
 /// One line for `git update-index --index-info -z`.
 fn entry(mode: &str, id: &str, path: &str) -> String {
 	format!("{mode} {id}\t{path}\0")
+}
+
+/// The new mode and id in a line of `git diff-tree`.
+fn entry_of_change(about: &[u8]) -> MoonResult<(&str, &str)> {
+	let about = std::str::from_utf8(about).unwrap_or_default();
+	let mut about = about.split(' ');
+	let found = about.nth(1).zip(about.nth(1));
+	found.ok_or_else(|| MoonError::io("Git described a change in an unknown way"))
 }
 
 /// The parts of a list that Git made with `-z`. A name that isn't text is left
@@ -276,16 +274,23 @@ impl Index<'_> {
 				from_disk.push(*path);
 			}
 		}
-		self.repository.write_entries(&entries, Some(&self.path))?;
-		// What is below a folder first, so that a file can take its place.
-		from_disk.sort_unstable_by(|one, other| other.cmp(one));
-		let listed: String = from_disk.iter().flat_map(|path| [*path, "\0"]).collect();
-		let args = ["update-index", "-z", "--add", "--remove", "--stdin"];
-		fed(self.git().args(args), listed.as_bytes()).map_err(|err| {
-			match err.to_string().contains("both a file and as a directory") {
-				true => MoonError::invalid("A file took the place of a folder, or the other way round. Select both."),
-				false => err,
-			}
+		self.repository.write_entries(&entries, &self.path)?;
+		// First what is gone, so that a file or a link can take its place.
+		let gone = [
+			"diff",
+			"--no-ext-diff",
+			"--no-renames",
+			"--diff-filter=D",
+			"--name-only",
+			"-z",
+		];
+		let gone = self.repository.names(&gone)?;
+		let (gone, there): (Vec<&str>, Vec<&str>) = from_disk.into_iter().partition(|path| gone.contains(*path));
+		self.repository.give_paths(&["--force-remove"], &gone, &self.path)?;
+		let added = self.repository.give_paths(&["--add", "--remove"], &there, &self.path);
+		added.map_err(|err| match err.to_string().contains("both a file and as a directory") {
+			true => MoonError::invalid("A file took the place of a folder, or the other way round. Select both."),
+			false => err,
 		})?;
 		self.refuse_others(paths)
 	}
@@ -349,10 +354,10 @@ impl Index<'_> {
 		let id = String::from_utf8(stored).map_err(MoonError::io)?;
 		self
 			.repository
-			.write_entries(&[entry(&mode, id.trim(), path)], Some(&self.path))
+			.write_entries(&[entry(&mode, id.trim(), path)], &self.path)
 	}
 
-	/// Commits it, if nobody else committed in the meantime. Returns the commit.
+	/// Commits it. The shared index has to be locked.
 	fn commit(&self, message: &str, amend: bool) -> MoonResult<String> {
 		let mut cmd = self.git();
 		cmd.arg("commit");
@@ -363,27 +368,117 @@ impl Index<'_> {
 			true => cmd.arg("--no-edit"),
 			false => cmd.arg("-m").arg(message),
 		};
-		checked(&mut cmd)?;
-		let repository = self.repository;
-		let made = repository.text(&["rev-parse", "HEAD"])?.trim().to_owned();
-		let expected = match (amend, self.has_head) {
-			(true, _) => repository.parents(&self.from)?,
-			(false, true) => vec![self.from.clone()],
-			(false, false) => Vec::new(),
+		checked(&mut cmd).map_err(|err| match err.to_string().contains("cannot lock ref") {
+			true => MoonError::invalid("Something else was committed in the meantime. Look at the changes and commit again."),
+			false => err,
+		})?;
+		let made = self.repository.text(&["rev-parse", "HEAD"])?;
+		Ok(made.trim().to_owned())
+	}
+}
+
+/// All changed files as they are before the hooks run. A hook that stops
+/// halfway can leave files deleted (ADR 0015).
+struct SafetyCopy<'a> {
+	repository: &'a Repository<'a>,
+	index: String,
+	tree: String,
+}
+
+impl<'a> SafetyCopy<'a> {
+	fn take(shared: &SharedIndex<'_>, repository: &'a Repository<'a>, index: String) -> MoonResult<SafetyCopy<'a>> {
+		shared.copy_to(&index)?;
+		checked(repository.git(Some(&index)).args(["add", "-A"]))?;
+		let tree = checked(repository.git(Some(&index)).arg("write-tree"))?;
+		let tree = String::from_utf8_lossy(&tree).trim().to_owned();
+		Ok(SafetyCopy {
+			repository,
+			index,
+			tree,
+		})
+	}
+
+	/// Puts back the files that are gone. Others may have been edited by
+	/// somebody meanwhile, so for these it only says where the copy is.
+	fn put_back(&self) -> Option<String> {
+		let git = |args: &[&str]| self.repository.git(Some(&self.index)).args(args).output();
+		let _ = git(&["checkout-index", "-a", "-q"]);
+		let differs = git(&["diff", "--quiet"]).is_ok_and(|out| out.status.code() == Some(1));
+		differs.then(|| {
+			format!(
+				"Files changed while the commit ran. To get one back as it was: git restore --source={} -- <file>",
+				self.tree
+			)
+		})
+	}
+}
+
+/// A branch made for a commit.
+struct NewBranch<'a> {
+	index: &'a Index<'a>,
+	reference: String,
+	/// The branch it was made from, if it was one.
+	before: Option<String>,
+}
+
+impl<'a> NewBranch<'a> {
+	/// Makes it and goes there. Not with `git switch`, which needs the lock
+	/// that is held; the files stay the same anyway.
+	fn make(index: &'a Index<'a>, name: &str) -> MoonResult<NewBranch<'a>> {
+		let repository = index.repository;
+		let says = repository.text(&["check-ref-format", "--branch", name]);
+		if !says.is_ok_and(|says| says.trim_end() == name) {
+			return Err(MoonError::invalid(format!("{name:?} is not a valid git branch name")));
+		}
+		let reference = format!("refs/heads/{name}");
+		if repository.resolve(&reference)?.is_some() {
+			return Err(MoonError::invalid(format!("A branch named {name} already exists.")));
+		}
+		let before = repository.text(&["symbolic-ref", "-q", "HEAD"]).ok();
+		let before = before.map(|before| before.trim().to_owned());
+		if index.has_head {
+			let none = "0".repeat(index.from.len());
+			repository.text(&["update-ref", &reference, &index.from, &none])?;
+		}
+		let branch = NewBranch {
+			index,
+			reference,
+			before,
 		};
-		if repository.parents(&made)? == expected {
-			return Ok(made);
+		// `git switch -` reads this.
+		let short = |name: &str| name.trim_start_matches("refs/heads/").to_owned();
+		let left = branch.before.as_deref().map_or(index.from.clone(), short);
+		let note = format!("checkout: moving from {left} to {name}");
+		if let Err(err) = repository.text(&["symbolic-ref", "-m", &note, "HEAD", &branch.reference]) {
+			branch.take_back();
+			return Err(err);
 		}
-		// It went on top of a commit it knows nothing of, and holds the old
-		// version of that one's files. Moves the branch back, if it still is there.
-		let theirs = repository.resolve("HEAD@{1}")?;
-		if let Some(theirs) = theirs {
-			let args = ["update-ref", "-m", "Rook: take back a commit", "HEAD", &theirs, &made];
-			checked(repository.git(None).args(args))?;
+		Ok(branch)
+	}
+
+	/// Goes back and removes it, unless somebody committed there.
+	fn take_back(&self) {
+		let (repository, from) = (self.index.repository, self.index.from.as_str());
+		let now = repository.resolve(&self.reference).ok().flatten();
+		if self.index.has_head && now.as_deref() != Some(from) {
+			return;
 		}
-		Err(MoonError::invalid(
-			"Something else was committed at the same moment, so yours was taken back. Look at the changes and commit again.",
-		))
+		// An agent may have gone on to a branch of its own.
+		let is_here = repository
+			.text(&["symbolic-ref", "-q", "HEAD"])
+			.is_ok_and(|here| here.trim() == self.reference);
+		let back = match &self.before {
+			_ if !is_here => Ok(String::new()),
+			Some(before) => repository.text(&["symbolic-ref", "HEAD", before]),
+			None => repository.text(&["update-ref", "--no-deref", "HEAD", from]),
+		};
+		let gone = back.and_then(|_| match self.index.has_head {
+			true => repository.text(&["update-ref", "-d", &self.reference, from]),
+			false => Ok(String::new()),
+		});
+		if let Err(err) = gone {
+			tracing::warn!(branch = %self.reference, error = %err, "could not take back a new branch");
+		}
 	}
 }
 
@@ -393,48 +488,80 @@ pub(super) fn review(root: &Utf8Path, target: &ShellTarget, path: &str) -> MoonR
 		path: path.to_owned(),
 		partial: None,
 	};
-	with_selection(root, target, &[pick], |index| Ok(index.texts(path)?.0))
+	with_selection(&Repository::of(root, target)?, &[pick], |index| {
+		Ok(index.texts(path)?.0)
+	})
 }
 
-/// The files among `paths` whose staged version is neither the last commit's
-/// nor the one on disk. It may be the only copy of an edit.
+/// The files whose staged version committing `paths` would drop, although it
+/// is neither the last commit's nor the one on disk. It may be the only copy of
+/// an edit.
 pub(super) fn staged_apart(root: &Utf8Path, target: &ShellTarget, paths: &[&str]) -> MoonResult<Vec<String>> {
 	let repository = Repository::of(root, target)?;
 	let (from, _) = start_of(&repository)?;
 	let (staged, changed) = (repository.staged_since(&from)?, repository.unstaged()?);
-	let apart = paths
-		.iter()
-		.filter(|path| staged.contains(**path) && changed.contains(**path));
-	Ok(apart.map(|path| (*path).to_owned()).collect())
+	let picked: HashSet<&str> = paths.iter().copied().collect();
+	// A new file at the place of a folder pushes out what is staged in there.
+	let pushed_out = |path: &str| {
+		let mut folders = path.match_indices('/').map(|(at, _)| &path[..at]);
+		folders.any(|folder| picked.contains(folder) && !staged.contains(folder))
+	};
+	let is_apart = |path: &&String| match picked.contains(path.as_str()) {
+		true => changed.contains(*path),
+		false => pushed_out(path),
+	};
+	let mut apart: Vec<String> = staged.iter().filter(is_apart).cloned().collect();
+	apart.sort_unstable();
+	Ok(apart)
 }
 
-/// `replace_staged` is the user's yes to losing such a staged version.
-pub(super) fn commit(
-	root: &Utf8Path,
-	target: &ShellTarget,
-	message: &str,
-	amend: bool,
-	picks: &[GitPick],
-	replace_staged: bool,
-) -> MoonResult<GitCommitResult> {
-	if (message.is_empty() && !amend) || (picks.is_empty() && !amend) {
+/// What to commit, and how.
+pub(super) struct Wanted<'a> {
+	pub message: &'a str,
+	pub amend: bool,
+	pub picks: &'a [GitPick],
+	/// The user's yes to losing what [`staged_apart`] lists.
+	pub replace_staged: bool,
+	/// Commit on a branch of this name, made for it.
+	pub new_branch: Option<&'a str>,
+}
+
+pub(super) fn commit(root: &Utf8Path, target: &ShellTarget, wanted: &Wanted<'_>) -> MoonResult<GitCommitResult> {
+	let Wanted {
+		message, amend, picks, ..
+	} = *wanted;
+	if !amend && (message.is_empty() || picks.is_empty()) {
 		return Err(MoonError::invalid("Select changes and enter a commit message."));
 	}
+	let repository = Repository::of(root, target)?;
+	let shared = SharedIndex::lock(&repository)?;
 	let paths: Vec<&str> = picks.iter().map(|pick| pick.path.as_str()).collect();
-	if !replace_staged && !staged_apart(root, target, &paths)?.is_empty() {
+	if !wanted.replace_staged && !staged_apart(root, target, &paths)?.is_empty() {
 		return Err(MoonError::invalid(
 			"A selected file has a staged version of its own. Confirm replacing it to commit.",
 		));
 	}
-	with_selection(root, target, picks, |index| {
-		let made = index.commit(message, amend)?;
+	with_selection(&repository, picks, |index| {
+		// Without one, as when a file can't be read, the commit goes on.
+		let copy = SafetyCopy::take(&shared, &repository, format!("{}-all", index.path)).ok();
+		let branch = wanted.new_branch.map(|name| NewBranch::make(index, name)).transpose()?;
+		let made = index.commit(message, amend).map_err(|err| {
+			if let Some(branch) = &branch {
+				branch.take_back();
+			}
+			match copy.as_ref().and_then(SafetyCopy::put_back) {
+				Some(note) => MoonError::io(format!("{err}\n\n{note}")),
+				None => err,
+			}
+		})?;
 		// The commit is made. What goes wrong from here on is no failure of it.
 		let always = paths.iter().copied().collect();
-		let brought = index.repository.bring_index(&index.from, &made, &always);
+		let brought = shared.bring(&index.from, &made, &always);
 		let warning = brought
 			.err()
 			.map(|err| format!("Committed, but the staged files could not be brought up to date: {err}"));
-		let log = index.repository.text(&["log", "-1", "--format=%h%n%s", &made])?;
+		let log = repository.text(&["log", "-1", "--format=%h%n%s", &made]);
+		let log = log.unwrap_or_else(|_| format!("{}\n{message}", &made[..7]));
 		let mut lines = log.lines();
 		Ok(GitCommitResult {
 			short_sha: lines.next().unwrap_or_default().into(),
@@ -446,7 +573,7 @@ pub(super) fn commit(
 
 /// The selection as a diff, for a message suggestion or the chat.
 pub(super) fn patch(root: &Utf8Path, target: &ShellTarget, picks: &[GitPick]) -> MoonResult<String> {
-	with_selection(root, target, picks, |index| {
+	with_selection(&Repository::of(root, target)?, picks, |index| {
 		let args = ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color"];
 		let diff = checked(index.git().args(args).arg(&index.from))?;
 		let diff = String::from_utf8_lossy(&diff).into_owned();
@@ -466,12 +593,12 @@ fn start_of(repository: &Repository<'_>) -> MoonResult<(String, bool)> {
 
 /// Runs `run` with the picked files in a private index, and nothing else.
 fn with_selection<T>(
-	root: &Utf8Path,
-	target: &ShellTarget,
+	repository: &Repository<'_>,
 	picks: &[GitPick],
 	run: impl FnOnce(&Index<'_>) -> MoonResult<T>,
 ) -> MoonResult<T> {
-	let status = classify_via_git_status(target, root).ok_or_else(|| MoonError::io("Cannot read Git status"))?;
+	let status = classify_via_git_status(repository.target, repository.root)
+		.ok_or_else(|| MoonError::io("Cannot read Git status"))?;
 	let candidates: HashSet<_> = status
 		.iter()
 		.filter(|entry| !matches!(entry.status, GitFileStatus::Ignored | GitFileStatus::Conflicted))
@@ -481,15 +608,14 @@ fn with_selection<T>(
 	if paths.iter().any(|path| !candidates.contains(path)) {
 		return Err(MoonError::invalid("Git changes have moved. Refresh before committing."));
 	}
-	let repository = Repository::of(root, target)?;
 	let is_merging = repository.resolve("MERGE_HEAD")?.is_some();
 	if is_merging || !repository.text(&["ls-files", "-u"])?.is_empty() {
 		return Err(MoonError::invalid("Finish the merge before selecting changes."));
 	}
-	let (from, has_head) = start_of(&repository)?;
-	let place = PrivatePlace::new(&repository)?;
+	let (from, has_head) = start_of(repository)?;
+	let place = PrivatePlace::new(repository)?;
 	let index = Index {
-		repository: &repository,
+		repository,
 		path: place.index(),
 		from,
 		has_head,
@@ -531,9 +657,10 @@ impl PrivatePlace {
 impl Drop for PrivatePlace {
 	fn drop(&mut self) {
 		if let PrivatePlace::Container { name, folder } = self {
-			let index = format!("{folder}/index");
+			let files = [format!("{folder}/index"), format!("{folder}/index-all")];
 			let _ = Command::new("docker")
-				.args(["exec", name, "rm", "-f", "--", &index])
+				.args(["exec", name, "rm", "-f", "--"])
+				.args(files)
 				.output();
 			let _ = Command::new("docker")
 				.args(["exec", name, "rmdir", "--", folder])
@@ -545,6 +672,7 @@ impl Drop for PrivatePlace {
 /// Takes the last commit back. Its changes stay in the files.
 pub(super) fn undo(root: &Utf8Path, target: &ShellTarget, branch: &str, sha: &str) -> MoonResult<()> {
 	let repository = Repository::of(root, target)?;
+	let shared = SharedIndex::lock(&repository)?;
 	let read = |args: &[&str]| repository.text(args).map(|text| text.trim().to_owned());
 	let reference = read(&["symbolic-ref", "HEAD"])?;
 	let head = read(&["rev-parse", "HEAD"])?;
@@ -578,8 +706,8 @@ pub(super) fn undo(root: &Utf8Path, target: &ShellTarget, branch: &str, sha: &st
 	let args = ["update-ref", "-m", "Rook: undo local commit", &reference, parent, &head];
 	checked(repository.git(None).args(args))?;
 	// Left there, the undone version would look staged by the user.
-	repository
-		.bring_index(&head, parent, &HashSet::new())
+	shared
+		.bring(&head, parent, &HashSet::new())
 		.map_err(|err| MoonError::io(format!("Undone, but its changes are still staged: {err}")))
 }
 

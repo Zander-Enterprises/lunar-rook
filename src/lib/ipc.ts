@@ -237,11 +237,15 @@ export const ipc = {
 		gitReviewText: (folder: string, path: string) => call<GitReviewText>('fs_git_review_text', { folder, path }),
 		/** The picked files whose staged version a commit would drop. */
 		gitStagedApart: (folder: string, picks: GitPick[]) => call<string[]>('fs_git_staged_apart', { folder, picks }),
-		gitCommitSelected: (folder: string, message: string, amend: boolean, picks: GitPick[], replaceStaged: boolean) =>
-			call<GitCommitResult>('fs_git_commit_selected', { folder, message, amend, picks, replaceStaged }),
+		gitCommitSelected: (
+			folder: string,
+			message: string,
+			amend: boolean,
+			picks: GitPick[],
+			replaceStaged: boolean,
+			newBranch: string | null,
+		) => call<GitCommitResult>('fs_git_commit_selected', { folder, message, amend, picks, replaceStaged, newBranch }),
 		gitCommit: (message: string, amend: boolean) => call<GitCommitResult>('fs_git_commit', { message, amend }),
-		gitCommitOnNewBranch: (branch: string, message: string, picks: GitPick[] | null) =>
-			call<GitCommitResult>('fs_git_commit_on_new_branch', { branch, message, picks }),
 		gitWorktreeAdd: (path: string, branch: string) => call<GitWorktree>('fs_git_worktree_add', { path, branch }),
 		gitWorktreeList: () => call<GitWorktree[]>('fs_git_worktree_list'),
 		gitWorktreeRemove: (path: string, force: boolean) => call<void>('fs_git_worktree_remove', { path, force }),

@@ -535,7 +535,7 @@ pub async fn fs_git_selected_patch(app: &AppCore, folder: String, picks: Vec<Git
 	entry.host.git_selected_patch(picks).await
 }
 
-/// Commit the picked changes only.
+/// Commit the picked changes only, on a new branch if one is named.
 pub async fn fs_git_commit_selected(
 	app: &AppCore,
 	folder: String,
@@ -543,6 +543,7 @@ pub async fn fs_git_commit_selected(
 	amend: bool,
 	picks: Vec<GitPick>,
 	replace_staged: bool,
+	new_branch: Option<String>,
 ) -> Result<GitCommitResult, MoonError> {
 	let entry = app.workspaces.require_active_folder().await?;
 	if entry.folder.path != folder {
@@ -550,7 +551,7 @@ pub async fn fs_git_commit_selected(
 	}
 	entry
 		.host
-		.git_commit_selected(message, amend, picks, replace_staged)
+		.git_commit_selected(message, amend, picks, replace_staged, new_branch)
 		.await
 }
 
@@ -563,22 +564,6 @@ pub async fn fs_git_commit_selected(
 pub async fn fs_git_commit(app: &AppCore, message: String, amend: bool) -> Result<GitCommitResult, MoonError> {
 	let entry = app.workspaces.require_active_folder().await?;
 	entry.host.git_commit(&message, amend).await
-}
-
-/// Create a fresh branch from `HEAD`, switch to it, and commit
-/// the staged + working-tree changes. The SCM panel calls this
-/// from its "Commit to new branch…" inline form. Branch name
-/// validation runs server-side via `git check-ref-format`; on
-/// commit failure the host rolls back the branch creation so
-/// `HEAD` is back where it started.
-pub async fn fs_git_commit_on_new_branch(
-	app: &AppCore,
-	branch: String,
-	message: String,
-	picks: Option<Vec<GitPick>>,
-) -> Result<GitCommitResult, MoonError> {
-	let entry = app.workspaces.require_active_folder().await?;
-	entry.host.git_commit_on_new_branch(&branch, &message, picks).await
 }
 
 /// Create a linked git worktree at `path` on a fresh branch off the
@@ -829,9 +814,8 @@ crate::commands! {
 	fs_git_review_text([app] folder: String, path: String),
 	fs_git_selected_patch([app] folder: String, picks: Vec<GitPick>),
 	fs_git_staged_apart([app] folder: String, picks: Vec<GitPick>),
-	fs_git_commit_selected([app] folder: String, message: String, amend: bool, picks: Vec<GitPick>, replace_staged: bool),
+	fs_git_commit_selected([app] folder: String, message: String, amend: bool, picks: Vec<GitPick>, replace_staged: bool, new_branch: Option<String>),
 	fs_git_commit([app] message: String, amend: bool),
-	fs_git_commit_on_new_branch([app] branch: String, message: String, picks: Option<Vec<GitPick>>),
 	fs_git_worktree_add([app] path: String, branch: String),
 	fs_git_worktree_list([app]),
 	fs_git_worktree_remove([app] path: String, force: bool),

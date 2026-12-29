@@ -8,7 +8,7 @@ Status: accepted; lock scope narrowed by [ADR 0092](0092-git-lock-scope.md) (net
 The IDE issues git subprocesses from many independent code
 paths against the same workspace folder:
 
-- **User-driven:** `git commit` (with hooks), `git_commit_on_new_branch`,
+- **User-driven:** `git commit` (with hooks), `git_commit_selected`,
   `git_push`, `git_pull`, `git_merge_default_branch`,
   `git_publish_branch`, `branch_switch`, `git_restore_paths`.
 - **Background:** the auto-fetch loop (3-min interval + on
@@ -114,9 +114,8 @@ because `git stash create -u` silently drops untracked
 files on git ≤ 2.43 — but staging-as-Added pulls them into
 the index where vanilla `git stash create` captures them.
 
-`run_git_commit_on_new_branch` doesn't need its own
-snapshot: its only destructive call is `run_git_commit`,
-which already carries one.
+A commit of selected changes, also on a new branch, keeps its
+own copy (ADR 0157).
 
 ## Consequences
 

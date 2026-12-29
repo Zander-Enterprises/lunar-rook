@@ -3316,7 +3316,7 @@ class WorkspaceState {
 			if (replacesStaged === null) {
 				return false;
 			}
-			const result = await ipc.fs.gitCommitSelected(folder, trimmed, amend, picks, replacesStaged);
+			const result = await ipc.fs.gitCommitSelected(folder, trimmed, amend, picks, replacesStaged, null);
 			selection.lastCommit = canUndo && branch ? { branch, sha: result.shortSha, message: trimmed } : null;
 			selection.committed(picks);
 			const verb = amend ? 'Amended' : 'Committed';
@@ -3340,7 +3340,7 @@ class WorkspaceState {
 	 * the working-tree + staged changes with `message`. Used by
 	 * the SCM panel's "Commit to new branch…" inline form. Branch
 	 * validation, conflict checks, and rollback-on-failure all
-	 * live server-side in `git_commit_on_new_branch`; we just
+	 * live server-side in `git_commit_selected`; we just
 	 * surface success / failure via the same flash + refresh
 	 * pattern as `commitChanges`.
 	 */
@@ -3383,10 +3383,18 @@ class WorkspaceState {
 				return false;
 			}
 			const picks = selection.picks(this.scmFilterPaths);
-			if ((await mayReplaceStaged(folder, picks)) === null) {
+			const replacesStaged = await mayReplaceStaged(folder, picks);
+			if (replacesStaged === null) {
 				return false;
 			}
-			const result = await ipc.fs.gitCommitOnNewBranch(trimmedBranch, trimmedMessage, picks);
+			const result = await ipc.fs.gitCommitSelected(
+				folder,
+				trimmedMessage,
+				false,
+				picks,
+				replacesStaged,
+				trimmedBranch,
+			);
 			selection.lastCommit = null;
 			selection.committed(picks);
 			this.flash(result.warning ?? `Committed ${result.shortSha} on ${trimmedBranch}: ${result.summary}`);
@@ -3895,11 +3903,16 @@ class WorkspaceState {
 			this.workspace?.active_folder !== null && this.workspace !== null
 				? (this.folderStates.get(this.workspace.active_folder ?? '') ?? null)
 				: null;
+		// The answer can come after a switch to another project.
+		const folder = this.activeFolderPath;
 		const useDefaultBaseline = fs?.compareBaseline === 'default';
 		let usedDefaultBaseline = false;
 		if (useDefaultBaseline) {
 			try {
 				const diff = await ipc.fs.gitDefaultBranchDiff();
+				if (folder !== this.activeFolderPath) {
+					return;
+				}
 				if (diff !== null) {
 					this.gitStatusEntries = diff.entries;
 					if (fs !== null) {
@@ -3914,7 +3927,11 @@ class WorkspaceState {
 		}
 		if (!usedDefaultBaseline) {
 			try {
-				this.gitStatusEntries = await ipc.fs.gitStatusEntries([...paths]);
+				const entries = await ipc.fs.gitStatusEntries([...paths]);
+				if (folder !== this.activeFolderPath) {
+					return;
+				}
+				this.gitStatusEntries = entries;
 			} catch {
 				// Non-fatal — we'd rather leave the tree untinted
 				// than noise up the toast for a git probe

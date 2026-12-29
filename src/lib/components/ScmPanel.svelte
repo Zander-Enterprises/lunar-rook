@@ -1366,28 +1366,28 @@
 		<button
 			type="button"
 			class="sync-btn"
-			title={busy
+			title={syncing
 				? 'Publishing branch…'
 				: `Push the local branch and set its upstream (git push -u origin ${branch.name ?? 'HEAD'})`}
 			disabled={busy}
 			onclick={publish}
 		>
-			<span class="sync-btn-icon" class:rotating={busy}><RefreshIcon size={12} /></span>
-			<span class="sync-btn-label">{busy ? 'Publishing…' : 'Publish Branch'}</span>
-			{#if !busy}
+			<span class="sync-btn-icon" class:rotating={syncing}><RefreshIcon size={12} /></span>
+			<span class="sync-btn-label">{syncing ? 'Publishing…' : 'Publish Branch'}</span>
+			{#if !syncing}
 				<span class="sync-btn-arrow" aria-hidden="true">↑</span>
 			{/if}
 		</button>
 	{:else if !mergeMode && canSync}
-		<button type="button" class="sync-btn" title={busy ? 'Syncing changes…' : syncTitle} disabled={busy} onclick={sync}>
-			<span class="sync-btn-icon" class:rotating={busy}><RefreshIcon size={12} /></span>
-			<span class="sync-btn-label">{busy ? 'Syncing…' : 'Sync Changes'}</span>
-			{#if !busy && branch.behind > 0}
+		<button type="button" class="sync-btn" title={syncing ? 'Syncing changes…' : syncTitle} disabled={busy} onclick={sync}>
+			<span class="sync-btn-icon" class:rotating={syncing}><RefreshIcon size={12} /></span>
+			<span class="sync-btn-label">{syncing ? 'Syncing…' : 'Sync Changes'}</span>
+			{#if !syncing && branch.behind > 0}
 				<span class="sync-btn-count">
 					{branch.behind}<span class="sync-btn-arrow" aria-hidden="true">↓</span>
 				</span>
 			{/if}
-			{#if !busy && branch.ahead > 0}
+			{#if !syncing && branch.ahead > 0}
 				<span class="sync-btn-count">
 					{branch.ahead}<span class="sync-btn-arrow" aria-hidden="true">↑</span>
 				</span>

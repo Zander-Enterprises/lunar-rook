@@ -8,9 +8,13 @@ Build the selection in a private index and run normal commit hooks. Reconcile on
 
 The private index starts from the last commit and takes a picked file as it is staged, or from disk if it changed since. So a staged deletion or mode goes in even if the disk doesn't show it. If a pick would change a file that isn't picked, as when a file takes the place of a folder, the commit is refused.
 
-An agent can commit between filling the private index and the commit made from it. Ours would then silently put its files back. So the parent of the new commit is checked, and if it isn't the one we started from, the branch moves back and the user is told. Holding `index.lock` all the while would prevent it, but every other Git command would fail while slow hooks run, and a crash would leave the lock behind.
+Hold `index.lock` from before the last commit is read until the shared index is up to date, as `git commit` itself does. Otherwise an agent could commit in between, and ours would silently put its files back. Repairing that afterwards was tried and rejected: moving a branch back can drop yet another commit. While a slow hook runs, other Git commands report that the index is locked. The next index is written to the lock and renamed, so it is never half done.
 
-Once the commit is made, a shared index that is busy is a warning and not a failed commit. After a commit, what was not selected stays out of the next one.
+A commit to a new branch makes the branch and moves HEAD under the same lock. If the commit fails, HEAD goes back and the branch is removed, unless somebody has committed there.
+
+A hook that fails halfway can leave files deleted (ADR 0015). So all changed files are kept in Git before the hooks run. After a failed commit the missing ones are put back. Files that only differ are left, because an agent may have edited them, and the message names the copy.
+
+Once the commit is made, trouble with the shared index is a warning and not a failed commit. After a commit, what was not selected stays out of the next one.
 
 A selected file can have a staged version that is neither committed nor on disk. Committing it drops that version, so the user is asked first. The texts under review come from Git, not from disk, because Git may change line endings. Of a change with several lines, each added line goes where the removed one it replaces was. Undo of the last ordinary local commit moves its branch back one parent and keeps the files. It also takes the undone version out of the index, but nothing staged since. Reject a changed tip or a commit reachable from known remote tracking refs.
 

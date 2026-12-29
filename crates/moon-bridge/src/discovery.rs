@@ -28,8 +28,8 @@
 use std::time::Duration;
 
 use camino::{Utf8Path, Utf8PathBuf};
+use moon_core::local_socket::LocalStream;
 use moon_protocol::workspace::WorkspaceMeta;
-use tokio::net::UnixStream;
 
 /// Bundle identifier — the directory segment moon-ide uses under
 /// both the config dir (`state.json` catalog) and the local data
@@ -101,7 +101,7 @@ async fn probe_alive(path: &Utf8Path) -> bool {
 	if !path.exists() {
 		return false;
 	}
-	let connect = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path.as_std_path())).await;
+	let connect = tokio::time::timeout(CONNECT_TIMEOUT, LocalStream::connect(path.as_std_path())).await;
 	matches!(connect, Ok(Ok(_)))
 }
 
@@ -209,7 +209,7 @@ mod tests {
 		let config_dir = Utf8PathBuf::from_path_buf(tmp.path().join("config")).unwrap();
 		let sock = socket_path(&workspaces_dir, "alive");
 		std::fs::create_dir_all(sock.parent().unwrap()).unwrap();
-		let _listener = tokio::net::UnixListener::bind(sock.as_std_path()).unwrap();
+		let _listener = moon_core::local_socket::LocalListener::bind(sock.as_std_path()).unwrap();
 
 		let found = discover(&workspaces_dir, &config_dir).await.unwrap();
 		let alive = found.iter().find(|w| w.id == "alive").unwrap();

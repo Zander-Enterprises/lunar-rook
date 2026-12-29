@@ -50,7 +50,8 @@ pub fn free_worktree_dir(worktrees_dir: &Utf8Path, slug: &str) -> Utf8PathBuf {
 pub fn worktree_container_path(parent_host: &Utf8Path, worktree_host: &Utf8Path) -> Option<Utf8PathBuf> {
 	let tail = worktree_host.strip_prefix(parent_host).ok()?;
 	let parent_basename = parent_host.file_name()?;
-	Some(Utf8Path::new(CONTAINER_MOUNT_ROOT).join(parent_basename).join(tail))
+	let mount = format!("{CONTAINER_MOUNT_ROOT}/{parent_basename}");
+	Some(crate::slashes::in_container(Utf8Path::new(&mount), tail))
 }
 
 /// Inverse of [`worktree_container_path`]: a **container-shaped**

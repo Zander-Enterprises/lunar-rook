@@ -514,7 +514,7 @@ fn spawn_control_listener(bridge_dir: Utf8PathBuf, ctx: Arc<ServeCtx>, mdns_url:
 		// rebind. Safe because we already won the port election, so
 		// we're the one true bridge.
 		let _ = std::fs::remove_file(&path);
-		let listener = match tokio::net::UnixListener::bind(&path) {
+		let listener = match moon_core::local_socket::LocalListener::bind(&path) {
 			Ok(l) => l,
 			Err(err) => {
 				tracing::warn!(error = %err, "could not bind companion control socket; panel will show not-running");
@@ -1638,7 +1638,7 @@ async fn handle_local_launch(workspaces_dir: &Utf8Path, slug: &str) -> Result<()
 		let path = crate::discovery::socket_path(workspaces_dir, slug);
 		if tokio::time::timeout(
 			std::time::Duration::from_millis(250),
-			tokio::net::UnixStream::connect(path.as_std_path()),
+			moon_core::local_socket::LocalStream::connect(path.as_std_path()),
 		)
 		.await
 		.is_ok_and(|r| r.is_ok())

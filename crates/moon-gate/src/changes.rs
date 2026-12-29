@@ -1,7 +1,6 @@
 //! Which changes no card may allow (#59), besides those the deny list, Git and
 //! the engines' settings already refuse. See docs/rook-engines.md.
 
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -63,7 +62,7 @@ const SCRIPT_ENDINGS: [&str; 9] = ["bash", "fish", "lua", "pl", "ps1", "py", "rb
 
 /// How the names of Rook's own files and folders beside the owner's begin. It
 /// clears some of them up itself, so no engine may make or change one.
-const ROOKS_OWN: &[u8] = b".rook-";
+const ROOKS_OWN: &str = ".rook-";
 
 /// The byte-order mark, which some files start with. No editor shows it.
 pub const START_MARK: &[u8] = b"\xef\xbb\xbf";
@@ -143,7 +142,7 @@ impl<'a> Changes<'a> {
 fn is_named_as_rooks(below: &Path) -> bool {
 	below
 		.components()
-		.any(|part| part.as_os_str().as_bytes().starts_with(ROOKS_OWN))
+		.any(|part| part.as_os_str().to_string_lossy().starts_with(ROOKS_OWN))
 }
 
 /// Whether `named` is a link or goes through one, also one that a `..` after it

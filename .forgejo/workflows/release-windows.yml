@@ -1,0 +1,79 @@
+# Builds the installer of a release for Windows. See `release.yml` for Linux.
+#
+# A tag adds it to that tag's draft release. A branch named `windows/…` only
+# builds it.
+name: Release for Windows
+
+on:
+  push:
+    tags: ['v*']
+    branches: ['windows/**']
+
+env:
+  # The runner gives a job four cores and 4 GB of memory.
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  # Set in the repository's settings, under Actions > Variables.
+  SERVER: ${{ vars.HUB_URL }}
+  TOKEN: ${{ github.token }}
+
+jobs:
+  # Made on Linux, since the server has no Windows.
+  windows:
+    runs-on: server
+    env:
+      TARGET: x86_64-pc-windows-gnu
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The usual checkout action drops the path from the server's address.
+      - name: Get the code
+        run: |
+          git init -q .
+          sign_in=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$sign_in"
+          git -c "http.extraHeader=Authorization: Basic $sign_in" \
+            fetch -q --depth 1 "$SERVER/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+
+      - name: Check the version
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          grep -qx "version = \"$version\"" Cargo.toml
+          if [ "$GITHUB_REF_TYPE" = tag ]; then [ "$GITHUB_REF_NAME" = "v$version" ]; fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install what the build needs
+        run: |
+          bash .forgejo/install-tools.sh
+          apt-get install -y -qq --no-install-recommends gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix nasm nsis > /dev/null
+          "$HOME/.cargo/bin/rustup" target add "$TARGET"
+
+      - name: Build
+        run: |
+          bun install --frozen-lockfile
+          bun run build:companion
+          node scripts/stage-bridge.mjs prepare "--target=$TARGET"
+          # `--bundles` knows only the kinds of the system it runs on.
+          bun run tauri build --target "$TARGET" --config '{"bundle":{"targets":["nsis"]}}'
+
+      - name: Pack
+        run: |
+          mkdir -p out
+          cp "target/$TARGET"/release/bundle/nsis/*.exe "out/rook-ide-$VERSION-windows-x64-setup.exe"
+          (cd out && sha256sum -- * > SHA256SUMS-windows.txt && cat SHA256SUMS-windows.txt && ls -l)
+
+      - uses: actions/upload-artifact@v3
+        env:
+          ACTIONS_RUNTIME_URL: ${{ vars.HUB_URL }}/api/actions_pipeline/
+        with:
+          name: release-windows
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Put it in a draft release
+        if: github.ref_type == 'tag'
+        run: bash .forgejo/draft-release.sh out/*

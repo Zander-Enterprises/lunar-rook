@@ -256,7 +256,7 @@ fn score_and_collect(
 		return;
 	}
 	hits.push(FileSearchResult {
-		path: rel_str.to_string(),
+		path: crate::slashes::forward(rel_str),
 		score,
 	});
 }
@@ -366,7 +366,7 @@ pub fn search_content(root: &Utf8Path, opts: &ContentSearchOptions) -> MoonResul
 			Err(_) => continue,
 		};
 		let rel_str = match rel.to_str() {
-			Some(s) => s.to_string(),
+			Some(s) => crate::slashes::forward(s),
 			None => continue,
 		};
 
@@ -484,7 +484,7 @@ pub fn replace_content(root: &Utf8Path, opts: &ContentReplaceOptions) -> MoonRes
 			Err(_) => continue,
 		};
 		let rel_str = match rel.to_str() {
-			Some(s) => s.to_string(),
+			Some(s) => crate::slashes::forward(s),
 			None => continue,
 		};
 
@@ -598,7 +598,7 @@ mod tests {
 	use tempfile::TempDir;
 
 	fn root(dir: &TempDir) -> Utf8PathBuf {
-		Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap()
+		Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap()
 	}
 
 	#[test]

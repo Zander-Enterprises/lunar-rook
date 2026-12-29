@@ -7,7 +7,13 @@
 //!
 //! See [specs/architecture.md](../../../specs/architecture.md).
 
+/// The full name of a file or folder. The permission rules name it the same way.
+pub use moon_gate::canonical;
+
 pub mod app_state;
+pub mod bash;
+#[cfg(windows)]
+pub mod console;
 pub mod editorconfig;
 pub mod forge;
 pub mod format;
@@ -17,14 +23,17 @@ pub mod host;
 pub mod inbox;
 pub mod issue;
 pub mod lint_staged;
+pub mod local_socket;
 pub mod logs;
 pub mod lsp;
 pub mod pre_save;
+pub mod process;
 pub mod pull_request;
 pub mod search;
 pub mod secrets;
 pub mod session;
 pub mod shell;
+pub mod slashes;
 pub mod workspace;
 pub mod worktree;
 

@@ -211,7 +211,7 @@ mod tests {
 	#[tokio::test]
 	async fn open_pr_reuses_the_checkout_that_has_the_branch() {
 		let repo = tempfile::tempdir().unwrap();
-		let root = repo.path().canonicalize().unwrap();
+		let root = moon_core::canonical(repo.path()).unwrap();
 		git(&root, &["init", "-q", "-b", "main"]);
 		git(&root, &["config", "user.email", "a@example.com"]);
 		git(&root, &["config", "user.name", "A"]);

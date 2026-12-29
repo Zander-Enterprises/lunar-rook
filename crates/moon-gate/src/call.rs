@@ -3,6 +3,7 @@
 //! see, and so is every command.
 
 use std::fmt;
+use std::path::Component;
 
 use serde::Serialize;
 use serde_json::Value;
@@ -157,14 +158,17 @@ impl Call {
 /// spell `..` without holding it (`{.,x}{.,x}/`), and so can a dot with
 /// wildcards (`.?/`, `.*./`), so both are allowed only in the last part.
 fn check_pattern(pattern: &str) -> Result<(), Refusal> {
-	let path = paths::vet(pattern)?;
+	let path = paths::vet_text(pattern)?;
 	let group_then_folder = pattern
 		.find(['{', '[', '('])
 		.is_some_and(|at| pattern[at..].contains('/'));
 	let dots_and_wildcards = pattern.rsplit('/').skip(1).any(|part| {
 		part.starts_with('.') && part.contains(['*', '?']) && part.chars().all(|c| matches!(c, '.' | '*' | '?'))
 	});
-	if path.is_absolute() || pattern.contains("..") || pattern.contains('\\') || group_then_folder || dots_and_wildcards {
+	// On Windows a path can start at a drive, or at the top of one, and not be
+	// absolute.
+	let starts_elsewhere = path.has_root() || matches!(path.components().next(), Some(Component::Prefix(_)));
+	if starts_elsewhere || pattern.contains("..") || pattern.contains('\\') || group_then_folder || dots_and_wildcards {
 		return Err(Refusal::new(format!(
 			"the pattern {pattern:?} could reach outside its folder"
 		)));

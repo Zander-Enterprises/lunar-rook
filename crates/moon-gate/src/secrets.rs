@@ -4,17 +4,15 @@
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
-use std::fs::{self, Metadata};
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use serde_json::Value;
 
-use super::paths::{self, Budget, Found, Id, Lost};
+use super::paths::{self, Budget, Details, Found, Id, Lost};
 use super::view::still_wanted;
-use super::Refusal;
+use super::{system, Refusal};
 
 /// Below the home folder only: a project may have one of its own, so in a copy
 /// of a home folder only the sign-in files in them are refused
@@ -340,21 +338,10 @@ pub(super) fn anywhere() -> impl Iterator<Item = &'static str> {
 pub(super) fn refused_anywhere() -> impl Iterator<Item = PathBuf> {
 	let below = BELOW_USUAL
 		.into_iter()
+		.chain(system::MORE_PRIVATE)
 		.flat_map(|(usual, names)| names.iter().map(move |name| Path::new(usual).join(name)));
 	anywhere().map(PathBuf::from).chain(below)
 }
-
-/// Kernel and runtime folders: other programs' memory, environment and open
-/// files, and the sockets of the keyring and of the SSH and GPG agents. Then
-/// the memory of crashed programs, and what programs wrote to the log.
-pub(super) const SYSTEM: [&str; 6] = [
-	"/proc",
-	"/sys",
-	"/dev",
-	"/run",
-	"/var/lib/systemd/coredump",
-	"/var/log/journal",
-];
 
 /// Files a Chromium, Electron or Firefox app keeps in its profile folder. A
 /// folder that holds one is such a profile, whatever its name and wherever it
@@ -458,9 +445,9 @@ impl Places {
 	/// ones.
 	pub fn from(var: impl Fn(&str) -> Option<OsString>) -> Result<Places, Refusal> {
 		let set = |name: &str| var(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-		let home = set("HOME")
+		let home = set(system::HOME)
 			.filter(|home| home.is_absolute())
-			.ok_or_else(|| Refusal::new("HOME is not an absolute path".into()))?;
+			.ok_or_else(|| Refusal::new(format!("{} is not an absolute path", system::HOME)))?;
 		// The usual folder counts even when the variable names another one.
 		let both = |name: &str, usual: &str| {
 			let mut folders = vec![home.join(usual)];
@@ -500,7 +487,7 @@ impl Places {
 	/// Whether `folder`, a real path, is the home folder or holds it, as HOME
 	/// names it or where that leads.
 	pub fn holds_home(&self, folder: &Path) -> bool {
-		let real = fs::canonicalize(&self.home).unwrap_or_else(|_| self.home.clone());
+		let real = paths::canonical(&self.home).unwrap_or_else(|_| self.home.clone());
 		if self.home.starts_with(folder) || real.starts_with(folder) {
 			return true;
 		}
@@ -529,7 +516,8 @@ impl Places {
 	}
 
 	pub fn git_configs(&self) -> Vec<PathBuf> {
-		let mut files = vec![PathBuf::from("/etc/gitconfig"), self.home.join(".gitconfig")];
+		let mut files = system::shared_git_settings();
+		files.push(self.home.join(".gitconfig"));
 		files.extend(self.git_folders().iter().map(|dir| dir.join("config")));
 		files.extend(self.git_config.clone());
 		files
@@ -545,6 +533,9 @@ impl Places {
 			for folder in folders {
 				all.extend(names.iter().map(|name| folder.join(name)));
 			}
+		}
+		for (folder, names) in system::MORE_PRIVATE {
+			all.extend(names.iter().map(|name| self.home.join(folder).join(name)));
 		}
 		for (usual, folder) in &self.tools {
 			let usual = self.home.join(usual);
@@ -582,7 +573,7 @@ impl Places {
 				match &account["home"] {
 					Value::Null => {}
 					Value::String(home) if home.is_empty() => {}
-					Value::String(home) if home.starts_with('/') => homes.push(home.into()),
+					Value::String(home) if Path::new(home).is_absolute() => homes.push(home.into()),
 					_ => return Err(odd()),
 				}
 			}
@@ -614,7 +605,7 @@ impl Places {
 	pub fn is_launch_folder(&self, folder: &Path) -> bool {
 		let all = self.data.iter().map(|data| data.join(LAUNCH_FOLDERS));
 		all
-			.filter_map(|all| fs::canonicalize(all).ok())
+			.filter_map(|all| paths::canonical(&all).ok())
 			.any(|all| folder.parent() == Some(all.as_path()))
 	}
 }
@@ -623,7 +614,7 @@ impl Places {
 /// anew for each check, since a link may have moved since the last one.
 pub struct Secrets {
 	names: Vec<PathBuf>,
-	/// `names` and `SYSTEM` by their folded names. A set, since every entry of
+	/// `names` and `system::PRIVATE` by their folded names. A set, since every entry of
 	/// a search is looked up in it.
 	closed: HashSet<Vec<String>>,
 	/// What is refused under any folder.
@@ -667,7 +658,7 @@ impl Secrets {
 							for (link, target) in linked_inside(&found.real)? {
 								// The folder holds only the link, so a hard link
 								// to the target is known by its identity.
-								ids.extend(fs::metadata(&target).ok().map(|meta| Id::of(&meta)));
+								ids.extend(paths::identity(&target));
 								match parts {
 									Some(parts) if !is_one_of(&link, parts) => aside.push(target),
 									_ => names.push(target),
@@ -690,10 +681,10 @@ impl Secrets {
 		}
 		let walked = names.clone();
 		names.extend(aside);
-		let system = SYSTEM.iter().map(Path::new);
+		let system = system::PRIVATE.iter().map(Path::new);
 		let closed = names.iter().map(PathBuf::as_path).chain(system);
 		let home = places.home().to_path_buf();
-		let real_home = fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+		let real_home = paths::canonical(&home).unwrap_or_else(|_| home.clone());
 		Ok(Secrets {
 			closed: closed.map(paths::folded_names).collect(),
 			anywhere: Runs::new(refused_anywhere()),
@@ -724,13 +715,13 @@ impl Secrets {
 
 	/// The same for an entry met on a walk, without following it: the folders
 	/// above it were checked on the way.
-	pub fn refuse_entry(&self, path: &Path, meta: &Metadata) -> Result<(), Refusal> {
+	pub fn refuse_entry(&self, path: &Path, meta: &Details) -> Result<(), Refusal> {
 		self.refuse_name(path)?;
 		self.refuse_ids(path, &[Id::of(meta)])?;
 		if meta.is_dir() {
 			self.refuse_profile_at(path, path)?;
 		}
-		if meta.is_file() && meta.nlink() > 1 {
+		if meta.is_file() && meta.links > 1 {
 			self.refuse_linked(path, Id::of(meta))?;
 		}
 		Ok(())
@@ -744,7 +735,7 @@ impl Secrets {
 
 	/// Whether an entry met on a walk is on the list. An error if Rook can't
 	/// tell, unlike `refuse_entry`, which only has to refuse then.
-	pub fn holds(&self, path: &Path, meta: &Metadata) -> Result<bool, Refusal> {
+	pub fn holds(&self, path: &Path, meta: &Details) -> Result<bool, Refusal> {
 		let id = Id::of(meta);
 		if self.refuse_name(path).is_err() || self.ids.contains(&id) {
 			return Ok(true);
@@ -752,7 +743,7 @@ impl Secrets {
 		if meta.is_dir() && self.marker_in(path).is_some() {
 			return Ok(true);
 		}
-		if !meta.is_file() || meta.nlink() < 2 {
+		if !meta.is_file() || meta.links < 2 {
 			return Ok(false);
 		}
 		let linked = self.linked.get_or_init(|| self.find_linked(&|| false));
@@ -789,7 +780,11 @@ impl Secrets {
 	/// The home folder and those above it never count: one stray file would
 	/// close everything.
 	fn marker_in(&self, folder: &Path) -> Option<&'static str> {
-		if self.homes.iter().any(|home| home.starts_with(folder)) {
+		let holds_home = |home: &PathBuf| match cfg!(windows) {
+			true => paths::is_under(home, folder),
+			false => home.starts_with(folder),
+		};
+		if self.homes.iter().any(holds_home) {
 			return None;
 		}
 		let is_there = |name: &&str| {
@@ -836,8 +831,8 @@ impl Secrets {
 
 	/// Finds the other names of secret files ahead of `holds`, if `meta` needs
 	/// them, so that a look nothing waits for stops there too.
-	pub fn seek_linked(&self, meta: &Metadata, ended: &dyn Fn() -> bool) {
-		if meta.is_file() && meta.nlink() > 1 {
+	pub fn seek_linked(&self, meta: &Details, ended: &dyn Fn() -> bool) {
+		if meta.is_file() && meta.links > 1 {
 			self.linked.get_or_init(|| self.find_linked(ended));
 		}
 	}
@@ -849,7 +844,7 @@ impl Secrets {
 		let mut seen = 0;
 		for root in &self.walked {
 			// A secret that is one file is known by its own identity already.
-			let folder = fs::metadata(root).ok().filter(Metadata::is_dir);
+			let folder = Details::followed(root).ok().filter(|meta| meta.is_dir());
 			if !folder.is_some_and(|meta| entered.insert(Id::of(&meta))) {
 				continue;
 			}

@@ -3,18 +3,13 @@
 
 use std::collections::HashSet;
 use std::ffi::OsStr;
-use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::paths::{self, Entries, Id, Lost};
 use super::secrets::{settings_link, Places, Runs};
-use super::Refusal;
-
-/// The system's own folders, which hold SDDM, PAM, the kernel, what starts it
-/// and the graphics driver.
-const SYSTEM: [&str; 4] = ["/boot", "/efi", "/etc", "/usr"];
+use super::{system, Refusal};
 
 /// In a home folder: what a login shell reads, and PAM's own file.
 const IN_HOME: [&str; 12] = [
@@ -69,7 +64,8 @@ static COPIES: LazyLock<Runs> = LazyLock::new(|| {
 	let pairs = BASES
 		.iter()
 		.flat_map(|base| names.iter().map(|name| Path::new(base).join(name)));
-	Runs::new(IN_HOME.iter().map(PathBuf::from).chain(pairs))
+	let in_home = IN_HOME.iter().chain(&system::MORE_STARTERS);
+	Runs::new(in_home.map(PathBuf::from).chain(pairs))
 });
 
 /// The system folders, the settings folders as a whole, what login places link
@@ -80,11 +76,13 @@ pub struct LoginFiles {
 	/// Those that exist, so that a second way to one, such as a bind mount, is
 	/// known too.
 	ids: HashSet<Id>,
+	/// A folder in those that is open all the same.
+	open: Option<PathBuf>,
 }
 
 impl LoginFiles {
 	pub fn now(places: &Places) -> Result<LoginFiles, Refusal> {
-		let mut paths = SYSTEM.map(PathBuf::from).to_vec();
+		let mut paths = system::STARTS_THE_PC.map(PathBuf::from).to_vec();
 		for (usual, folder) in closed_folders(places) {
 			let targets = leads_to(&folder).and_then(|targets| short_of_home(places, &folder, targets));
 			paths.extend(targets.map_err(|why| stops_every_change(&usual, why))?);
@@ -104,15 +102,23 @@ impl LoginFiles {
 				paths.push(target);
 			}
 		}
-		let there = paths.iter().filter_map(|path| fs::metadata(path).ok());
-		let ids = there.map(|meta| Id::of(&meta)).collect();
-		Ok(LoginFiles { paths, ids })
+		let there = paths.iter().filter_map(|path| paths::identity(path));
+		let ids = there.collect();
+		let open = system::OPEN.map(|open| places.home().join(open));
+		Ok(LoginFiles {
+			paths,
+			ids,
+			open: open.and_then(|open| paths::canonical(&open).ok()),
+		})
 	}
 
 	/// Whether a change to the real path `file`, by a chat in `folder`, could
 	/// stop a login.
 	pub fn holds(&self, folder: &Path, file: &Path) -> Result<bool, Refusal> {
 		let below = file.strip_prefix(folder).unwrap_or(file);
+		if self.open.as_ref().is_some_and(|open| paths::is_under(file, open)) {
+			return Ok(COPIES.holds(below));
+		}
 		let listed = COPIES.holds(below) || self.paths.iter().any(|root| paths::is_under(file, root));
 		Ok(listed || paths::ids_above(file)?.iter().any(|id| self.ids.contains(id)))
 	}
@@ -131,7 +137,10 @@ fn xdg_folders(places: &Places) -> [(&'static str, &[PathBuf], &'static [&'stati
 /// The folders closed as a whole, each with its usual name: `~/.local`, and the
 /// config, data and state folders, moved ones too.
 fn closed_folders(places: &Places) -> Vec<(String, PathBuf)> {
-	let mut all = vec![("~/.local".to_string(), places.home().join(".local"))];
+	let whole = [".local"].into_iter().chain(system::MORE_CLOSED);
+	let mut all: Vec<(String, PathBuf)> = whole
+		.map(|name| (format!("~/{name}"), places.home().join(name)))
+		.collect();
 	for (usual, folders, _) in xdg_folders(places) {
 		let named = folders.iter().map(|folder| (usual.to_string(), folder.clone()));
 		all.extend(named);
@@ -141,7 +150,7 @@ fn closed_folders(places: &Places) -> Vec<(String, PathBuf)> {
 
 /// Where links are looked for, each with the usual name of its place.
 fn login_places(places: &Places) -> Vec<(String, PathBuf)> {
-	let in_home = IN_HOME.into_iter().chain([SCRIPTS]);
+	let in_home = IN_HOME.into_iter().chain([SCRIPTS]).chain(system::MORE_STARTERS);
 	let mut all: Vec<(String, PathBuf)> = in_home
 		.map(|name| (format!("~/{name}"), places.home().join(name)))
 		.collect();
@@ -248,8 +257,9 @@ fn repository_of(places: &Places, target: &Path) -> Option<PathBuf> {
 	repository.map(Path::to_path_buf)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+	use std::fs;
 	use std::os::unix::fs::PermissionsExt;
 
 	use super::super::testing::Scratch;

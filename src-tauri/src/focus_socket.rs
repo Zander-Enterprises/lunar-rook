@@ -48,13 +48,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use camino::Utf8Path;
+use moon_core::local_socket::{LocalListener, LocalStream};
 use moon_protocol::focus_socket::{
 	encode_reply, encode_request, is_truncated, parse_request, Reply, Request, MAX_REQUEST_BYTES,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{oneshot, Mutex};
 use uuid::Uuid;
 
@@ -202,12 +202,12 @@ pub fn socket_path(workspaces_dir: &Utf8Path, slug: &str) -> PathBuf {
 /// the socket is dead and we unlink + retry. If the probe
 /// succeeds, a real owner exists and we surface the bind
 /// failure.
-pub async fn try_bind(workspaces_dir: &Utf8Path, slug: &str) -> std::io::Result<UnixListener> {
+pub async fn try_bind(workspaces_dir: &Utf8Path, slug: &str) -> std::io::Result<LocalListener> {
 	let path = socket_path(workspaces_dir, slug);
 	if let Some(parent) = path.parent() {
 		tokio::fs::create_dir_all(parent).await?;
 	}
-	match UnixListener::bind(&path) {
+	match LocalListener::bind(&path) {
 		Ok(listener) => Ok(listener),
 		Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
 			// Something is at the path. Either a live sibling
@@ -220,7 +220,7 @@ pub async fn try_bind(workspaces_dir: &Utf8Path, slug: &str) -> std::io::Result<
 				return Err(err);
 			}
 			clear_stale_entry(&path).await?;
-			UnixListener::bind(&path)
+			LocalListener::bind(&path)
 		}
 		Err(err) => Err(err),
 	}
@@ -267,7 +267,7 @@ pub async fn workspace_is_live(workspaces_dir: &Utf8Path, slug: &str) -> bool {
 /// socket because a crashed process leaves the file behind —
 /// only a real listener will accept the connection.
 async fn probe_alive(path: &Path) -> bool {
-	let connect = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(path)).await;
+	let connect = tokio::time::timeout(CONNECT_TIMEOUT, LocalStream::connect(path)).await;
 	matches!(connect, Ok(Ok(_)))
 }
 
@@ -276,7 +276,7 @@ async fn probe_alive(path: &Path) -> bool {
 /// stale, or the write fails.
 pub async fn send_focus(workspaces_dir: &Utf8Path, slug: &str) -> std::io::Result<()> {
 	let path = socket_path(workspaces_dir, slug);
-	let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(&path))
+	let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, LocalStream::connect(&path))
 		.await
 		.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))??;
 	let bytes = encode_request(&Request::Focus)?;
@@ -299,7 +299,7 @@ pub async fn send_focus(workspaces_dir: &Utf8Path, slug: &str) -> std::io::Resul
 ///   connection until the matching `resolve` call comes back
 ///   from the frontend.
 pub fn spawn_focus_listener(
-	listener: UnixListener,
+	listener: LocalListener,
 	app: AppHandle,
 	registry: Arc<EditorRegistry>,
 	rpc: Arc<dyn BridgeRpcHandler>,
@@ -336,7 +336,7 @@ pub fn spawn_focus_listener(
 }
 
 async fn handle_connection(
-	mut stream: UnixStream,
+	mut stream: LocalStream,
 	app: AppHandle,
 	registry: Arc<EditorRegistry>,
 	rpc: Arc<dyn BridgeRpcHandler>,
@@ -408,7 +408,7 @@ async fn handle_connection(
 /// `focus_socket::BridgeRpcHandler` paths keep working.
 pub use moon_remote::rpc::BridgeRpcHandler;
 
-async fn handle_rpc_request(mut stream: UnixStream, rpc: Arc<dyn BridgeRpcHandler>, json: String) {
+async fn handle_rpc_request(mut stream: LocalStream, rpc: Arc<dyn BridgeRpcHandler>, json: String) {
 	let request: moon_protocol::focus_socket::RpcRequest = match serde_json::from_str(&json) {
 		Ok(req) => req,
 		Err(err) => {
@@ -425,7 +425,7 @@ async fn handle_rpc_request(mut stream: UnixStream, rpc: Arc<dyn BridgeRpcHandle
 	write_rpc_response(&mut stream, &resp).await;
 }
 
-async fn handle_subscribe_request(mut stream: UnixStream, rpc: Arc<dyn BridgeRpcHandler>, json: String) {
+async fn handle_subscribe_request(mut stream: LocalStream, rpc: Arc<dyn BridgeRpcHandler>, json: String) {
 	let request: moon_protocol::focus_socket::RpcRequest = match serde_json::from_str(&json) {
 		Ok(req) => req,
 		Err(err) => {
@@ -461,7 +461,7 @@ async fn handle_subscribe_request(mut stream: UnixStream, rpc: Arc<dyn BridgeRpc
 	}
 }
 
-async fn write_rpc_response(stream: &mut UnixStream, resp: &moon_protocol::focus_socket::RpcResponse) {
+async fn write_rpc_response(stream: &mut LocalStream, resp: &moon_protocol::focus_socket::RpcResponse) {
 	let bytes = moon_protocol::focus_socket::encode_rpc_response(resp);
 	if let Err(err) = stream.write_all(&bytes).await {
 		tracing::warn!(error = %err, "focus listener: failed to write rpc response");
@@ -472,7 +472,12 @@ async fn write_rpc_response(stream: &mut UnixStream, resp: &moon_protocol::focus
 	}
 }
 
-async fn handle_edit_request(mut stream: UnixStream, app: AppHandle, registry: Arc<EditorRegistry>, host_path: String) {
+async fn handle_edit_request(
+	mut stream: LocalStream,
+	app: AppHandle,
+	registry: Arc<EditorRegistry>,
+	host_path: String,
+) {
 	let id: EditId = Uuid::new_v4().to_string();
 	let rx = registry.register(id.clone()).await;
 	let payload = EditRequestPayload {
@@ -507,7 +512,7 @@ async fn handle_edit_request(mut stream: UnixStream, app: AppHandle, registry: A
 	send_reply(&mut stream, reply).await;
 }
 
-async fn send_reply(stream: &mut UnixStream, reply: Reply) {
+async fn send_reply(stream: &mut LocalStream, reply: Reply) {
 	let bytes = encode_reply(reply);
 	if let Err(err) = stream.write_all(&bytes).await {
 		tracing::warn!(error = %err, "focus listener: failed to write reply");
@@ -659,26 +664,12 @@ pub async fn await_previous_shutdown(workspaces_dir: &Utf8Path, slug: &str) {
 /// sentinel. `kill(pid, 0)` returns success if the process exists
 /// (whether or not we could actually signal it). An unparseable
 /// body is treated as "not alive" so a malformed sentinel doesn't
-/// strand the launch. Unix-only, matching the rest of this module.
+/// strand the launch.
 fn writer_is_alive(body: &str) -> bool {
-	let Ok(pid) = body.parse::<i32>() else {
-		return false;
-	};
-	if pid <= 0 {
-		return false;
+	match body.parse::<u32>() {
+		Ok(0) | Err(_) => false,
+		Ok(pid) => moon_core::process::is_alive(pid),
 	}
-	// SAFETY: `kill` with signal 0 performs only an existence /
-	// permission check and never delivers a signal, so there's no
-	// memory or process-state hazard.
-	let rc = unsafe { libc::kill(pid, 0) };
-	if rc == 0 {
-		return true;
-	}
-	// ESRCH = no such process (dead). EPERM = alive but we can't
-	// signal it (still counts as alive). Any other errno: be
-	// conservative and treat as alive so we wait rather than
-	// resume over a live teardown.
-	std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 #[cfg(test)]

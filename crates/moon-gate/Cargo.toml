@@ -7,6 +7,13 @@ license.workspace = true
 publish = false
 
 [dependencies]
-libc = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
+# What the standard library can't ask Windows about a file. Other libraries of
+# the app use the same version already.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }

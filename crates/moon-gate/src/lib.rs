@@ -11,9 +11,10 @@ mod login;
 mod paths;
 mod secrets;
 mod sign_ins;
-#[cfg(test)]
+mod system;
+#[cfg(all(test, unix))]
 pub mod testing;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
 mod view;
 mod write;
@@ -22,7 +23,6 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::File;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ pub use changes::{agent_files, starts_programs, START_MARK};
 pub use command::{judge_command, CommandVerdict, HostCommand, Place};
 pub use paths::{is_unseen, open_real_folder, plain, vet, ASK_AGAIN};
 pub use secrets::SignIn;
+pub use system::canonical;
 pub use view::{is_in, shown_of_owner, Look, Survey, View};
 pub use write::{write_in_container, AskedWrite, ProjectWrite, WhyAsked};
 
@@ -241,7 +242,7 @@ pub struct Policy {
 	/// Lets a call for a path outside the folder go on to the other rules, so
 	/// that a test can show what they, or the sandbox, hold back by themselves.
 	/// No real build has it.
-	#[cfg(test)]
+	#[cfg(all(test, unix))]
 	asks_outside: bool,
 }
 
@@ -251,7 +252,7 @@ impl Policy {
 		Ok(Policy {
 			places: Places::from(var)?,
 			agent_files_ask: false,
-			#[cfg(test)]
+			#[cfg(all(test, unix))]
 			asks_outside: false,
 		})
 	}
@@ -275,7 +276,8 @@ impl Policy {
 		let (mut secrets, _) = self.secrets(&[&found.real], Budget::full())?;
 		// Only the owner reads why a folder can't be used, so a profile's mark
 		// above it is named too.
-		secrets.named_in = Some(PathBuf::from("/"));
+		// Every path starts with an empty one.
+		secrets.named_in = Some(PathBuf::new());
 		secrets.refuse(folder, &found)?;
 		Ok(found.real)
 	}
@@ -417,7 +419,7 @@ impl Policy {
 	/// Where `path` leaves the chat's folder, if it does. Nothing outside is
 	/// looked at to tell.
 	fn leaving(&self, folder: &Path, path: &Path) -> Option<PathBuf> {
-		#[cfg(test)]
+		#[cfg(all(test, unix))]
 		if self.asks_outside {
 			return None;
 		}
@@ -464,14 +466,14 @@ impl Policy {
 		// A listing reads no file.
 		let checks_files = !lists && session.reads_unasked();
 		let mut needs_card = false;
-		#[cfg(test)]
+		#[cfg(all(test, unix))]
 		testing::searching(folder);
 		let within = |refusal: Refusal| Refusal::new(format!("{folder:?} can't be searched or listed: {refusal}"));
 		let mut entered = HashSet::from([id]);
 		paths::walk(folder, &secrets.budget.searched, &mut |path, meta| {
 			secrets.refuse_entry(path, meta)?;
 			if !meta.is_symlink() {
-				needs_card |= checks_files && meta.is_file() && may_leak(path, meta.nlink());
+				needs_card |= checks_files && meta.is_file() && may_leak(path, meta.links);
 				let enter = meta.is_dir() && entered.insert(Id::of(meta));
 				return Ok(enter.then(|| path.to_path_buf()));
 			}

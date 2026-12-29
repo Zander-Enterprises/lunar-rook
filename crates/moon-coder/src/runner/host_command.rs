@@ -387,7 +387,7 @@ mod tests {
 	async fn a_yes_for_the_chat_is_asked_for_once() {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let folder_dir = tempfile::TempDir::new().unwrap();
-		let folder = camino::Utf8PathBuf::from_path_buf(folder_dir.path().canonicalize().unwrap()).unwrap();
+		let folder = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
 		let registry = Arc::new(moon_core::WorkspaceRegistry::new("test-workspace".into()));
 		registry.add_folder(folder.clone()).await.unwrap();
 		registry.set_active_folder(folder.as_str()).await.unwrap();

@@ -18,6 +18,10 @@
 //! The split between workspace shell and project services is the
 //! [2026-04-29 amendment to ADR 0007](../../../specs/decisions/0007-compose-and-moon-base.md#amendment-2026-04-29--workspace-shell-vs-project-services).
 
+#[cfg(unix)]
+pub mod agent_proxy;
+#[cfg(windows)]
+#[path = "agent_proxy_windows.rs"]
 pub mod agent_proxy;
 pub mod compose;
 pub mod discovery;

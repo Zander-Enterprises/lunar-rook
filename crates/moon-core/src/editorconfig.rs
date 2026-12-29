@@ -164,7 +164,7 @@ mod tests {
 	}
 
 	fn service(dir: &TempDir) -> EditorConfigService {
-		let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 		EditorConfigService::new(root)
 	}
 

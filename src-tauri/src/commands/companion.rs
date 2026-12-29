@@ -8,10 +8,10 @@
 //! to go stale.
 
 use camino::Utf8PathBuf;
+use moon_core::local_socket::LocalStream;
 use moon_protocol::MoonError;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 const CONTROL_SOCK: &str = "control.sock";
 
@@ -100,7 +100,7 @@ fn control_sock_path() -> Result<Utf8PathBuf, MoonError> {
 /// running" signal — callers map it to a default status.
 async fn control_request(req: &ControlRequest) -> std::io::Result<ControlResponse> {
 	let path = control_sock_path().map_err(|e| std::io::Error::new(std::io::ErrorKind::NotFound, e.to_string()))?;
-	let mut stream = UnixStream::connect(path.as_std_path()).await?;
+	let mut stream = LocalStream::connect(path.as_std_path()).await?;
 
 	let mut line = serde_json::to_vec(req)?;
 	line.push(b'\n');

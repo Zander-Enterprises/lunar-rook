@@ -263,16 +263,20 @@ fn prompt_command_value_for_container() -> String {
 	format!("PROMPT_COMMAND={HISTORY_ECHO_HOOK}")
 }
 
-/// Default host shell: `$SHELL` if set, else `/bin/bash`. We
-/// don't try to dispatch on Windows here — moon-ide isn't
-/// shipping for it yet, and the `cmd.exe` path would need its
-/// own arg handling; revisit when Windows joins the matrix.
+/// Default host shell: `$SHELL` if set, else `/bin/bash`.
+#[cfg(unix)]
 fn default_host_shell() -> String {
 	std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_owned())
 }
 
+/// Every Windows has this one.
+#[cfg(windows)]
+fn default_host_shell() -> String {
+	"powershell.exe".to_owned()
+}
+
 fn dirs_home_dir() -> Option<std::path::PathBuf> {
-	std::env::var_os("HOME").map(std::path::PathBuf::from)
+	std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from)
 }
 
 #[cfg(test)]

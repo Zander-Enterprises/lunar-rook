@@ -3619,8 +3619,10 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "keyring",
+ "libc",
  "lsp-types",
  "moon-container",
+ "moon-gate",
  "moon-protocol",
  "regex",
  "regex-syntax",
@@ -3635,6 +3637,7 @@ dependencies = [
  "trash",
  "url",
  "which",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3693,6 +3696,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

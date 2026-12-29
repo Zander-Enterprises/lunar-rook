@@ -18,7 +18,8 @@
 // Usage:
 //   node scripts/stage-bridge.mjs prepare        # before tauri build
 //   node scripts/stage-bridge.mjs exe-adjacent   # after tauri build --no-bundle
-// Append `--debug` for a debug-profile build.
+// Append `--debug` for a debug-profile build, and `--target=<triple>` for
+// another system than this one.
 
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, renameSync, rmSync } from 'node:fs';
@@ -28,7 +29,10 @@ import { fileURLToPath } from 'node:url';
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const mode = process.argv[2];
 const profile = process.argv.includes('--debug') ? 'debug' : 'release';
-const bridgeName = process.platform === 'win32' ? 'moon-bridge.exe' : 'moon-bridge';
+const target = process.argv.find((arg) => arg.startsWith('--target='))?.slice('--target='.length);
+const isForWindows = target === undefined ? process.platform === 'win32' : target.includes('windows');
+const built = join(repoRoot, 'target', ...(target === undefined ? [] : [target]), profile);
+const bridgeName = isForWindows ? 'moon-bridge.exe' : 'moon-bridge';
 
 if (mode !== 'prepare' && mode !== 'exe-adjacent') {
 	console.error('usage: stage-bridge.mjs <prepare|exe-adjacent> [--debug]');
@@ -41,7 +45,7 @@ function run(cmd, args) {
 }
 
 function builtBridgePath() {
-	const bin = join(repoRoot, 'target', profile, bridgeName);
+	const bin = join(built, bridgeName);
 	if (!existsSync(bin)) {
 		throw new Error(`expected ${bin} after cargo build, but it is missing`);
 	}
@@ -88,7 +92,13 @@ function placeInto(destDir) {
 }
 
 // Both modes need the binary built into target/<profile>/.
-run('cargo', ['build', '-p', 'moon-bridge', ...(profile === 'release' ? ['--release'] : [])]);
+run('cargo', [
+	'build',
+	'-p',
+	'moon-bridge',
+	...(profile === 'release' ? ['--release'] : []),
+	...(target === undefined ? [] : ['--target', target]),
+]);
 
 if (mode === 'prepare') {
 	// Populate the tauri resource source dir so `tauri build` bundles
@@ -98,5 +108,5 @@ if (mode === 'prepare') {
 	// Drop next to the built exe for the --no-bundle path. `placeInto`
 	// is surgical (only its two artifacts), so it's safe to write
 	// straight into target/<profile> alongside moon-desktop.
-	placeInto(join(repoRoot, 'target', profile));
+	placeInto(built);
 }

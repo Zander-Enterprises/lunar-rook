@@ -884,7 +884,7 @@ fn the_systems_own_folders_are_closed() {
 		"/var/lib/systemd/coredump",
 		"/var/log/journal",
 	];
-	assert_eq!(missing, secrets::SYSTEM);
+	assert_eq!(missing, system::PRIVATE);
 	for folder in missing {
 		let path = format!("{folder}/rook-missing");
 		assert!(refused(&policy, &project, "read", &path), "{path}");

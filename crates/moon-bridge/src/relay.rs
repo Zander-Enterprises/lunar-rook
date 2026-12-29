@@ -15,11 +15,11 @@
 use std::time::Duration;
 
 use camino::Utf8Path;
+use moon_core::local_socket::LocalStream;
 use moon_protocol::focus_socket::{
 	encode_request, is_truncated, parse_rpc_response, Request, RpcRequest, RpcResponse, MAX_REQUEST_BYTES,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::UnixStream;
 
 /// How long we wait to connect to a workspace socket before giving
 /// up. Matches the focus-socket prober's 250 ms — the owner is local
@@ -58,7 +58,7 @@ pub enum RelayError {
 /// is at `socket_path`. Returns the raw [`RpcResponse`] — the caller
 /// decides how to render `ok` vs `error`.
 pub async fn call(socket_path: &Utf8Path, method: &str, params: serde_json::Value) -> Result<RpcResponse, RelayError> {
-	let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(socket_path.as_std_path())).await {
+	let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, LocalStream::connect(socket_path.as_std_path())).await {
 		Ok(Ok(stream)) => stream,
 		Ok(Err(source)) => {
 			return Err(RelayError::Connect {
@@ -97,7 +97,7 @@ pub async fn subscribe<F>(
 where
 	F: FnMut(serde_json::Value) -> bool,
 {
-	let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, UnixStream::connect(socket_path.as_std_path())).await {
+	let mut stream = match tokio::time::timeout(CONNECT_TIMEOUT, LocalStream::connect(socket_path.as_std_path())).await {
 		Ok(Ok(stream)) => stream,
 		Ok(Err(source)) => {
 			return Err(RelayError::Connect {
@@ -143,7 +143,7 @@ where
 	}
 }
 
-async fn read_response(stream: &mut UnixStream) -> Result<RpcResponse, RelayError> {
+async fn read_response(stream: &mut LocalStream) -> Result<RpcResponse, RelayError> {
 	let mut buf = Vec::with_capacity(256);
 	loop {
 		if buf.len() > MAX_REQUEST_BYTES {
@@ -180,7 +180,7 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("moon-bridge-relay-{}", uuid::Uuid::new_v4().simple()));
 		std::fs::create_dir_all(&dir).unwrap();
 		let sock = Utf8Path::from_path(&dir).unwrap().join("instance.sock");
-		let listener = tokio::net::UnixListener::bind(sock.as_std_path()).unwrap();
+		let listener = moon_core::local_socket::LocalListener::bind(sock.as_std_path()).unwrap();
 
 		let server = tokio::spawn(async move {
 			let (mut stream, _) = listener.accept().await.unwrap();

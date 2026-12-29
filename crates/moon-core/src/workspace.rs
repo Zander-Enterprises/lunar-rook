@@ -140,7 +140,7 @@ impl WorkspaceRegistry {
 		if !path.is_dir() {
 			return Err(MoonError::invalid(format!("{path} is not a directory")));
 		}
-		let canonical = std::fs::canonicalize(path.as_std_path()).map_err(MoonError::from)?;
+		let canonical = moon_gate::canonical(path.as_std_path()).map_err(MoonError::from)?;
 		let canonical = Utf8PathBuf::from_path_buf(canonical)
 			.map_err(|p| MoonError::Internal(format!("non-utf8 path: {}", p.display())))?;
 		let canonical_str = canonical.to_string();
@@ -814,7 +814,7 @@ mod tests {
 			String::from_utf8_lossy(&listed.stdout)
 		);
 
-		let parent_path = Utf8PathBuf::from_path_buf(repo.canonicalize().unwrap()).unwrap();
+		let parent_path = Utf8PathBuf::from_path_buf(moon_gate::canonical(&repo).unwrap()).unwrap();
 		let registry = test_registry();
 		registry.add_folder(parent_path.clone()).await.unwrap();
 

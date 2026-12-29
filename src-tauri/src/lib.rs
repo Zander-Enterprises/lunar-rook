@@ -23,6 +23,9 @@ mod focus_socket;
 mod logging;
 #[cfg(target_os = "linux")]
 mod notes;
+#[cfg(not(target_os = "linux"))]
+#[path = "no_notes.rs"]
+mod notes;
 mod own_exe;
 mod remote_bridge;
 mod remote_workspace;
@@ -37,10 +40,10 @@ use std::sync::{Arc, Mutex};
 use camino::Utf8PathBuf;
 use moon_coder::CoderHandle;
 use moon_core::app_state as core_app_state;
+use moon_core::local_socket::LocalListener;
 use moon_protocol::workspace::validate_workspace_id;
 use state::{AppMode, AppState, Backend, PREBOOT_WORKSPACE_ID};
 use tauri::{Manager, RunEvent};
-use tokio::net::UnixListener;
 
 /// Bundle identifier from `tauri.conf.json`. Mirrored here
 /// because we need to resolve `<XDG_CONFIG_HOME>/<bundle_id>`
@@ -80,6 +83,10 @@ pub fn run() {
 			.as_deref(),
 		cli_workspace.as_deref().unwrap_or("launcher"),
 	);
+	#[cfg(windows)]
+	if let Err(err) = moon_core::console::share_hidden() {
+		tracing::warn!(error = %err, "no console to share; programs may open windows of their own");
+	}
 
 	// Resolve mode + (optional) listener before touching Tauri.
 	// The launcher / focus-relay paths return `None` here and the
@@ -132,9 +139,7 @@ pub fn run() {
 		})
 		.invoke_handler(tauri::generate_handler![
 			commands::fs::fs_reveal_in_folder,
-			#[cfg(target_os = "linux")]
 			notes::notes_show,
-			#[cfg(target_os = "linux")]
 			notes::notes_hide,
 			commands::rpc::rpc,
 			commands::remote::remote_status,
@@ -879,13 +884,10 @@ fn force_evict_port_holder() {}
 /// no `build_id` returns `Some(String::new())`, which won't match any
 /// real staged hash, so it gets evicted — correct.
 fn running_bridge_build_id() -> Option<String> {
-	use std::io::{Read, Write};
-
 	let raw = dirs::data_local_dir()?;
 	let sock = raw.join(BUNDLE_IDENTIFIER).join("bridge").join("control.sock");
-	let mut stream = std::os::unix::net::UnixStream::connect(&sock).ok()?;
-	let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-	let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+	let patience = std::time::Duration::from_millis(500);
+	let mut stream = moon_core::local_socket::connect_blocking(&sock, patience).ok()?;
 	stream.write_all(b"{\"op\":\"status\"}\n").ok()?;
 	stream.flush().ok()?;
 
@@ -934,14 +936,12 @@ fn bridge_build_id(bin: &std::path::Path) -> String {
 /// do. A bridge too old to speak the control protocol won't shut down
 /// here — but those predate this code and won't be in a fresh build.
 fn evict_running_bridge() {
-	use std::io::Write;
-
 	let Some(raw) = dirs::data_local_dir() else {
 		return;
 	};
 	let sock = raw.join(BUNDLE_IDENTIFIER).join("bridge").join("control.sock");
-	if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&sock) {
-		let _ = stream.set_write_timeout(Some(std::time::Duration::from_millis(500)));
+	let patience = std::time::Duration::from_millis(500);
+	if let Ok(mut stream) = moon_core::local_socket::connect_blocking(&sock, patience) {
 		let _ = stream.write_all(b"{\"op\":\"shutdown\"}\n");
 		let _ = stream.flush();
 	} else {
@@ -1077,7 +1077,7 @@ struct SetupInputs {
 	/// Bound pre-Tauri so `try_bind` failures can short-circuit
 	/// the launch before any window appears. Wired into the
 	/// async runtime once the app handle exists.
-	listener: Option<UnixListener>,
+	listener: Option<LocalListener>,
 	config_dir: Utf8PathBuf,
 	workspaces_dir: Utf8PathBuf,
 }
@@ -1087,7 +1087,7 @@ struct SetupInputs {
 /// "this process is done — exit without spawning a window".
 struct Bootstrap {
 	mode: AppMode,
-	listener: Option<UnixListener>,
+	listener: Option<LocalListener>,
 }
 
 /// Decide what this process should do, **before** any Tauri
@@ -1209,7 +1209,7 @@ struct RemoteSetup {
 	mode: AppMode,
 	config_dir: Utf8PathBuf,
 	workspaces_dir: Utf8PathBuf,
-	listener: Option<UnixListener>,
+	listener: Option<LocalListener>,
 	editor_registry: Arc<focus_socket::EditorRegistry>,
 }
 

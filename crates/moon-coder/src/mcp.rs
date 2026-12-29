@@ -18,7 +18,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use futures_util::future::join_all;
 use moon_protocol::coder_mcp::{CoderMcpWorkspaceConfig, McpServerConfig, McpServerStatus};
@@ -50,6 +52,7 @@ const SHUTDOWN_EOF_GRACE: Duration = Duration::from_secs(2);
 
 /// Grace period after `SIGTERM` to a host process group before
 /// sending `SIGKILL`.
+#[cfg(unix)]
 const SHUTDOWN_TERM_GRACE: Duration = Duration::from_secs(1);
 
 /// Cap on the container-side cleanup `docker exec` sweep so a
@@ -1154,6 +1157,8 @@ mod tests {
 	/// regresses every fresh container to a 170 MB download or a
 	/// "not installed" loop. Parse the Dockerfile's ARG and hold
 	/// the two in lockstep.
+	// The Windows tests run in a machine without the source code.
+	#[cfg(unix)]
 	#[test]
 	fn playwright_pin_matches_moon_base_dockerfile() {
 		let dockerfile = concat!(env!("CARGO_MANIFEST_DIR"), "/../../images/moon-base/Dockerfile");
@@ -1505,7 +1510,7 @@ rl.on('close', () => process.exit(0));
 		let manager = McpManager::default();
 		let cancel = CancellationToken::new();
 		manager.list_tools(&config, &spawn, &cancel).await.expect("list_tools");
-		let started = Instant::now();
+		let started = std::time::Instant::now();
 		manager.drop_all_connections().await;
 		assert!(
 			started.elapsed() < SHUTDOWN_EOF_GRACE,

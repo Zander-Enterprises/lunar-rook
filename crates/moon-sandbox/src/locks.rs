@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use super::Args;
+use super::bubblewrap::Args;
 
 /// Below a project folder: where its Git hooks usually are, if not in `.git`.
 const HOOKS_IN_PROJECT: &str = ".husky";

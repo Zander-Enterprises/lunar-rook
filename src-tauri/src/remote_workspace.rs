@@ -235,6 +235,7 @@ fn attach_connect(ssh: Ssh, workspace: String) -> Connect {
 
 /// `ControlPath` sockets are bound to `sun_path` (~104 bytes on
 /// macOS), which rules out the long per-user temp dirs there.
+#[cfg(unix)]
 fn control_dir() -> Result<Utf8PathBuf, MoonError> {
 	use std::os::unix::fs::PermissionsExt;
 	// SAFETY: `getuid` has no preconditions and cannot fail.
@@ -242,6 +243,16 @@ fn control_dir() -> Result<Utf8PathBuf, MoonError> {
 	let dir = Utf8PathBuf::from(format!("/tmp/moon-ssh-{uid}"));
 	std::fs::create_dir_all(&dir)?;
 	std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+	Ok(dir)
+}
+
+/// The folder for temporary files is the user's own on Windows.
+#[cfg(windows)]
+fn control_dir() -> Result<Utf8PathBuf, MoonError> {
+	let own = Utf8PathBuf::from_path_buf(std::env::temp_dir());
+	let own = own.map_err(|path| MoonError::IoError(format!("{} is not text", path.display())))?;
+	let dir = own.join("moon-ssh");
+	std::fs::create_dir_all(&dir)?;
 	Ok(dir)
 }
 

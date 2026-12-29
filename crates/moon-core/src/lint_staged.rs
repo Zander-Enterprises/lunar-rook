@@ -318,12 +318,12 @@ mod tests {
 	}
 
 	fn service(dir: &TempDir) -> LintStagedService {
-		let root = Utf8PathBuf::from_path_buf(dir.path().canonicalize().unwrap()).unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(dir.path()).unwrap()).unwrap();
 		LintStagedService::new(root)
 	}
 
 	fn abs(dir: &TempDir, rel: &str) -> std::path::PathBuf {
-		dir.path().canonicalize().unwrap().join(rel)
+		moon_gate::canonical(dir.path()).unwrap().join(rel)
 	}
 
 	fn cmds(slice: Option<&[String]>) -> Option<Vec<&str>> {

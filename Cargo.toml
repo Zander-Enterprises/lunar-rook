@@ -19,7 +19,7 @@ members = [
 
 [workspace.package]
 # `package.json` says the same; a release refuses to build when they differ.
-version = "1.0.0"
+version = "1.0.1"
 edition = "2021"
 # Bumped from 1.85 to 1.89 for stable `std::fs::File::lock()` —
 # moon-core's app_state.json mutator relies on cross-process

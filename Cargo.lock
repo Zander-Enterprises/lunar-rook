@@ -3497,7 +3497,7 @@ dependencies = [
 
 [[package]]
 name = "moon-app"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3521,7 +3521,7 @@ dependencies = [
 
 [[package]]
 name = "moon-bridge"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "camino",
@@ -3550,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "moon-coder"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -3588,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "moon-container"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "camino",
@@ -3610,7 +3610,7 @@ dependencies = [
 
 [[package]]
 name = "moon-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3645,7 +3645,7 @@ dependencies = [
 
 [[package]]
 name = "moon-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3696,7 +3696,7 @@ dependencies = [
 
 [[package]]
 name = "moon-gate"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "serde",
@@ -3706,7 +3706,7 @@ dependencies = [
 
 [[package]]
 name = "moon-notes"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "http-body-util",
  "hyper",
@@ -3720,7 +3720,7 @@ dependencies = [
 
 [[package]]
 name = "moon-protocol"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3731,7 +3731,7 @@ dependencies = [
 
 [[package]]
 name = "moon-remote"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3769,7 +3769,7 @@ dependencies = [
 
 [[package]]
 name = "moon-sandbox"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "camino",
  "libc",
@@ -3780,7 +3780,7 @@ dependencies = [
 
 [[package]]
 name = "moon-terminal"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "async-trait",
  "camino",
@@ -5311,7 +5311,7 @@ dependencies = [
 
 [[package]]
 name = "rook-assistant"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "camino",
@@ -5330,7 +5330,7 @@ dependencies = [
 
 [[package]]
 name = "rook-voice"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "dirs",
  "tokio",

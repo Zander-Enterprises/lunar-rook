@@ -230,9 +230,11 @@ keeps the choice local even when project workspaces run over SSH.
 The popup picks it up on the next turn. Project chats and follow-ups
 sent to another session use their own settings.
 
-Canopy shows pending host and Claude tool permissions from live local
-sessions above the composer. The owner can allow a single action or deny it.
-See [ADR 0166](decisions/0166-canopy-local-permissions.md).
+Canopy shows every open card of live local sessions, workers included, above
+the composer: host commands, outside writes, agent files, cloud and folder
+consent, Claude Code permissions and agents' questions. Each card has the
+options and text field the IDE gives it, and an answer is the same as one given
+in the IDE. See [ADR 0171](decisions/0171-canopy-answers-every-request.md).
 
 The default is for new chats. A chat's first turn saves the account and
 model it used in the chat's header (`model_override`), and the chat stays

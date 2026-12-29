@@ -34,14 +34,12 @@ async fn serve(mut stream: UnixStream, coder: CoderHandle) -> Result<()> {
 			workspace,
 			session,
 			call_id,
-			allow,
-		} => {
-			if coder.canopy_decide(&workspace, &session, &call_id, allow).await {
-				Ok(Vec::new())
-			} else {
-				Err("This request is no longer pending.".into())
-			}
-		}
+			answers,
+		} => coder
+			.canopy_decide(&workspace, &session, &call_id, &answers)
+			.await
+			.map(|()| Vec::new())
+			.map_err(|refusal| refusal.to_string()),
 	};
 	stream.write_all(&serde_json::to_vec(&reply)?).await?;
 	Ok(())
@@ -102,6 +100,7 @@ pub async fn canopy(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, request: Canopy
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use moon_protocol::assistant::CanopyAnswer;
 	use serde_json::json;
 
 	#[tokio::test]
@@ -121,11 +120,14 @@ mod tests {
 					json!({"kind":"list"}),
 					json!({"Ok":[{
 							"workspace":"live","workspace_name":"live","session":"one","title":"Compile",
-							"call_id":"host-command:1","action":"Run tests?","started_at_ms":1
+							"call_id":"host-command:1","kind":"command","started_at_ms":1,
+							"questions":[{"id":"run","question":"Run tests?","allow_multiple":false,
+								"options":[{"id":"yes","label":"Run it"},{"id":"no","label":"Don't run it"}]}]
 					}]}),
 				),
 				(
-					json!({"kind":"decide","workspace":"live","session":"one","call_id":"host-command:1","allow":false}),
+					json!({"kind":"decide","workspace":"live","session":"one","call_id":"host-command:1",
+						"answers":[{"question_id":"run","selected":["no"],"free_text":""}]}),
 					json!({"Ok":[]}),
 				),
 			] {
@@ -140,12 +142,16 @@ mod tests {
 		assert_eq!(pending.len(), 1);
 		let card = pending.pop().unwrap();
 		assert_eq!(card.workspace_name, "Desktop");
-		assert_eq!(card.action, "Run tests?");
+		assert_eq!(card.questions[0].question, "Run tests?");
 		let deny = CanopyRequest::Decide {
 			workspace: card.workspace,
 			session: card.session,
 			call_id: card.call_id,
-			allow: false,
+			answers: vec![CanopyAnswer {
+				question_id: "run".into(),
+				selected: vec!["no".into()],
+				free_text: String::new(),
+			}],
 		};
 		assert!(canopy(dir, catalog, deny).await.unwrap().is_empty());
 		server.await.unwrap();
@@ -168,7 +174,7 @@ mod tests {
 			workspace: "away".into(),
 			session: "one".into(),
 			call_id: "host-command:1".into(),
-			allow: true,
+			answers: Vec::new(),
 		};
 		let err = canopy(dir, catalog, request.clone()).await.unwrap_err();
 		assert!(err.to_string().contains("local workspace"));

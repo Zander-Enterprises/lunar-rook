@@ -6,12 +6,13 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use moon_protocol::assistant::CanopyKind;
 use tokio::sync::watch;
 
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{new_message_id, publish_needs_input, CanopyAccess, CoderState, FolderEventSink, SessionRuntime};
+use super::{new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
 use crate::cloud::{project_of, Source};
 use crate::error::CoderError;
 use crate::event::CoderEvent;
@@ -88,6 +89,18 @@ impl From<HostQuestion<'_>> for Kind {
 	}
 }
 
+impl From<Kind> for CanopyKind {
+	fn from(kind: Kind) -> Self {
+		match kind {
+			Kind::Command => CanopyKind::Command,
+			Kind::Write => CanopyKind::Write,
+			Kind::AgentFile => CanopyKind::AgentFile,
+			Kind::Cloud => CanopyKind::Cloud,
+			Kind::Folder => CanopyKind::Folder,
+		}
+	}
+}
+
 /// `true` when a parked prompt is a host-command card.
 pub(crate) fn is_host_command_card(call_id: &str) -> bool {
 	call_id.starts_with(CARD_PREFIX)
@@ -95,11 +108,7 @@ pub(crate) fn is_host_command_card(call_id: &str) -> bool {
 
 /// The asker for one session: its cards go to that session's panel.
 pub(crate) fn owner_asker(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &FolderEventSink) -> HostAsker {
-	HostAsker::new(Arc::new(OwnerAsker {
-		state: state.clone(),
-		rt: rt.clone(),
-		sink: sink.clone(),
-	}))
+	HostAsker::new(Arc::new(OwnerAsker::new(state, rt, sink)))
 }
 
 /// Asks the owner before the first text of this workspace goes to a cloud
@@ -126,11 +135,7 @@ pub(super) async fn allow_cloud(
 		let mut projects: BTreeSet<String> = BTreeSet::from([project.clone()]);
 		let folders = state.workspaces.folders().await;
 		projects.extend(folders.iter().map(|entry| project_of(&entry.folder).to_owned()));
-		let asker = OwnerAsker {
-			state: state.clone(),
-			rt: rt.clone(),
-			sink: sink.clone(),
-		};
+		let asker = OwnerAsker::new(state, rt, sink);
 		let list = projects.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
 		let question = HostQuestion::Cloud {
 			folders: &list,
@@ -143,10 +148,20 @@ pub(super) async fn allow_cloud(
 	cloud.allow()
 }
 
-struct OwnerAsker {
+pub(super) struct OwnerAsker {
 	state: Arc<CoderState>,
 	rt: Arc<SessionRuntime>,
 	sink: FolderEventSink,
+}
+
+impl OwnerAsker {
+	pub(super) fn new(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &FolderEventSink) -> Self {
+		Self {
+			state: state.clone(),
+			rt: rt.clone(),
+			sink: sink.clone(),
+		}
+	}
 }
 
 #[async_trait::async_trait]
@@ -168,11 +183,7 @@ impl AskHostCommand for OwnerAsker {
 		// would never show.
 		let card_id = format!("{CARD_PREFIX}{tool_call_id}:{}", new_message_id());
 		let args = card(tool, question);
-		let access = match kind {
-			Kind::Cloud | Kind::Folder => CanopyAccess::IdeOnly,
-			Kind::Command | Kind::Write | Kind::AgentFile => CanopyAccess::HostOnce,
-		};
-		self.rt.show_card(&self.sink, &card_id, &args, access);
+		self.rt.show_card(&self.sink, &card_id, &args, kind.into());
 		let answer = self.rt.prompts.register(&card_id).await;
 		publish_needs_input(&self.state, &self.rt, &args).await;
 		let outcome = tokio::select! {

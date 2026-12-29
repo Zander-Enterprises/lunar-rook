@@ -1,5 +1,7 @@
 # ADR 0166 — Canopy and local permissions
 
+Superseded by [ADR 0171](0171-canopy-answers-every-request.md).
+
 ## Context
 
 The floating chat from [ADR 0165](0165-rook-assistant.md) can steer several sessions. The owner needs to move it and review requests without leaving the current task.

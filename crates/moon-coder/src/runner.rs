@@ -23,6 +23,7 @@
 //!    model can't run forever.
 
 mod canopy;
+pub use canopy::Refusal as CanopyRefusal;
 mod host_command;
 
 use std::collections::{HashMap, HashSet};
@@ -59,6 +60,7 @@ use crate::subagent::{build_subagent_spec, run_subagent, task_tool_definition};
 use crate::tools::{ask_to_add_folder, CoderMode, HostAsker, ToolContext, ToolRegistry};
 use host_command::{is_host_command_card, owner_asker};
 use moon_core::WorkspaceFolderEntry;
+use moon_protocol::assistant::CanopyKind;
 use moon_protocol::coder_instructions::BaseInstructions;
 use moon_protocol::coder_models::{CoderProviderLock, JobModels, ModelJob, SubagentModelPick};
 use moon_protocol::coder_skills::{OfferedSkill, Skill};
@@ -620,17 +622,13 @@ struct SessionRuntime {
 	open_cards: std::sync::Mutex<Vec<OpenCard>>,
 }
 
-/// Only the card's creator knows whether approval lasts beyond one action.
-#[derive(Clone, Copy)]
-enum CanopyAccess {
-	IdeOnly,
-	HostOnce,
-	ClaudeOnce,
-}
-
 #[derive(Clone)]
 struct OpenCard {
-	access: CanopyAccess,
+	/// Only the card's creator knows what it asks about.
+	kind: CanopyKind,
+	/// The card's `tool_call` is already in the session's transcript, so a
+	/// replay must not show it twice.
+	in_transcript: bool,
 	id: String,
 	args: Value,
 	started_at_ms: i64,
@@ -651,18 +649,28 @@ impl SessionRuntime {
 		}
 	}
 
-	/// Shows a permission card, until [`Self::close_card`].
-	fn show_card(&self, sink: &FolderEventSink, id: &str, args: &Value, access: CanopyAccess) {
+	/// Shows a card, until [`Self::close_card`].
+	fn show_card(&self, sink: &FolderEventSink, id: &str, args: &Value, kind: CanopyKind) {
+		sink.send(self.open_card(id, args, kind, false).event());
+	}
+
+	/// Lists a card the panel already shows from the transcript.
+	fn track_card(&self, id: &str, args: &Value, kind: CanopyKind) {
+		self.open_card(id, args, kind, true);
+	}
+
+	fn open_card(&self, id: &str, args: &Value, kind: CanopyKind, in_transcript: bool) -> OpenCard {
 		let card = OpenCard {
-			access,
+			kind,
+			in_transcript,
 			id: id.to_owned(),
 			args: args.clone(),
 			started_at_ms: current_time_ms(),
 		};
-		sink.send(card.event());
 		if let Ok(mut open) = self.open_cards.lock() {
-			open.push(card);
+			open.push(card.clone());
 		}
+		card
 	}
 
 	fn close_card(&self, id: &str) {
@@ -680,6 +688,12 @@ impl OpenCard {
 			args: self.args.clone(),
 			started_at_ms: Some(self.started_at_ms),
 		}
+	}
+
+	/// What a session opened later is shown again; a card the transcript
+	/// already holds would appear twice.
+	fn replay(cards: &[OpenCard]) -> impl Iterator<Item = CoderEvent> + '_ {
+		cards.iter().filter(|card| !card.in_transcript).map(OpenCard::event)
 	}
 }
 
@@ -5244,7 +5258,7 @@ impl CoderHandle {
 		}
 		if let Some(rt) = fs.runtime(&id).await {
 			let open = rt.open_cards.lock().map(|open| open.clone()).unwrap_or_default();
-			replay_events.extend(open.iter().map(OpenCard::event));
+			replay_events.extend(OpenCard::replay(&open));
 		}
 		replay_events.push(CoderEvent::TurnComplete);
 		// Focus: broadcast the batch for the desktop panel's reduce
@@ -9063,7 +9077,10 @@ async fn dispatch_tool_calls(
 			// answers the card, sends a normal composer message
 			// (skip), or aborts. The `tool_call` event already
 			// fired above, so the panel rendered the prompt.
-			handle_ask_user(state, rt, cancel, &call.id, &args).await
+			rt.track_card(&call.id, &args, CanopyKind::Question);
+			let answer = handle_ask_user(state, rt, cancel, &call.id, &args).await;
+			rt.close_card(&call.id);
+			answer
 		} else if call.function.name == "todo_write" {
 			// `todo_write` mutates per-session state owned by
 			// the runner (`Session.todos`), so it doesn't fit
@@ -16900,6 +16917,87 @@ mod tests {
 			"sub-agent used its own provider's model: {sub_jsonl}"
 		);
 		assert!(sub_jsonl.contains("hi from sub"));
+	}
+
+	/// A model's own `ask_user` goes through the turn loop: Canopy lists it
+	/// while it waits, answers it with typed text, and it is gone afterwards.
+	#[tokio::test]
+	async fn canopy_answers_a_question_a_model_asks_in_a_turn() {
+		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+		let (url, _) = scripted_provider(vec![
+			concat!(
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"ask_user\",\"arguments\":\"{\\\"questions\\\":[{\\\"id\\\":\\\"which\\\",\\\"question\\\":\\\"Which one?\\\",\\\"options\\\":[{\\\"id\\\":\\\"a\\\",\\\"label\\\":\\\"A\\\"},{\\\"id\\\":\\\"b\\\",\\\"label\\\":\\\"B\\\"}]}]}\"}}]}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+				"data: [DONE]\n\n"
+			),
+			concat!(
+				"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"thanks\"}}]}\n\n",
+				"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+				"data: [DONE]\n\n"
+			),
+		])
+		.await;
+		let folder_dir = tempfile::TempDir::new().unwrap();
+		let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
+		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
+		registry.add_folder(folder.clone()).await.unwrap();
+		let data_dir = tempfile::TempDir::new().unwrap();
+		let data = Utf8PathBuf::from_path_buf(data_dir.path().to_path_buf()).unwrap();
+		let mut models = CoderModels::default();
+		models.providers.push(moon_protocol::coder_models::CoderProviderConfig {
+			id: "top".into(),
+			label: "top".into(),
+			kind: moon_protocol::coder_models::ProviderKind::Custom,
+			base_url: url,
+			standard_model: "top-model".into(),
+			cheap_model: "top-model".into(),
+			payload_cap_mb: None,
+			subagent_model: None,
+			has_api_key: false,
+		});
+		models.active_provider = Some("top".into());
+		let coder = CoderHandle::new(
+			registry,
+			data.join("workspaces"),
+			data.join("coder-sessions"),
+			data.join("folder-summaries"),
+			models,
+			Arc::new(moon_terminal::TerminalRegistry::default()),
+		)
+		.unwrap();
+		let mut events = coder.subscribe();
+		coder.new_session().await.unwrap();
+		coder.send("ask me".into(), Vec::new()).await.unwrap();
+
+		let outcome = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+			let card = loop {
+				if let Some(card) = coder.canopy_cards().await.pop() {
+					break card;
+				}
+				tokio::task::yield_now().await;
+			};
+			assert_eq!(card.kind, CanopyKind::Question);
+			assert_eq!(card.call_id, "call_1");
+			let typed = moon_protocol::assistant::CanopyAnswer {
+				question_id: "which".into(),
+				selected: Vec::new(),
+				free_text: "neither".into(),
+			};
+			let decided = coder
+				.canopy_decide("test-workspace", &card.session, &card.call_id, &[typed])
+				.await;
+			assert!(decided.is_ok(), "{decided:?}");
+			loop {
+				match events.recv().await.unwrap().event {
+					CoderEvent::ToolResult { id, result, .. } if id == "call_1" => return result,
+					_ => {}
+				}
+			}
+		})
+		.await
+		.expect("the turn never settled");
+		assert_eq!(outcome["answers"][0]["free_text"], "neither");
+		assert!(coder.canopy_cards().await.is_empty(), "gone once answered");
 	}
 
 	#[tokio::test]

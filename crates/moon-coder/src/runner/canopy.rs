@@ -1,44 +1,110 @@
-// Only live, owner-only permission cards are eligible for Canopy.
-use super::{CanopyAccess, CoderHandle, OpenCard, PromptOutcome, PromptResponse, QuestionAnswer};
-use moon_protocol::assistant::CanopyCard;
+// Lists what agents ask the owner and answers it for Canopy, through the
+// same prompt registry the IDE's own cards answer through (ADR 0171).
+use super::{CoderHandle, OpenCard, PromptOutcome, PromptResponse, QuestionAnswer};
+use moon_protocol::assistant::{CanopyAnswer, CanopyCard, CanopyKind, CanopyOption, CanopyQuestion};
+use serde_json::Value;
+use std::collections::HashSet;
 
-impl OpenCard {
-	// The host gate and Claude use different option IDs. Never forward a
-	// model question, free text or a session-wide grant from the popup.
-	fn permission(&self, allow: bool) -> Option<(&str, QuestionAnswer)> {
-		let [question] = self.args["questions"].as_array()?.as_slice() else {
-			return None;
-		};
-		let id = question["id"].as_str()?;
-		let (yes, no) = match (self.access, id) {
-			(CanopyAccess::HostOnce, "run") => ("yes", "no"),
-			(CanopyAccess::ClaudeOnce, "permission") => ("once", "deny"),
-			_ => return None,
-		};
-		let text = question["question"].as_str()?;
-		let options = question["options"].as_array()?;
-		if text.trim().is_empty()
-			|| ![yes, no]
-				.iter()
-				.all(|id| options.iter().any(|option| option["id"] == *id))
-		{
-			return None;
+/// Why Canopy's answer was not given: a stale or foreign request, or an
+/// answer the card never offered.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+	NotOpen,
+	NotOffered(&'static str),
+}
+
+impl std::fmt::Display for Refusal {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Refusal::NotOpen => f.write_str("This request is no longer pending."),
+			Refusal::NotOffered(why) => write!(f, "The card does not offer that answer: {why}."),
 		}
-		let picked = if allow { yes } else { no };
-		Some((
-			text,
-			QuestionAnswer {
-				question_id: id.to_owned(),
-				selected: vec![picked.to_owned()],
-				free_text: String::new(),
-			},
-		))
 	}
 }
 
+impl OpenCard {
+	/// The card's questions as the IDE shows them, or `None` for a card that
+	/// is not shaped like a question: Canopy never guesses at one.
+	fn questions(&self) -> Option<Vec<CanopyQuestion>> {
+		let questions = self.args["questions"].as_array()?;
+		if questions.is_empty() {
+			return None;
+		}
+		questions.iter().map(question_of).collect()
+	}
+
+	/// An answer made only of what the card offers. Checked before anything
+	/// is resolved, so a refused answer leaves the card open for the IDE.
+	fn response(&self, answers: &[CanopyAnswer]) -> Result<PromptResponse, Refusal> {
+		let questions = self.questions().ok_or(Refusal::NotOpen)?;
+		if answers.is_empty() {
+			return Err(Refusal::NotOffered("nothing was chosen"));
+		}
+		let mut answered = HashSet::new();
+		let mut given = Vec::new();
+		for answer in answers {
+			let question = questions
+				.iter()
+				.find(|question| question.id == answer.question_id)
+				.ok_or(Refusal::NotOffered("no such question"))?;
+			if !answered.insert(question.id.as_str()) {
+				return Err(Refusal::NotOffered("a question answered twice"));
+			}
+			let free_text = answer.free_text.trim();
+			if answer.selected.is_empty() && free_text.is_empty() {
+				return Err(Refusal::NotOffered("nothing was chosen"));
+			}
+			// Typed text on a permission is not a yes; only a question takes it.
+			if !free_text.is_empty() && self.kind != CanopyKind::Question {
+				return Err(Refusal::NotOffered("typed text on a permission"));
+			}
+			if answer.selected.len() > 1 && !question.allow_multiple {
+				return Err(Refusal::NotOffered("several choices for one"));
+			}
+			let mut picked = HashSet::new();
+			for id in &answer.selected {
+				if !question.options.iter().any(|option| option.id == *id) {
+					return Err(Refusal::NotOffered("no such option"));
+				}
+				if !picked.insert(id) {
+					return Err(Refusal::NotOffered("an option picked twice"));
+				}
+			}
+			given.push(QuestionAnswer {
+				question_id: answer.question_id.clone(),
+				selected: answer.selected.clone(),
+				free_text: free_text.to_owned(),
+			});
+		}
+		Ok(PromptResponse { answers: given })
+	}
+}
+
+fn question_of(question: &Value) -> Option<CanopyQuestion> {
+	let id = question["id"].as_str().filter(|id| !id.is_empty())?;
+	let text = question["question"].as_str().filter(|text| !text.trim().is_empty())?;
+	let options = question["options"].as_array().filter(|options| !options.is_empty())?;
+	let options = options.iter().map(option_of).collect::<Option<Vec<_>>>()?;
+	Some(CanopyQuestion {
+		id: id.to_owned(),
+		question: text.to_owned(),
+		options,
+		allow_multiple: question["allow_multiple"].as_bool().unwrap_or(false),
+	})
+}
+
+fn option_of(option: &Value) -> Option<CanopyOption> {
+	let id = option["id"].as_str().filter(|id| !id.is_empty())?;
+	Some(CanopyOption {
+		id: id.to_owned(),
+		label: option["label"].as_str().unwrap_or(id).to_owned(),
+	})
+}
+
 impl CoderHandle {
-	/// Include background workers, scratch sessions and worktrees, without
-	/// opening a session or replaying its chat history.
+	/// Every card an agent has open, including background workers, scratch
+	/// sessions and worktrees, without opening a session or replaying its
+	/// chat history.
 	pub async fn canopy_cards(&self) -> Vec<CanopyCard> {
 		let workspace = self.workspace_id().await;
 		let folders: Vec<_> = self.state.sessions_by_folder.read().await.values().cloned().collect();
@@ -48,7 +114,7 @@ impl CoderHandle {
 			for (session, runtime) in runtimes {
 				let cards = runtime.open_cards.lock().map(|cards| cards.clone()).unwrap_or_default();
 				for card in cards {
-					let Some((action, _)) = card.permission(true) else {
+					let Some(questions) = card.questions() else {
 						continue;
 					};
 					if !runtime.prompts.holds(&card.id).await {
@@ -59,7 +125,8 @@ impl CoderHandle {
 						workspace_name: workspace.clone(),
 						session: session.clone(),
 						title: runtime.session.lock().await.header.title.clone(),
-						action: action.to_owned(),
+						kind: card.kind,
+						questions,
 						call_id: card.id,
 						started_at_ms: card.started_at_ms,
 					});
@@ -69,118 +136,37 @@ impl CoderHandle {
 		pending
 	}
 
-	/// Resolve only the original session's oneshot. An answer from the IDE
-	/// or an earlier click wins even if the card is still on screen.
-	pub async fn canopy_decide(&self, workspace: &str, session: &str, call_id: &str, allow: bool) -> bool {
+	/// Answer one open card of this workspace the way the IDE's panel does:
+	/// by resolving its parked prompt. The first answer wins, so one from the
+	/// IDE or an earlier click finds nothing to resolve.
+	pub async fn canopy_decide(
+		&self,
+		workspace: &str,
+		session: &str,
+		call_id: &str,
+		answers: &[CanopyAnswer],
+	) -> Result<(), Refusal> {
 		if workspace != self.workspace_id().await {
-			return false;
+			return Err(Refusal::NotOpen);
 		}
-		let Some((runtime, _)) = self.state.runtime_for_session(session).await else {
-			return false;
-		};
-		let answer = runtime.open_cards.lock().ok().and_then(|cards| {
-			cards
-				.iter()
-				.find(|card| card.id == call_id)?
-				.permission(allow)
-				.map(|(_, answer)| answer)
-		});
-		let Some(answer) = answer else {
-			return false;
-		};
-		let response = PromptResponse { answers: vec![answer] };
-		runtime
+		let (runtime, _) = self.state.runtime_for_session(session).await.ok_or(Refusal::NotOpen)?;
+		let card = runtime
+			.open_cards
+			.lock()
+			.ok()
+			.and_then(|cards| cards.iter().find(|card| card.id == call_id).cloned())
+			.ok_or(Refusal::NotOpen)?;
+		let response = card.response(answers)?;
+		if runtime
 			.prompts
 			.resolve(call_id, PromptOutcome::Answered(response))
 			.await
+		{
+			return Ok(());
+		}
+		Err(Refusal::NotOpen)
 	}
 }
 
 #[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::cloud::Source;
-	use crate::runner::{host_command, CoderModels, FolderEventSink};
-	use camino::Utf8PathBuf;
-	use serde_json::json;
-	use std::sync::Arc;
-	use tokio_util::sync::CancellationToken;
-
-	async fn fixture() -> (tempfile::TempDir, CoderHandle, FolderEventSink, String) {
-		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
-		let root = tempfile::TempDir::new().unwrap();
-		let dir = Utf8PathBuf::from_path_buf(root.path().canonicalize().unwrap()).unwrap();
-		let registry = Arc::new(moon_core::WorkspaceRegistry::new("local".into()));
-		registry.add_folder(dir.clone()).await.unwrap();
-		registry.set_active_folder(dir.as_str()).await.unwrap();
-		let coder = CoderHandle::new(
-			registry,
-			dir.join("workspaces"),
-			dir.join("sessions"),
-			dir.join("summaries"),
-			CoderModels::default(),
-			Arc::new(moon_terminal::TerminalRegistry::default()),
-		)
-		.unwrap();
-		let (_, session, _) = coder.state.active_visible_runtime().await.unwrap();
-		let sink = FolderEventSink::new(coder.state.events.clone(), dir.to_string(), session.as_str());
-		(root, coder, sink, session)
-	}
-
-	#[tokio::test]
-	async fn canopy_cannot_list_or_answer_project_wide_cloud_consent() {
-		let (root, coder, sink, session) = fixture().await;
-		let (runtime, _) = coder.state.runtime_for_session(&session).await.unwrap();
-		let source = Source::Project(root.path().to_str().unwrap().to_owned());
-		let cancel = CancellationToken::new();
-		let ask = host_command::allow_cloud(&coder.state, &runtime, &sink, &source, "example", &cancel);
-		let review = async {
-			while !runtime.prompts.has_pending().await {
-				tokio::task::yield_now().await;
-			}
-			let id = runtime.open_cards.lock().unwrap()[0].id.clone();
-			assert!(coder.canopy_cards().await.is_empty());
-			assert!(!coder.canopy_decide("local", &session, &id, true).await);
-			assert!(!coder.canopy_decide("local", &session, &id, false).await);
-			assert!(runtime.prompts.resolve(&id, PromptOutcome::Skipped).await);
-		};
-		let (result, ()) = tokio::join!(ask, review);
-		assert!(matches!(result, Err(crate::error::CoderError::CloudNotAllowed)));
-	}
-
-	#[tokio::test]
-	async fn canopy_binds_each_one_time_answer_to_a_live_permission() {
-		let (_root, coder, sink, session) = fixture().await;
-		let (runtime, _) = coder.state.runtime_for_session(&session).await.unwrap();
-		let host = json!({"questions":[{"id":"run","question":"Run this?\n\npwd","options":[{"id":"yes"},{"id":"chat"},{"id":"no"}]}]});
-		let claude = json!({"questions":[{"id":"permission","question":"Use the tool?","options":[{"id":"once"},{"id":"session"},{"id":"deny"}]}]});
-		runtime.show_card(&sink, "ordinary", &host, CanopyAccess::IdeOnly);
-		let _ordinary = runtime.prompts.register("ordinary").await;
-		runtime.show_card(&sink, "host-command:first", &host, CanopyAccess::HostOnce);
-		let first = runtime.prompts.register("host-command:first").await;
-		runtime.show_card(&sink, "host-command:next", &claude, CanopyAccess::ClaudeOnce);
-		let next = runtime.prompts.register("host-command:next").await;
-
-		let cards = coder.canopy_cards().await;
-		assert_eq!(cards.len(), 2);
-		assert_eq!(cards[0].action, "Run this?\n\npwd");
-		assert!(!coder.canopy_decide("remote", &session, &cards[0].call_id, true).await);
-		assert!(!coder.canopy_decide("local", "wrong", &cards[0].call_id, true).await);
-		assert!(!coder.canopy_decide("local", &session, "ordinary", true).await);
-		let decide = || coder.canopy_decide("local", &session, &cards[0].call_id, true);
-		let (a, b) = tokio::join!(decide(), decide());
-		assert_ne!(a, b);
-		let PromptOutcome::Answered(response) = first.await.unwrap() else {
-			panic!("missing answer")
-		};
-		assert_eq!(response.answers[0].selected, ["yes"]);
-		assert_eq!(coder.canopy_cards().await.len(), 1);
-		assert!(coder.canopy_decide("local", &session, &cards[1].call_id, false).await);
-		let PromptOutcome::Answered(response) = next.await.unwrap() else {
-			panic!("missing denial")
-		};
-		assert_eq!(response.answers[0].selected, ["deny"]);
-		assert!(coder.canopy_cards().await.is_empty());
-		assert!(runtime.prompts.holds("ordinary").await);
-	}
-}
+mod tests;

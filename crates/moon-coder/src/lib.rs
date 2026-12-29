@@ -69,9 +69,9 @@ pub use models::CoderModels;
 pub use prompts::{PromptOutcome, PromptResponse, QuestionAnswer};
 pub use providers::{new_provider_id, probe_provider, ProviderKeyring};
 pub use runner::{
-	AttachWorkerOutcome, Coder, CoderHandle, DisconnectWorkerOutcome, FleetMember, RerunToolOutcome, RevertedMessage,
-	SessionBashTarget, SessionConfig, TerminalCommandContext, TurnDiffFileSummary, TurnDiffSummary, TurnOutcome,
-	TurnSettled, UnqueuedSteer, WorkerLinkState, WorkerSnapshot,
+	AttachWorkerOutcome, CanopyRefusal, Coder, CoderHandle, DisconnectWorkerOutcome, FleetMember, RerunToolOutcome,
+	RevertedMessage, SessionBashTarget, SessionConfig, TerminalCommandContext, TurnDiffFileSummary, TurnDiffSummary,
+	TurnOutcome, TurnSettled, UnqueuedSteer, WorkerLinkState, WorkerSnapshot,
 };
 pub use sessions::SessionSummary;
 pub use subagent::{Subagent, SubagentReport};

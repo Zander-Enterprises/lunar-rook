@@ -1,10 +1,22 @@
 <script lang="ts">
-	// These cards belong to the IDE. Never copy them into the assistant's transcript.
+	// These cards belong to the agents' sessions. Never copy them into the assistant's transcript.
 	import { onMount } from 'svelte';
 	import type { CanopyCard } from '../../../crates/moon-protocol/bindings/CanopyCard';
+	import type { CanopyKind } from '../../../crates/moon-protocol/bindings/CanopyKind';
 	import { ipc } from '../ipc';
-	import { formatError } from '../protocol';
+	import { formatError, type QuestionAnswer } from '../protocol';
 	import { workspace } from '../state.svelte';
+	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
+
+	const KIND_LABELS: Record<CanopyKind, string> = {
+		command: 'Command',
+		write: 'File write',
+		agent_file: 'Agent file',
+		cloud: 'Cloud models',
+		folder: 'Folder',
+		claude_permission: 'Claude Code',
+		question: 'Question',
+	};
 
 	let cards = $state.raw<CanopyCard[]>([]);
 	let selected = $state('');
@@ -57,15 +69,15 @@
 		}
 	}
 
-	async function decide(card: CanopyCard, allow: boolean, event: MouseEvent) {
-		if (busy || disposed || identity(card) !== key || settled !== key || event.detail > 1) {
+	async function decide(card: CanopyCard, answers: QuestionAnswer[]) {
+		if (busy || disposed || identity(card) !== key || settled !== key) {
 			return;
 		}
 		busy = true;
 		revision++;
 		const { workspace: id, session, call_id } = card;
 		try {
-			await ipc.assistant.permissions({ kind: 'decide', workspace: id, session, call_id, allow });
+			await ipc.assistant.permissions({ kind: 'decide', workspace: id, session, call_id, answers });
 		} catch (err) {
 			workspace.flash(formatError(err));
 		} finally {
@@ -91,10 +103,10 @@
 {:else if current}
 	{@const card = current}
 	{#key key}
-		<section aria-label="IDE permission request">
+		<section aria-label="Agent request">
 			<header>
 				<span class="dot"></span>
-				<strong>This PC</strong>
+				<strong>{KIND_LABELS[card.kind]}</strong>
 				<span class="workspace" title={card.workspace}>{card.workspace_name}</span>
 				{#if cards.length > 1}
 					<button
@@ -110,16 +122,18 @@
 					>
 				{/if}
 			</header>
-			<div class="details">
-				<div class="title" title={card.session}>{card.title || card.session}</div>
-				<pre>{card.action}</pre>
+			<div class="title" title={card.session}>{card.title || card.session}</div>
+			<!-- Clicks wait a moment, so a double click can't answer a card that
+			     slid under the pointer. -->
+			<div class="ask" inert={busy || settled !== key}>
+				<ToolBodyAskUser
+					args={{ questions: card.questions }}
+					result={undefined}
+					hasResult={false}
+					callId={card.call_id}
+					respond={(answers) => decide(card, answers)}
+				/>
 			</div>
-			<footer>
-				<button disabled={busy || settled !== key} onclick={(event) => void decide(card, false, event)}>Deny</button>
-				<button class="allow" disabled={busy || settled !== key} onclick={(event) => void decide(card, true, event)}
-					>Allow once</button
-				>
-			</footer>
 		</section>
 	{/key}
 {/if}
@@ -138,16 +152,14 @@
 		display: flex;
 		flex-direction: column;
 		gap: 8px;
-		max-height: 236px;
-		min-height: 144px;
+		max-height: 380px;
 	}
 	.problem {
 		max-height: 72px;
 		overflow: auto;
 		color: var(--m-danger);
 	}
-	header,
-	footer {
+	header {
 		display: flex;
 		align-items: center;
 		gap: 8px;
@@ -170,7 +182,7 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.details {
+	.ask {
 		overflow: auto;
 		scrollbar-width: thin;
 	}
@@ -178,21 +190,12 @@
 		font-size: 16px;
 		font-weight: 530;
 	}
-	pre,
 	.count {
 		font:
 			12px/1.5 RookMono,
 			monospace;
 		letter-spacing: normal;
 		color: #cbd3e1;
-	}
-	pre {
-		margin: 6px 0 0;
-		white-space: pre-wrap;
-		overflow-wrap: anywhere;
-	}
-	footer {
-		justify-content: flex-end;
 	}
 	button {
 		color: var(--m-fg);
@@ -210,11 +213,6 @@
 		font-size: 18px;
 		line-height: 1;
 	}
-	.allow {
-		background: var(--m-fg);
-		color: #040405;
-		font-weight: 560;
-	}
 	button:disabled {
 		opacity: 0.55;
 		cursor: default;
@@ -222,9 +220,6 @@
 	button:hover:enabled {
 		border-color: var(--m-accent);
 		background: #22252c;
-	}
-	.allow:hover:enabled {
-		background: var(--m-accent);
 	}
 	button:focus-visible {
 		outline: 2px solid var(--m-accent);

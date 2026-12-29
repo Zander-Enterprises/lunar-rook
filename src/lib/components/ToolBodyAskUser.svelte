@@ -26,9 +26,12 @@
 		callId: string;
 		/** The card is a worker's, shown in its coordinator's chat. */
 		fromWorker?: boolean;
+		/** Sends the answer somewhere other than this chat's own prompt, as
+		 *  Canopy does. Without it, the answer goes to the card's own session. */
+		respond?: (answers: QuestionAnswer[]) => Promise<void>;
 	}
 
-	let { args, result, hasResult, callId, fromWorker = false }: Props = $props();
+	let { args, result, hasResult, callId, fromWorker = false, respond }: Props = $props();
 
 	/** Parse the `questions[]` array out of the tool args. Returns
 	 *  `null` on any shape mismatch so the caller punts to the JSON
@@ -129,7 +132,7 @@
 		}
 		submitting = true;
 		try {
-			await ipc.coder.respondToPrompt(callId, { answers });
+			await (respond ? respond(answers) : ipc.coder.respondToPrompt(callId, { answers }));
 			submitted = true;
 		} finally {
 			submitting = false;
@@ -304,7 +307,7 @@
 				>
 					{submitted ? 'Sent' : submitting ? 'Sending…' : 'Send answer'}
 				</button>
-				<span class="ask-skip-hint">or just type in the composer to skip</span>
+				{#if !respond}<span class="ask-skip-hint">or just type in the composer to skip</span>{/if}
 			</div>
 		{/if}
 	</div>

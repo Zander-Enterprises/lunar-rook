@@ -643,12 +643,12 @@ async fn answer_control_request(
 		Some(_) => new_message_id(),
 		None => format!("{}{}", host_command::CARD_PREFIX, new_message_id()),
 	};
-	let access = match request["tool_name"].as_str() {
-		Some("AskUserQuestion" | "") | None => CanopyAccess::IdeOnly,
-		Some(_) => CanopyAccess::ClaudeOnce,
+	let kind = match own_questions(&request) {
+		Some(_) => CanopyKind::Question,
+		None => CanopyKind::ClaudePermission,
 	};
 	let started = Instant::now();
-	rt.show_card(sink, &id, &card, access);
+	rt.show_card(sink, &id, &card, kind);
 	let answer = handle_ask_user(state, rt, cancel, &id, &card).await;
 	rt.close_card(&id);
 	sink.send(CoderEvent::ToolResult {
@@ -677,7 +677,7 @@ async fn answer_control_request(
 
 /// `ask_user` arguments for a permission request. Claude's own
 /// question tool arrives as one too, and keeps its questions.
-fn permission_card(request: &Value) -> Value {
+pub(super) fn permission_card(request: &Value) -> Value {
 	if let Some(questions) = own_questions(request) {
 		let questions: Vec<Value> = questions
 			.iter()
@@ -810,7 +810,7 @@ fn option_labels(question: &Value) -> Vec<&str> {
 
 /// The user's answer, in Claude Code's terms. Anything but a clear yes
 /// is a no.
-fn permission_response(request: &Value, answer: &Value) -> Value {
+pub(super) fn permission_response(request: &Value, answer: &Value) -> Value {
 	let answers = answer
 		.get("answers")
 		.and_then(Value::as_array)

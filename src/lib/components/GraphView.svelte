@@ -399,8 +399,8 @@
 			{:else}
 				<button type="button" class="primary" onclick={() => void turn(true)}>Turn on for this project</button>
 				<p class="small">
-					Rook downloads the program Graphify once, about 100 MB. It reads the code in the sandbox, without the network,
-					and adds nothing to the project.
+					Rook downloads the program Graphify once. It takes about 160 MB. It reads the code in the sandbox, without the
+					network, and adds nothing to the project.
 				</p>
 			{/if}
 			{#if error !== null}<p role="alert">{error}</p>{/if}

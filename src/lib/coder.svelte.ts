@@ -1164,8 +1164,13 @@ export class CoderPanelState {
 		await Promise.all(missing.map((p) => this.loadProviderModels(p.id)));
 	}
 
-	/** The account form another screen wants the chat to open. */
-	settingsWanted = $state<ProviderKind | null>(null);
+	/** The settings, while they are open: on this kind's account form, or on
+	 *  the first page. */
+	settings = $state.raw<{ addKind: ProviderKind | null } | null>(null);
+
+	openSettings(addKind: ProviderKind | null = null): void {
+		this.settings = { addKind };
+	}
 
 	/** The models to choose from (ADR 0139). */
 	get offeredModels(): ListedModel[] {

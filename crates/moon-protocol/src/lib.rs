@@ -8,6 +8,7 @@ pub mod app_state;
 pub mod browser;
 pub mod coder_graph;
 pub mod coder_hub;
+pub mod coder_instructions;
 pub mod coder_mcp;
 pub mod coder_memory;
 pub mod coder_models;

@@ -24,7 +24,6 @@
 	import CoderConnectModal from './CoderConnectModal.svelte';
 	import CoderMarkdown from './CoderMarkdown.svelte';
 	import ActivityLine from './ActivityLine.svelte';
-	import CoderModelSettingsModal from './CoderModelSettingsModal.svelte';
 	import ModelMenu from './ModelMenu.svelte';
 	import HfBucketSettingsModal from './HfBucketSettingsModal.svelte';
 	import CoderThinking from './CoderThinking.svelte';
@@ -59,7 +58,6 @@
 	import EyeIcon from './icons/EyeIcon.svelte';
 	import PlayIcon from './icons/PlayIcon.svelte';
 	import RocketIcon from './icons/RocketIcon.svelte';
-	import SettingsIcon from './icons/SettingsIcon.svelte';
 	import PlusIcon from './icons/PlusIcon.svelte';
 	import BranchIcon from './icons/BranchIcon.svelte';
 	import CloudSyncIcon from './icons/CloudSyncIcon.svelte';
@@ -177,23 +175,8 @@
 	// to the header because no other surface opens it; keeping it
 	// off the global store also means closing the popover doesn't
 	// emit a Svelte re-render of every panel consumer.
-	let modelSettingsOpen = $state(false);
-	let modelSettingsKind = $state<ProviderKind | null>(null);
 	let connecting = $state(false);
 	let connectError = $state<string | null>(null);
-
-	/** `kind` opens that provider's add form. */
-	function openModelSettings(kind: ProviderKind | null): void {
-		modelSettingsKind = kind;
-		modelSettingsOpen = true;
-	}
-
-	$effect(() => {
-		if (coder.settingsWanted !== null) {
-			openModelSettings(coder.settingsWanted);
-			coder.settingsWanted = null;
-		}
-	});
 
 	async function connect(run: () => Promise<void>): Promise<void> {
 		connecting = true;
@@ -211,7 +194,7 @@
 	async function connectChatGpt(): Promise<void> {
 		const known = coder.modelSettings?.providers.find((p) => p.kind === 'chat_gpt' && p.has_api_key);
 		if (!known) {
-			openModelSettings('chat_gpt');
+			coder.openSettings('chat_gpt');
 			return;
 		}
 		await connect(() => coder.activateProvider(known.id));
@@ -3065,15 +3048,6 @@
 					<CloudSyncIcon />
 				</button>
 			{/if}
-			<button
-				type="button"
-				class="icon"
-				title="Model settings"
-				aria-label="Model settings"
-				onclick={() => (modelSettingsOpen = true)}
-			>
-				<SettingsIcon />
-			</button>
 		</div>
 	</header>
 
@@ -3092,7 +3066,7 @@
 				<button type="button" class="primary" disabled={connecting} onclick={() => void connectChatGpt()}>
 					Use my ChatGPT subscription
 				</button>
-				<button type="button" class="connect-other" onclick={() => openModelSettings(null)}>Something else…</button>
+				<button type="button" class="connect-other" onclick={() => coder.openSettings()}>Something else…</button>
 			</div>
 			{#if connectError !== null}
 				<p class="error" role="alert">{connectError}</p>
@@ -3655,7 +3629,7 @@
 								<ModelMenu
 									anchor={modelMenuAnchor}
 									onClose={() => (modelMenuAnchor = null)}
-									onEditList={() => openModelSettings(null)}
+									onEditList={() => coder.openSettings()}
 								/>
 							{/if}
 						{/if}
@@ -3765,16 +3739,6 @@
 
 {#if coder.deviceCode || coder.awaitingApproval}
 	<CoderConnectModal />
-{/if}
-
-{#if modelSettingsOpen}
-	<CoderModelSettingsModal
-		addKind={modelSettingsKind}
-		onClose={() => {
-			modelSettingsOpen = false;
-			modelSettingsKind = null;
-		}}
-	/>
 {/if}
 
 {#if hubSettingsOpen}
@@ -4631,9 +4595,7 @@
 						<div class="error-hint">
 							{hint}
 							{#if (httpError.status === 401 || httpError.status === 403) && !isHuggingFaceHost(httpError.host)}
-								<button type="button" class="error-retry" onclick={() => (modelSettingsOpen = true)}
-									>model settings</button
-								>
+								<button type="button" class="error-retry" onclick={() => coder.openSettings()}>model settings</button>
 							{/if}
 						</div>
 					{/if}

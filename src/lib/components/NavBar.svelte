@@ -1,26 +1,29 @@
 <script lang="ts">
 	// The thin bar across the top of the window, on every screen: the
-	// workspaces, one button per screen and the inbox, which opens a tab, all
-	// the same size. In the middle, the way into the command palette.
+	// workspaces, one button per screen, the inbox, which opens a tab, and the
+	// settings, all the same size. In the middle, the way into the command
+	// palette.
 	import type { Component } from 'svelte';
 	import { palette } from '../commands.svelte';
-	import { showOpenCode } from '../openCode.svelte';
+	import { coder } from '../coder.svelte';
 	import { screen, type ScreenId } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import CodeIcon from './icons/CodeIcon.svelte';
 	import CommentIcon from './icons/CommentIcon.svelte';
 	import NotesIcon from './icons/NotesIcon.svelte';
-	import OpenCodeIcon from './icons/OpenCodeIcon.svelte';
 	import InboxButton from './InboxButton.svelte';
 	import SearchIcon from './icons/SearchIcon.svelte';
+	import SettingsIcon from './icons/SettingsIcon.svelte';
 	import WorkspaceMenu from './WorkspaceMenu.svelte';
 
 	const ITEMS: readonly { id: ScreenId; label: string; Icon: Component<{ size?: number }> }[] = [
 		{ id: 'editor', label: 'Editor', Icon: CodeIcon },
 		{ id: 'chat', label: 'Chat', Icon: CommentIcon },
-		{ id: 'opencode', label: 'OpenCode', Icon: OpenCodeIcon },
 		{ id: 'notes', label: 'Notes', Icon: NotesIcon },
 	];
+
+	// The chats of OpenCode are the chat screen too.
+	const current = $derived(screen.isChat ? 'chat' : screen.current);
 </script>
 
 <nav aria-label="Navigation">
@@ -29,11 +32,11 @@
 		{#each ITEMS as { id, label, Icon } (id)}
 			<button
 				type="button"
-				class:active={screen.current === id}
+				class:active={current === id}
 				title={label}
 				aria-label={label}
-				aria-current={screen.current === id ? 'page' : undefined}
-				onclick={() => (id === 'opencode' ? void showOpenCode() : screen.show(id))}
+				aria-current={current === id ? 'page' : undefined}
+				onclick={() => screen.show(id)}
 			>
 				<Icon size={15} />
 			</button>
@@ -41,6 +44,16 @@
 		{#if workspace.workspace}
 			<InboxButton />
 		{/if}
+		<button
+			type="button"
+			class:active={coder.settings !== null}
+			title="Settings"
+			aria-label="Settings"
+			aria-haspopup="dialog"
+			onclick={() => coder.openSettings()}
+		>
+			<SettingsIcon size={15} />
+		</button>
 	</div>
 	<button
 		type="button"

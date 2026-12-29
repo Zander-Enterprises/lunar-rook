@@ -1037,16 +1037,19 @@ Concatenated, in this order:
    section for a session that has the worker tools (every top-level
    session but an attached worker,
    [ADR 0125](decisions/0125-any-session-runs-workers.md)).
-2. **`AGENTS.md`** from the active workspace root (case-insensitive,
+2. **Base instructions** for every project, the app's or the user's own
+   ([ADR 0161](decisions/0161-base-instructions.md)). Left out where the
+   project's rules carry the same text.
+3. **`AGENTS.md`** from the active workspace root (case-insensitive,
    `CLAUDE.md` fallback, AGENTS.md wins when both exist). Verbatim up
    to a 20 KB cap with a `… (truncated)` sentinel.
-3. **`.moon/AGENTS.md`** — personal, gitignored per-dev overrides,
+4. **`.moon/AGENTS.md`** — personal, gitignored per-dev overrides,
    as a separate section layered above the project rules
    (personal > team > base). Same cap/truncation. Because it's
    gitignored, a worktree checkout never contains it: worktree
    sessions inherit the **parent project's** copy (a deliberately
    placed worktree-local file still wins).
-4. **Workspace instructions** — what the user wrote under
+5. **Workspace instructions** — what the user wrote under
    _Instructions_ in the coder settings ("keep PR descriptions
    short"), for every session of the workspace whatever its project.
    Kept in the workspace's `session.json`, same cap. `.moon/AGENTS.md`
@@ -1054,7 +1057,7 @@ Concatenated, in this order:
    whole workspace, edited where the models are picked. A change
    reaches a session on its next turn. Sub-agents don't get it, as
    they don't get the rules files.
-5. **Skills** the user added for every project
+6. **Skills** the user has for every project
    ([ADR 0151](decisions/0151-skills-for-every-agent.md)): folders with a
    `SKILL.md` (`name` + `description` frontmatter per the
    [agent-skills standard](https://agentskills.io)). Only the
@@ -1062,12 +1065,14 @@ Concatenated, in this order:
    Sub-agents get them too, and Claude Code turns as a plugin. Skills
    inside a project are not discovered yet.
 
-6. **Temp files** — a `/tmp/moon-<id>-` name prefix of the session's
+7. **Temp files** — a `/tmp/moon-<id>-` name prefix of the session's
    own (an `agent` sub-agent gets one too). Agents share `/tmp` and
    all reach for the same `/tmp/body.md`: two writing a PR
    description at once published each other's.
 
-Skills are added from a GitHub link in the settings.
+Fifty skills come with the app, more are added from a GitHub link in the
+settings, and each can be turned off
+([ADR 0160](decisions/0160-skills-that-ship.md)).
 
 **No date in the system prompt**: it would change daily and bust the
 prompt cache. The time rides in the user's prompt instead, as a

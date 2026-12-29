@@ -7,7 +7,7 @@ The owner keeps OpenCode as an entry of its own in the app switcher (2026-12-28)
 ## Decision
 
 - **An OpenCode account** names a model server, by default the Ollama on this PC. A chat on it runs its turns in OpenCode, as a chat on a Claude plan runs them in Claude Code ([ADR 0135](0135-claude-plan-through-installed-claude-code.md)). Titles and other small requests go to the server directly.
-- **The switcher's OpenCode button** opens the chat screen with only those chats listed. A new chat there uses the OpenCode account. Without one, the button opens the form to add it.
+- **The switcher's OpenCode button** (since 2026-12-29 only the command `Screen: OpenCode`; the owner wanted the settings in its place) opens the chat screen with only those chats listed. A new chat there uses the OpenCode account. Without one, the button opens the form to add it.
 - **The app talks to it over the Agent Client Protocol** (`opencode acp`), one line of JSON a message. OpenCode asks through it before each change to a file, with the whole new text.
 - **OpenCode runs only in the app's sandbox** ([ADR 0148](0148-built-in-sandbox.md)), its commands with it. So the sandbox holds it to the project, whatever its settings say. Without the sandbox there is no OpenCode.
 - **What needs a yes gets the usual card**: a file that agents take instructions from, and any file outside the project. After a yes the app writes the text that OpenCode showed, because the sandbox can't. It never replaces a file that holds something else than what OpenCode worked from. Files outside the project are not shown in the sandbox, so only new ones can be made there.

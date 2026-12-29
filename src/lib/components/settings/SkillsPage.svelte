@@ -1,5 +1,6 @@
 <script lang="ts">
-	// The skills every agent has, and adding more from GitHub (ADR 0151).
+	// The skills every agent has: those that come with the app (ADR 0160) and
+	// those the user added from GitHub (ADR 0151). Each can be turned off.
 	import { onMount } from 'svelte';
 	import { ipc } from '../../ipc';
 	import { formatError, type OfferedSkill, type Skill } from '../../protocol';
@@ -44,6 +45,12 @@
 		});
 	}
 
+	const onCount = $derived((skills ?? []).filter((skill) => skill.is_on).length);
+
+	function setOn(names: string[], on: boolean): Promise<void> {
+		return run('saving', async () => void (skills = await ipc.coder.setSkillsOn(names, on)));
+	}
+
 	function remove(name: string): Promise<void> {
 		return run('saving', async () => void (skills = await ipc.coder.removeSkill(name)));
 	}
@@ -57,25 +64,50 @@
 <div class="page-head">
 	<div>
 		<h3>Skills</h3>
-		<p class="hint">Instructions for one kind of work. Every agent has these, in every project.</p>
+		<p class="hint">
+			Instructions for one kind of work. Every agent has the ones that are on, in every project.
+			{#if skills !== null}{onCount} of {skills.length} are on.{/if}
+		</p>
 	</div>
+	{#if skills !== null && skills.length > 0}
+		{@const on = onCount === 0}
+		<button
+			type="button"
+			disabled={busy !== null}
+			onclick={() =>
+				void setOn(
+					(skills ?? []).map((skill) => skill.name),
+					on,
+				)}>{on ? 'Turn all on' : 'Turn all off'}</button
+		>
+	{/if}
 </div>
 
 <div class="rows">
 	{#each skills ?? [] as skill (skill.name)}
-		<div class="row" title={skill.description}>
-			<span class="name">{skill.name}</span>
+		<div class="row" class:off={!skill.is_on} title={skill.description}>
+			<label>
+				<input
+					type="checkbox"
+					checked={skill.is_on}
+					disabled={busy !== null}
+					onchange={(event) => void setOn([skill.name], event.currentTarget.checked)}
+				/>
+				<span class="name">{skill.name}</span>
+			</label>
 			<span class="detail">{skill.source?.replace('https://github.com/', '') ?? ''}</span>
-			<button
-				type="button"
-				class="quiet icon"
-				title="Remove {skill.name}"
-				aria-label="Remove {skill.name}"
-				disabled={busy !== null}
-				onclick={() => void remove(skill.name)}
-			>
-				<CloseIcon size={13} />
-			</button>
+			{#if !skill.is_shipped}
+				<button
+					type="button"
+					class="quiet icon"
+					title="Remove {skill.name}"
+					aria-label="Remove {skill.name}"
+					disabled={busy !== null}
+					onclick={() => void remove(skill.name)}
+				>
+					<CloseIcon size={13} />
+				</button>
+			{/if}
 		</div>
 	{:else}
 		{#if skills !== null}
@@ -124,3 +156,17 @@
 		</button>
 	{/if}
 </section>
+
+<style>
+	.row label {
+		display: flex;
+		flex: 1;
+		align-items: center;
+		gap: var(--m-space-2);
+		min-width: 0;
+		cursor: pointer;
+	}
+	.off .name {
+		color: var(--m-fg-muted);
+	}
+</style>

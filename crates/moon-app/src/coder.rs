@@ -10,6 +10,7 @@ use moon_coder::{
 use moon_core::app_state as app_state_store;
 use moon_core::session as core_session;
 use moon_protocol::coder_hub::{CoderHubBucket, HubNamespace, HubUploadAllSummary};
+use moon_protocol::coder_instructions::BaseInstructions;
 use moon_protocol::coder_mcp::{McpServerConfig, McpServerStatus};
 use moon_protocol::coder_memory::MemoryNote;
 use moon_protocol::coder_models::{
@@ -1656,6 +1657,24 @@ pub async fn coder_add_skills(app: &AppCore, paths: Vec<String>) -> Result<Vec<S
 	app.coder.add_skills(&paths).map_err(MoonError::from)
 }
 
+/// Turns skills on or off for every agent.
+pub async fn coder_set_skills_on(app: &AppCore, names: Vec<String>, on: bool) -> Result<Vec<Skill>, MoonError> {
+	app.coder.set_skills_on(&names, on).map_err(MoonError::from)
+}
+
+/// The instructions every chat starts from (ADR 0161).
+pub async fn coder_get_base_instructions(app: &AppCore) -> Result<BaseInstructions, MoonError> {
+	Ok(app.coder.base_instructions())
+}
+
+/// Replaces them. Without a text, the app's own are back.
+pub async fn coder_set_base_instructions(app: &AppCore, text: Option<String>) -> Result<BaseInstructions, MoonError> {
+	app
+		.coder
+		.set_base_instructions(text.as_deref())
+		.map_err(MoonError::from)
+}
+
 pub async fn coder_remove_skill(app: &AppCore, name: String) -> Result<Vec<Skill>, MoonError> {
 	app.coder.remove_skill(&name).map_err(MoonError::from)
 }
@@ -1898,6 +1917,9 @@ crate::commands! {
 	coder_set_web_search_key([app] key: String),
 	coder_clear_web_search_key([app]),
 	coder_list_skills([app]),
+	coder_set_skills_on([app] names: Vec<String>, on: bool),
+	coder_get_base_instructions([app]),
+	coder_set_base_instructions([app] text: Option<String>),
 	coder_look_for_skills([app] link: String),
 	coder_add_skills([app] paths: Vec<String>),
 	coder_remove_skill([app] name: String),

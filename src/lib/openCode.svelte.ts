@@ -1,4 +1,4 @@
-// OpenCode's entry in the app switcher (ADR 0156): the chat screen, with the
+// The `Screen: OpenCode` command (ADR 0156): the chat screen, with the
 // chats that run in OpenCode and new ones that will.
 import { coder } from './coder.svelte';
 import { newestOpenCodeChat, openCodeModel } from './modelList';
@@ -11,7 +11,7 @@ export async function showOpenCode(): Promise<void> {
 	screen.show('opencode');
 	await coder.loadModelSettings();
 	if (coder.modelSettings === null || openCodeModel(coder.modelSettings) === null) {
-		coder.settingsWanted = 'open_code';
+		coder.openSettings('open_code');
 		return;
 	}
 	const sessions = coder.sessions ?? [];

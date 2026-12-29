@@ -9,6 +9,7 @@
 	import Splash from './lib/components/Splash.svelte';
 	import Welcome from './lib/components/Welcome.svelte';
 	import BranchSwitcher from './lib/components/BranchSwitcher.svelte';
+	import CoderModelSettingsModal from './lib/components/CoderModelSettingsModal.svelte';
 	import CommandPalette from './lib/components/CommandPalette.svelte';
 	import CompanionModal from './lib/components/CompanionModal.svelte';
 	import RemoteConnect from './lib/components/RemoteConnect.svelte';
@@ -641,6 +642,9 @@
 	<WorkspacePicker />
 	<WorkspaceCreate />
 	<RemoteConnect />
+	{#if coder.settings !== null}
+		<CoderModelSettingsModal addKind={coder.settings.addKind} onClose={() => (coder.settings = null)} />
+	{/if}
 	{#if companion.modalOpen}
 		<CompanionModal />
 	{/if}

@@ -2313,7 +2313,19 @@ export type SubagentModelPick = { provider: CoderProviderLock; model: string };
 
 /** A skill every agent has (ADR 0151). Mirrors
  *  `moon_protocol::coder_skills::Skill`. */
-export type Skill = { name: string; description: string; source: string | null };
+export type Skill = {
+	name: string;
+	description: string;
+	/** The repository the user added it from. */
+	source: string | null;
+	is_on: boolean;
+	/** It comes with the app, so it can be turned off but not removed. */
+	is_shipped: boolean;
+};
+
+/** The instructions every chat starts from (ADR 0161). Mirrors
+ *  `moon_protocol::coder_instructions::BaseInstructions`. */
+export type BaseInstructions = { text: string; is_shipped: boolean };
 
 /** A skill found in a repository, to add or not. `path` names it when
  *  adding. Mirrors `moon_protocol::coder_skills::OfferedSkill`. */

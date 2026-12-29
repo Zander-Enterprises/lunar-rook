@@ -30,7 +30,8 @@
 		"target/**",
 		"node_modules/**",
 		"src-tauri/gen/**",
-		"crates/moon-protocol/bindings/**"
+		"crates/moon-protocol/bindings/**",
+		"crates/moon-coder/skills/**"
 	],
 	"overrides": [
 		{

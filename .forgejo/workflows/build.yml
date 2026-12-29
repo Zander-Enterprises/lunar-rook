@@ -1,0 +1,62 @@
+# Builds Rook IDE for Linux on the server's own runner, so that no PC has to.
+# See "Building on the server" in README.md.
+#
+# Forgejo reads this folder instead of `.github/workflows`, whose jobs belong to
+# the project this one is forked from.
+name: Build
+
+on:
+  push:
+    branches: [main, 'build/**']
+    paths-ignore: ['specs/**', '**.md']
+  workflow_dispatch:
+
+# A newer push makes an older build pointless.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RUST_VERSION: 1.99.1
+  BUN_VERSION: 1.4.5
+  # The runner gives a job four cores and 4 GB of memory.
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+
+jobs:
+  linux:
+    # Debian 12, whose C library is older than that of the systems it runs on.
+    runs-on: server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install what the build needs
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends \
+            build-essential cmake clang curl file pkg-config zstd \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev \
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev > /dev/null
+          npm install --global --silent "bun@$BUN_VERSION"
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        run: |
+          bun install --frozen-lockfile
+          bun run build:bin
+
+      - name: Pack
+        run: |
+          git rev-parse HEAD > target/release/COMMIT
+          tar --zstd -cf rook-ide-linux.tar.zst -C target/release \
+            moon-desktop moon-bridge companion COMMIT -C ../.. LICENSE NOTICE
+          ls -l rook-ide-linux.tar.zst
+
+      - uses: forgejo/upload-artifact@v4
+        with:
+          name: rook-ide-linux
+          path: rook-ide-linux.tar.zst
+          compression-level: 0
+          retention-days: 14

@@ -34,7 +34,7 @@
 		<p class="hint">Name your first workspace. Each workspace opens in its own window with its own folders.</p>
 		<input
 			type="text"
-			placeholder="e.g. Hugging Face"
+			placeholder="e.g. My projects"
 			bind:value={workspaceCreate.name}
 			disabled={workspaceCreate.busy}
 			use:focusOnMount

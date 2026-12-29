@@ -1,6 +1,6 @@
 [package]
 name = "moon-app"
-version = "0.0.0"
+version.workspace = true
 description = "The workspace process's command surface, shared by the desktop and remote workspaces"
 edition.workspace = true
 rust-version.workspace = true

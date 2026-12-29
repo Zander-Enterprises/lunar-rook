@@ -28,8 +28,8 @@ Keep the main path obvious.
 Work moves in order: plan, issues, implementation. Skip the plan and issues only for a change small enough to describe in one sentence.
 
 ### The Container
-You will develop in worktree within "containers", where your subagents aren't allowed to go outside of the bounds of the container, and guardrails.
 
+You will develop in worktree within "containers", where your subagents aren't allowed to go outside of the bounds of the container, and guardrails.
 
 ### Plan
 
@@ -63,7 +63,7 @@ If an issue needs "and" in its title, split it.
 - If the plan turns out to be wrong, stop, say what you found and recommend a change. Do not quietly build something different.
 - Use Forgejo runners/actions when applicable to distrubute load when managing lots of agents. Note the server PC's availible resources as well.
 
-*def. "worker subagents" = sonnet 5.6 on medium (cloud), Availible qwen models (locally)*
+_def. "worker subagents" = sonnet 5.6 on medium (cloud), Availible qwen models (locally)_
 
 ### Implement
 

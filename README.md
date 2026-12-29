@@ -85,6 +85,14 @@ bun run install:app
 
 `fetch:app` reads the server's address and your access token from `~/.config/forgejo/url` and `token`. The job itself gets the address from the repository's Actions variable `HUB_URL`.
 
+### Making a release
+
+1. Set the version in `package.json` and `Cargo.toml`, run `cargo update --workspace`, and merge that. A push to a branch named `release/…` builds the packages without making a release.
+2. Push a tag such as `v1.0.0`. The server builds the packages, the Notes screen included, and puts them in a draft under Releases.
+3. Try the files of that draft, then publish it.
+
+For Linux there are two packages. The `.deb` is for Debian 12, Ubuntu 24.04 and newer. The `.tar.zst` is for any other distribution: unpack it and run `./install.sh`, which installs for your user only. That one needs `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator` and `bubblewrap` from your distribution. The reasons are in [ADR 0159](specs/decisions/0159-releases.md).
+
 > **Phased delivery rule** — each phase ends with a hand-back to a human reviewer. AI agents do not start the next phase on their own. See [AGENTS.md](AGENTS.md#phased-delivery).
 
 ## Language support

@@ -43,6 +43,7 @@
 			"../NOTICE": "NOTICE"
 		},
 		"icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico", "icons/icon.png"],
+		"publisher": "Zander Enterprises",
 		"category": "DeveloperTool",
 		"shortDescription": "Rook IDE, a team-specialized IDE",
 		"longDescription": "Rook IDE — a team-specialized IDE built around Tauri, Svelte, and a Rust core.",

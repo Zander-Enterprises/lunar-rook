@@ -10,7 +10,7 @@
 - **All parts have one version**, in `Cargo.toml` and `package.json`. The job stops when they or the tag differ.
 - **Notes come with the packages**, built from one fixed commit of our Trilium fork, with the Node version that the fork names. The download of Node is checked against its published checksums.
 - **For Linux there is a `.deb` and an archive.** The archive installs for one user, beside older versions, with the script that a build from the code uses too.
-- **The name shown is Rook IDE**, also of the package. The names of its files and data folders stay as they are ([ADR 0140](0140-rook-branding.md)), so a release finds the sessions of earlier builds.
+- **The name shown is Rook IDE**, also of the package. The names of its files and data folders stay as they are ([ADR 0140](0140-shown-as-rook-ide.md)), so a release finds the sessions of earlier builds.
 
 ## Limits
 

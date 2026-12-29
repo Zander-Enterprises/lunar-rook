@@ -60,7 +60,7 @@
 				<span>Workspace on the server</span>
 				<input
 					type="text"
-					placeholder="e.g. huggingface"
+					placeholder="e.g. my-projects"
 					bind:value={remoteConnect.workspace}
 					disabled={remoteConnect.busy}
 					autocomplete="off"

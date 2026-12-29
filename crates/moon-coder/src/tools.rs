@@ -149,19 +149,25 @@ pub enum HostQuestion<'a> {
 	Command(&'a str),
 	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
-	/// Send this project's text to a cloud model (ADR 0154).
-	Cloud { project: &'a str, service: &'a str },
+	/// Send the text of the workspace with these folders to a cloud model
+	/// (ADR 0164).
+	Cloud { folders: &'a str, service: &'a str },
+	/// Add this folder, or a clone of this address, to the workspace (ADR 0164).
+	Folder(&'a str),
 	/// Change the file at this path, which agents take their instructions
 	/// or settings from (ADR 0144).
 	AgentFile(&'a str),
 }
 
 impl<'a> HostQuestion<'a> {
-	/// The command or the path, whole.
+	/// The command, the path or the folders, whole.
 	pub fn text(self) -> &'a str {
 		match self {
-			HostQuestion::Command(text) | HostQuestion::Write(text) | HostQuestion::AgentFile(text) => text,
-			HostQuestion::Cloud { project, .. } => project,
+			HostQuestion::Command(text)
+			| HostQuestion::Write(text)
+			| HostQuestion::AgentFile(text)
+			| HostQuestion::Folder(text) => text,
+			HostQuestion::Cloud { folders, .. } => folders,
 		}
 	}
 }
@@ -240,6 +246,27 @@ pub(crate) async fn command_pass(
 		return Err(CoderError::tool_failed(tool, HOST_COMMAND_REFUSED));
 	}
 	Ok(asked.yes())
+}
+
+/// Refuses to add a folder to the workspace unless the owner says yes: what is
+/// in the workspace may go to the cloud models allowed there (ADR 0164).
+pub(crate) async fn ask_to_add_folder(
+	tool: &'static str,
+	asker: &HostAsker,
+	what: &str,
+	tool_call_id: &str,
+	cancel: &CancellationToken,
+) -> Result<(), CoderError> {
+	let Some(asker) = asker.0.as_ref() else {
+		return Err(CoderError::tool_failed(tool, "not added: there is nobody to ask here"));
+	};
+	if asker
+		.ask(tool, tool_call_id, HostQuestion::Folder(what), cancel)
+		.await?
+	{
+		return Ok(());
+	}
+	Err(CoderError::tool_failed(tool, "not added: the user said no"))
 }
 
 /// Where a write would land, as `resolve_target` and the container probe
@@ -6583,8 +6610,8 @@ mod tests {
 		}
 
 		#[tokio::test]
-		async fn a_cloud_models_agent_reads_no_project_the_user_has_not_allowed() {
-			use crate::cloud::{sending, CloudProjects, Source};
+		async fn a_cloud_models_agent_reads_every_folder_of_an_allowed_workspace() {
+			use crate::cloud::{sending, CloudWorkspaces, Source};
 
 			let (paths, _dirs, _terminals, tools) = harness(2).await;
 			for path in &paths {
@@ -6592,7 +6619,8 @@ mod tests {
 			}
 			let cx = cx_for(&tools, 0).await;
 			let list = TempDir::new().unwrap();
-			let cloud = CloudProjects::new(list.path().join("list.json"));
+			let data = Utf8PathBuf::from_path_buf(list.path().to_path_buf()).unwrap();
+			let cloud = CloudWorkspaces::new(list.path().join("list.json"), data, tools.workspaces.clone());
 			let from = Source::Project(paths[0].to_string());
 			let read = |of: usize| {
 				let args = serde_json::json!({ "path": paths[of].join("a.txt") });
@@ -6602,13 +6630,13 @@ mod tests {
 			let to_cloud = |of| sending(from.clone(), Some(cloud.clone()), read(of));
 			assert!(to_cloud(0).await.is_ok(), "the chat's own project");
 			let refused = to_cloud(1).await.unwrap_err();
-			assert!(refused.contains("hasn't allowed"), "{refused}");
+			assert!(refused.contains("can't be read here"), "{refused}");
 			assert!(
 				sending(from.clone(), None, read(1)).await.is_ok(),
 				"a model of their own"
 			);
-			cloud.allow(paths[1].as_str()).unwrap();
-			assert!(to_cloud(1).await.is_ok(), "allowed since");
+			cloud.allow().unwrap();
+			assert!(to_cloud(1).await.is_ok(), "the yes was for the workspace");
 		}
 
 		#[tokio::test]

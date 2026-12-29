@@ -3,6 +3,7 @@
 //! answer it with what they already have, but it is the gate's own question:
 //! the model never sees it, and only the owner's own yes counts.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use tokio::sync::watch;
@@ -11,7 +12,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
-use crate::cloud::Source;
+use crate::cloud::{project_of, Source};
 use crate::error::CoderError;
 use crate::event::CoderEvent;
 use crate::prompts::{PromptOutcome, PromptResponse};
@@ -48,7 +49,7 @@ impl ChatGrants {
 		match kind {
 			Kind::Command => self.commands,
 			Kind::Write => self.writes,
-			Kind::AgentFile | Kind::Cloud => false,
+			Kind::AgentFile | Kind::Cloud | Kind::Folder => false,
 		}
 	}
 
@@ -56,7 +57,7 @@ impl ChatGrants {
 		match kind {
 			Kind::Command => self.commands = true,
 			Kind::Write => self.writes = true,
-			Kind::AgentFile | Kind::Cloud => {}
+			Kind::AgentFile | Kind::Cloud | Kind::Folder => {}
 		}
 	}
 }
@@ -69,8 +70,10 @@ enum Kind {
 	/// Always asked: an agent that may change its own instructions could
 	/// lift its other limits.
 	AgentFile,
-	/// Asked once for a project; the yes is kept with the project.
+	/// Asked once for a workspace; the yes is kept for it.
 	Cloud,
+	/// Always asked: a yes to cloud models covers what is in the workspace.
+	Folder,
 }
 
 impl From<HostQuestion<'_>> for Kind {
@@ -80,6 +83,7 @@ impl From<HostQuestion<'_>> for Kind {
 			HostQuestion::Write(_) => Kind::Write,
 			HostQuestion::AgentFile(_) => Kind::AgentFile,
 			HostQuestion::Cloud { .. } => Kind::Cloud,
+			HostQuestion::Folder(_) => Kind::Folder,
 		}
 	}
 }
@@ -98,8 +102,8 @@ pub(crate) fn owner_asker(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sin
 	}))
 }
 
-/// Asks the owner before the first text of a project goes to a cloud model, and
-/// keeps a yes for the project (ADR 0154).
+/// Asks the owner before the first text of this workspace goes to a cloud
+/// model, and keeps a yes for the whole workspace (ADR 0164).
 pub(super) async fn allow_cloud(
 	state: &Arc<CoderState>,
 	rt: &Arc<SessionRuntime>,
@@ -112,35 +116,31 @@ pub(super) async fn allow_cloud(
 	let Source::Project(project) = source else {
 		return Ok(());
 	};
-	// The other projects it has read from go along with every request.
-	let shown = rt.shown.list();
-	let missing = std::iter::once(project)
-		.chain(&shown)
-		.filter(|project| !cloud.allows(project));
-	for project in missing {
-		ask_for_cloud(state, rt, sink, project, service, cancel).await?;
+	// What this chat read before goes along with every request. A yes never
+	// widens to what is not in the workspace; that is refused, not asked about.
+	let stray = rt.shown.list().into_iter().chain([project.clone()]);
+	if let Some(project) = stray.into_iter().find(|path| !cloud.is_in_workspace(path)) {
+		return Err(CoderError::OtherProjectNotAllowed { project });
 	}
-	Ok(())
-}
-
-async fn ask_for_cloud(
-	state: &Arc<CoderState>,
-	rt: &Arc<SessionRuntime>,
-	sink: &FolderEventSink,
-	project: &str,
-	service: &str,
-	cancel: &CancellationToken,
-) -> Result<(), CoderError> {
-	let question = HostQuestion::Cloud { project, service };
-	let asker = OwnerAsker {
-		state: state.clone(),
-		rt: rt.clone(),
-		sink: sink.clone(),
-	};
-	if !asker.ask("cloud", "cloud", question, cancel).await? {
-		return Err(CoderError::CloudNotAllowed);
+	if !cloud.allows_workspace() {
+		let mut projects: BTreeSet<String> = BTreeSet::from([project.clone()]);
+		let folders = state.workspaces.folders().await;
+		projects.extend(folders.iter().map(|entry| project_of(&entry.folder).to_owned()));
+		let asker = OwnerAsker {
+			state: state.clone(),
+			rt: rt.clone(),
+			sink: sink.clone(),
+		};
+		let list = projects.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
+		let question = HostQuestion::Cloud {
+			folders: &list,
+			service,
+		};
+		if !asker.ask("cloud", "cloud", question, cancel).await? {
+			return Err(CoderError::CloudNotAllowed);
+		}
 	}
-	state.inference.cloud().allow(project)
+	cloud.allow()
 }
 
 struct OwnerAsker {
@@ -261,13 +261,19 @@ fn card(tool: &str, question: HostQuestion<'_>) -> Value {
 			None,
 			"Don't change it",
 		),
-		HostQuestion::Cloud { project, service } => (
+		HostQuestion::Cloud { folders, service } => (
 			format!(
-				"May this project's text go to {service}? That is this chat and whatever the agent reads while it works. A yes counts for every cloud model you use in this project, until you take it back under Model settings > Accounts.\n\n{project}"
+				"May this workspace's text go to {service}? That is its chats and whatever agents read in its folders. A yes counts for every cloud model and every folder in this workspace, also those you add later, until you take it back under Model settings > Accounts.\n\n{folders}"
 			),
-			"Allow for this project",
+			"Allow for this workspace",
 			None,
 			"Don't send anything",
+		),
+		HostQuestion::Folder(what) => (
+			format!("Let the agent add this to your workspace? Every chat in the workspace can then read it. ({tool})\n\n{what}"),
+			"Add it",
+			None,
+			"Don't add it",
 		),
 	};
 	let mut options = vec![json!({ "id": YES, "label": yes })];
@@ -340,6 +346,7 @@ mod tests {
 		assert_eq!(answer_to(&for_chat), Answer::YesForChat);
 		assert_eq!(owners_answer(Some(&for_chat), Kind::AgentFile), Answer::No);
 		assert_eq!(owners_answer(Some(&for_chat), Kind::Cloud), Answer::No);
+		assert_eq!(owners_answer(Some(&for_chat), Kind::Folder), Answer::No);
 		assert_eq!(
 			answer_to(&answered(QUESTION, &[YES_FOR_CHAT, NO], "")),
 			Answer::No,
@@ -379,6 +386,54 @@ mod tests {
 		let moment = std::time::Duration::from_millis(50);
 		let other = tokio::time::timeout(moment, granted(&mut writes, Kind::Write)).await;
 		assert!(other.is_err(), "a yes to commands is none to writes");
+	}
+
+	/// A yes already given doesn't grow to a folder that isn't in the
+	/// workspace, and a chat without a project needs no card of its own.
+	#[tokio::test]
+	async fn an_allowed_workspace_is_not_widened_by_what_a_chat_read() {
+		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+		let folder_dir = tempfile::TempDir::new().unwrap();
+		let folder = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
+		let registry = Arc::new(moon_core::WorkspaceRegistry::new("test-workspace".into()));
+		registry.add_folder(folder.clone()).await.unwrap();
+		registry.set_active_folder(folder.as_str()).await.unwrap();
+		let data_dir = tempfile::TempDir::new().unwrap();
+		let data = |name: &str| camino::Utf8PathBuf::from_path_buf(data_dir.path().join(name)).unwrap();
+		let coder = super::super::CoderHandle::new(
+			registry,
+			data("workspaces"),
+			data("coder-sessions"),
+			data("folder-summaries"),
+			super::super::CoderModels::default(),
+			Arc::new(moon_terminal::TerminalRegistry::default()),
+		)
+		.unwrap();
+		let (rt, id, _) = coder.state.active_visible_runtime().await.unwrap();
+		let sink = FolderEventSink::new(coder.state.events.clone(), folder.to_string(), id.as_str());
+		let cloud = coder.state.inference.cloud();
+		cloud.allow().unwrap();
+		let cancel = CancellationToken::new();
+		let run = |from: &str| {
+			let (state, rt, sink, cancel) = (&coder.state, &rt, &sink, &cancel);
+			let source = Source::Project(from.to_owned());
+			async move { allow_cloud(state, rt, sink, &source, "A service", cancel).await }
+		};
+
+		let home = crate::cloud::home_folder().unwrap();
+		assert!(
+			run(home.as_str()).await.is_ok(),
+			"no chat in the home folder ran before"
+		);
+		assert!(run(folder.as_str()).await.is_ok());
+		rt.shown.add("/another-workspace");
+		let refused = run(folder.as_str()).await;
+		assert!(
+			matches!(refused, Err(CoderError::OtherProjectNotAllowed { .. })),
+			"{refused:?}"
+		);
+		assert!(!cloud.allows("/another-workspace"));
+		assert!(!rt.prompts.has_pending().await, "no card for it");
 	}
 
 	/// The real asker, in a real session: the card, the answer, and what a

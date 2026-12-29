@@ -24,6 +24,9 @@ struct Note {
 	project: String,
 	/// Said in a chat without a project, so it counts in every one.
 	everywhere: bool,
+	/// The workspace it was said in. A cloud model gets only this one's.
+	#[serde(default)]
+	workspace: String,
 }
 
 /// What became of a message that asked to remember something.
@@ -37,12 +40,15 @@ pub(crate) enum Heard {
 #[derive(Clone)]
 pub(crate) struct Memory {
 	notes: KeptList,
+	/// The workspace of this window.
+	workspace: String,
 }
 
 impl Memory {
-	pub(crate) fn new(file: PathBuf) -> Self {
+	pub(crate) fn new(file: PathBuf, workspace: String) -> Self {
 		Self {
 			notes: KeptList::new(file),
+			workspace,
 		}
 	}
 
@@ -61,6 +67,7 @@ impl Memory {
 					text: text.clone(),
 					project: project.to_owned(),
 					everywhere,
+					workspace: self.workspace.clone(),
 				});
 			}
 		});
@@ -90,13 +97,14 @@ impl Memory {
 	}
 
 	/// What an agent in `project` is told, empty if there is nothing. A cloud
-	/// model gets a note only if the project it was said in is allowed too.
+	/// model gets a note only if it was said in this workspace, in a project
+	/// its yes covers.
 	pub(crate) fn prompt_section(&self, project: &str) -> String {
 		let mut room = MOST_BYTES;
 		let mut told = Vec::new();
 		for note in self.notes.read::<Note>().into_iter().rev() {
 			let belongs = note.everywhere || note.project == project;
-			if !belongs || !crate::cloud::may_show(&note.project) {
+			if !belongs || !crate::cloud::may_show_note(&note.workspace, &note.project) {
 				continue;
 			}
 			// One that doesn't fit is left out; an older, shorter one may fit.
@@ -118,11 +126,11 @@ impl Memory {
 #[cfg(test)]
 mod tests {
 	use super::*;
-	use crate::cloud::{sending, CloudProjects, Source};
+	use crate::cloud::{sending, CloudWorkspaces, Source};
 
 	fn memory() -> (tempfile::TempDir, Memory) {
 		let folder = tempfile::tempdir().unwrap();
-		let memory = Memory::new(folder.path().join("memory.json"));
+		let memory = Memory::new(folder.path().join("memory.json"), "test-workspace".into());
 		(folder, memory)
 	}
 
@@ -185,8 +193,16 @@ mod tests {
 	async fn a_cloud_model_gets_a_note_only_if_its_project_is_allowed() {
 		let (folder, memory) = memory();
 		memory.hear("remember: about a", "/a", false);
-		memory.hear("remember: everywhere", "/home", true);
-		let cloud = CloudProjects::new(folder.path().join("cloud.json"));
+		let home = crate::cloud::home_folder().unwrap();
+		memory.hear("remember: everywhere", home.as_str(), true);
+		memory.hear("remember: from elsewhere", "/other-workspace", true);
+		let other = Memory::new(folder.path().join("memory.json"), "other".into());
+		other.hear("remember: home of another workspace", home.as_str(), true);
+		let cloud = CloudWorkspaces::new(
+			folder.path().join("cloud.json"),
+			folder.path().to_str().unwrap().into(),
+			std::sync::Arc::new(moon_core::WorkspaceRegistry::new("test-workspace".into())),
+		);
 		let told = || async { memory.prompt_section("/a") };
 		let from = Source::Project("/a".into());
 		let to_cloud = sending(from.clone(), Some(cloud.clone()), told()).await;
@@ -195,7 +211,13 @@ mod tests {
 			"{to_cloud}"
 		);
 		assert!(sending(from.clone(), None, told()).await.contains("everywhere"));
-		cloud.allow("/home").unwrap();
-		assert!(sending(from, Some(cloud), told()).await.contains("everywhere"));
+		cloud.allow().unwrap();
+		let after_yes = sending(from, Some(cloud), told()).await;
+		assert!(
+			after_yes.contains("everywhere")
+				&& !after_yes.contains("from elsewhere")
+				&& !after_yes.contains("another workspace"),
+			"{after_yes}"
+		);
 	}
 }

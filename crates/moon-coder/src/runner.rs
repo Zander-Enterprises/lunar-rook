@@ -34,7 +34,7 @@ use tokio::sync::{broadcast, watch, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::{Authenticator, DeviceCode, HfIdentity};
-use crate::cloud::{self, CloudProjects, Source};
+use crate::cloud::{self, CloudWorkspaces, Source};
 use crate::defaults::{
 	EMPTY_RESPONSE_RETRIES, MAX_TURN_ITERATIONS, OUTPUT_CAP_CONTINUATIONS, OUTPUT_CAP_CONTINUATION_PROMPT,
 	PHASE_6_0_SYSTEM_PROMPT,
@@ -55,7 +55,7 @@ use crate::sessions::{
 	SESSION_SCHEMA_VERSION,
 };
 use crate::subagent::{build_subagent_spec, run_subagent, task_tool_definition};
-use crate::tools::{CoderMode, ToolContext, ToolRegistry};
+use crate::tools::{ask_to_add_folder, CoderMode, HostAsker, ToolContext, ToolRegistry};
 use host_command::{is_host_command_card, owner_asker};
 use moon_core::WorkspaceFolderEntry;
 use moon_protocol::coder_instructions::BaseInstructions;
@@ -1400,15 +1400,7 @@ impl CoderState {
 /// canonicalised. Free function (not a `CoderState` method) so the
 /// synthetic-entry builder and tests can reach it without a state.
 async fn no_folder_root() -> Result<Utf8PathBuf, CoderError> {
-	let home = std::env::var("HOME")
-		.or_else(|_| std::env::var("USERPROFILE"))
-		.map_err(|_| CoderError::Internal("no folder bound and HOME is not set — can't anchor a scratch session".into()))?;
-	let path = Utf8PathBuf::from(home);
-	moon_gate::canonical(path.as_std_path())
-		.map_err(CoderError::from)
-		.and_then(|p| {
-			Utf8PathBuf::from_path_buf(p).map_err(|p| CoderError::Internal(format!("non-utf8 path: {}", p.display())))
-		})
+	cloud::home_folder()
 }
 
 /// A synthetic, unregistered [`WorkspaceFolderEntry`] for the
@@ -1439,8 +1431,15 @@ impl CoderHandle {
 		initial_models: CoderModels,
 		terminals: Arc<moon_terminal::TerminalRegistry>,
 	) -> Result<Self, CoderError> {
-		let cloud = CloudProjects::new(coder_sessions_dir.with_file_name("cloud-projects.json").into());
-		let memory = Memory::new(coder_sessions_dir.with_file_name("memory.json").into());
+		let cloud = CloudWorkspaces::new(
+			coder_sessions_dir.with_file_name("cloud-projects.json").into(),
+			workspaces_dir.clone(),
+			workspaces.clone(),
+		);
+		let memory = Memory::new(
+			coder_sessions_dir.with_file_name("memory.json").into(),
+			workspaces.id().to_owned(),
+		);
 		let auth = Authenticator::new()?;
 		// Warm the per-provider keyring from the persisted
 		// providers list before the inference client starts
@@ -1514,15 +1513,15 @@ impl CoderHandle {
 		self.state.hub_sync.clone()
 	}
 
-	/// The projects whose text may go to cloud models (ADR 0154).
-	pub fn cloud_projects(&self) -> Vec<String> {
+	/// The workspaces whose text may go to cloud models (ADR 0164).
+	pub fn cloud_workspaces(&self) -> Vec<String> {
 		self.state.inference.cloud().list()
 	}
 
-	/// Takes the user's yes for a project back.
-	pub fn forget_cloud_project(&self, project: &str) -> Result<Vec<String>, CoderError> {
-		self.state.inference.cloud().forget(project)?;
-		Ok(self.cloud_projects())
+	/// Takes the user's yes for a workspace back.
+	pub fn forget_cloud_workspace(&self, workspace: &str) -> Result<Vec<String>, CoderError> {
+		self.state.inference.cloud().forget(workspace)?;
+		Ok(self.cloud_workspaces())
 	}
 
 	/// What the user asked to have remembered (ADR 0155).
@@ -9068,7 +9067,17 @@ async fn dispatch_tool_calls(
 				&call.function.name,
 				"this session is another session's worker, and a worker cannot run workers of its own",
 			))
-		} else if let Some(outcome) = dispatch_worker_tool(state, sink, &call.function.name, &call.id, &args).await {
+		} else if let Some(outcome) = dispatch_worker_tool(
+			state,
+			sink,
+			&call.function.name,
+			&call.id,
+			&args,
+			&cx.host_asker(),
+			cancel,
+		)
+		.await
+		{
 			outcome
 		} else {
 			state
@@ -9090,7 +9099,10 @@ async fn dispatch_worker_tool(
 	name: &str,
 	call_id: &str,
 	args: &Value,
+	asker: &HostAsker,
+	cancel: &CancellationToken,
 ) -> Option<Result<Value, CoderError>> {
+	let ask = |tool, what: String| async move { ask_to_add_folder(tool, asker, &what, call_id, cancel).await };
 	Some(match name {
 		// Mints a peer top-level session and seeds it with the task.
 		// Returns a handle, not a result: the worker runs detached.
@@ -9105,9 +9117,9 @@ async fn dispatch_worker_tool(
 		"check_worker_base" => handle_check_worker_base(state, args).await,
 		"land_worker" => handle_land_worker(state, sink, args).await,
 		"close_worker" => handle_close_worker(state, sink, args).await,
-		"clone_repo" => handle_clone_repo(state, sink, args).await,
+		"clone_repo" => handle_clone_repo(state, sink, args, |what| ask("clone_repo", what)).await,
 		"init_repo" => handle_init_repo(state, sink, args).await,
-		"add_folder" => handle_add_folder(state, sink, args).await,
+		"add_folder" => handle_add_folder(state, sink, args, |what| ask("add_folder", what)).await,
 		_ => return None,
 	})
 }
@@ -11421,9 +11433,41 @@ fn is_safe_host_path(path: &Utf8Path) -> bool {
 	true
 }
 
+/// Where `path` really is: through symlinks, so that the user is asked about
+/// the place that is used. A path that doesn't exist yet resolves its parent.
+fn resolved(path: &Utf8Path) -> Utf8PathBuf {
+	if let Ok(real) = path.canonicalize_utf8() {
+		return real;
+	}
+	match (
+		path.parent().and_then(|parent| parent.canonicalize_utf8().ok()),
+		path.file_name(),
+	) {
+		(Some(parent), Some(name)) => parent.join(name),
+		_ => path.to_owned(),
+	}
+}
+
+/// Refuses when `dest` leads somewhere else than it did when the user was
+/// asked, such as after a symlink was swapped while the card waited.
+fn ensure_unmoved(tool: &str, dest: &Utf8Path) -> Result<(), CoderError> {
+	if resolved(dest) == dest {
+		return Ok(());
+	}
+	Err(CoderError::invalid_args(
+		tool,
+		format!("`{dest}` leads somewhere else than when you were asked, so nothing was done"),
+	))
+}
+
 /// `clone_repo` — clone a git repo to a host path and register it
 /// as a workspace folder (ADR 0030).
-async fn handle_clone_repo(state: &Arc<CoderState>, sink: &FolderEventSink, args: &Value) -> Result<Value, CoderError> {
+async fn handle_clone_repo(
+	state: &Arc<CoderState>,
+	sink: &FolderEventSink,
+	args: &Value,
+	ask: impl AsyncFnOnce(String) -> Result<(), CoderError>,
+) -> Result<Value, CoderError> {
 	#[derive(serde::Deserialize)]
 	struct CloneArgs {
 		url: String,
@@ -11480,6 +11524,10 @@ async fn handle_clone_repo(state: &Arc<CoderState>, sink: &FolderEventSink, args
 			"could not resolve the session's folder host for git clone",
 		));
 	};
+	// Where it really goes, so that the user is asked about that.
+	let dest = resolved(&dest);
+	ask(format!("{}\n{dest}", parsed.url)).await?;
+	ensure_unmoved("clone_repo", &dest)?;
 	folder.host.git_clone(&parsed.url, &dest).await?;
 	let entry = state
 		.workspaces
@@ -11529,7 +11577,12 @@ fn sibling_dest(coordinator_folder: &Utf8Path, name: &str) -> Utf8PathBuf {
 /// `init_repo`). Sibling-only by construction: the model supplies a
 /// single directory name, and the destination is derived from the
 /// coordinator's own folder — never an arbitrary host path.
-async fn handle_add_folder(state: &Arc<CoderState>, sink: &FolderEventSink, args: &Value) -> Result<Value, CoderError> {
+async fn handle_add_folder(
+	state: &Arc<CoderState>,
+	sink: &FolderEventSink,
+	args: &Value,
+	ask: impl AsyncFnOnce(String) -> Result<(), CoderError>,
+) -> Result<Value, CoderError> {
 	#[derive(serde::Deserialize)]
 	struct AddArgs {
 		name: String,
@@ -11544,7 +11597,9 @@ async fn handle_add_folder(state: &Arc<CoderState>, sink: &FolderEventSink, args
 		));
 	}
 	let folder_path = Utf8PathBuf::from(sink.folder());
-	let dest = sibling_dest(&folder_path, name);
+	let named = sibling_dest(&folder_path, name);
+	// Where it really is, so that the user is asked about that.
+	let dest = resolved(&named);
 	// Host-side stat is valid regardless of shell target: bound
 	// folders live on the host filesystem (ADR 0029).
 	if !dest.is_dir() {
@@ -11561,6 +11616,8 @@ async fn handle_add_folder(state: &Arc<CoderState>, sink: &FolderEventSink, args
 			"name": existing.folder.name,
 		}));
 	}
+	ask(dest.to_string()).await?;
+	ensure_unmoved("add_folder", &dest)?;
 	let entry = state
 		.workspaces
 		.add_folder(dest)
@@ -16002,6 +16059,90 @@ mod tests {
 		assert_eq!(pinned.session.lock().await.header.bash_target_override, None);
 
 		assert!(coder.session_bash_target_in("no-such-session").await.is_err());
+	}
+
+	/// A workspace with one folder, and the sink of a chat in it.
+	async fn workspace_to_add_to() -> (
+		CoderHandle,
+		Utf8PathBuf,
+		FolderEventSink,
+		tempfile::TempDir,
+		tempfile::TempDir,
+	) {
+		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
+		let parent = tempfile::TempDir::new().unwrap();
+		let root = Utf8PathBuf::from_path_buf(moon_gate::canonical(parent.path()).unwrap()).unwrap();
+		let folder = root.join("own");
+		std::fs::create_dir(&folder).unwrap();
+		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
+		registry.add_folder(folder.clone()).await.unwrap();
+		let data_dir = tempfile::TempDir::new().unwrap();
+		let data = |name: &str| Utf8PathBuf::from_path_buf(data_dir.path().join(name)).unwrap();
+		let coder = CoderHandle::new(
+			registry,
+			data("workspaces"),
+			data("coder-sessions"),
+			data("folder-summaries"),
+			CoderModels::default(),
+			Arc::new(moon_terminal::TerminalRegistry::default()),
+		)
+		.unwrap();
+		let sink = FolderEventSink::new(coder.state.events.clone(), folder.to_string(), "session");
+		(coder, root, sink, parent, data_dir)
+	}
+
+	/// Points the link at `to`, as someone could while a card waits.
+	#[cfg(unix)]
+	fn point_link_at(link: &Utf8Path, to: &Utf8Path) {
+		let _ = std::fs::remove_file(link);
+		let _ = std::fs::remove_dir(link);
+		std::os::unix::fs::symlink(to, link).unwrap();
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn add_folder_refuses_a_folder_that_moved_while_the_card_waited() {
+		let (coder, root, sink, _parent, _data) = workspace_to_add_to().await;
+		let (shown, swapped) = (root.join("shown"), root.join("swapped"));
+		std::fs::create_dir(&shown).unwrap();
+		std::fs::create_dir(&swapped).unwrap();
+		let link = root.join("link");
+		point_link_at(&link, &shown);
+		let result = handle_add_folder(&coder.state, &sink, &json!({ "name": "link" }), |asked: String| {
+			let (shown, swapped) = (shown.clone(), swapped.clone());
+			async move {
+				assert_eq!(asked, shown.as_str(), "the card shows the real place");
+				point_link_at(&shown, &swapped);
+				Ok(())
+			}
+		})
+		.await;
+		assert!(matches!(result, Err(CoderError::InvalidToolArgs { .. })), "{result:?}");
+		assert!(coder.state.workspaces.folder_for_path(swapped.as_str()).await.is_none());
+		assert_eq!(coder.state.workspaces.folders().await.len(), 1);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn clone_repo_refuses_a_place_that_moved_while_the_card_waited() {
+		let (coder, root, sink, _parent, _data) = workspace_to_add_to().await;
+		let (shown, swapped) = (root.join("shown"), root.join("swapped"));
+		std::fs::create_dir(&shown).unwrap();
+		std::fs::create_dir(&swapped).unwrap();
+		let link = root.join("link");
+		point_link_at(&link, &shown);
+		let args = json!({ "url": "https://example.invalid/repo.git", "path": link.join("repo") });
+		let result = handle_clone_repo(&coder.state, &sink, &args, |asked: String| {
+			let (shown, swapped) = (shown.clone(), swapped.clone());
+			async move {
+				assert!(asked.ends_with(&format!("{shown}/repo")), "{asked}");
+				point_link_at(&shown, &swapped);
+				Ok(())
+			}
+		})
+		.await;
+		assert!(matches!(result, Err(CoderError::InvalidToolArgs { .. })), "{result:?}");
+		assert!(!swapped.join("repo").exists(), "nothing was cloned");
 	}
 
 	#[tokio::test]

@@ -1688,14 +1688,14 @@ pub async fn coder_forget_note(app: &AppCore, id: String) -> Result<Vec<MemoryNo
 	app.coder.forget_note(&id).map_err(MoonError::from)
 }
 
-/// The projects whose text may go to cloud models (ADR 0154).
-pub async fn coder_cloud_projects(app: &AppCore) -> Result<Vec<String>, MoonError> {
-	Ok(app.coder.cloud_projects())
+/// The workspaces whose text may go to cloud models (ADR 0164).
+pub async fn coder_cloud_workspaces(app: &AppCore) -> Result<Vec<String>, MoonError> {
+	Ok(app.coder.cloud_workspaces())
 }
 
-/// Takes the user's yes for a project back.
-pub async fn coder_forget_cloud_project(app: &AppCore, project: String) -> Result<Vec<String>, MoonError> {
-	app.coder.forget_cloud_project(&project).map_err(MoonError::from)
+/// Takes the user's yes for a workspace back.
+pub async fn coder_forget_cloud_workspace(app: &AppCore, workspace: String) -> Result<Vec<String>, MoonError> {
+	app.coder.forget_cloud_workspace(&workspace).map_err(MoonError::from)
 }
 
 /// The user's own instructions for the agent in this workspace, as
@@ -1925,8 +1925,8 @@ crate::commands! {
 	coder_remove_skill([app] name: String),
 	coder_list_notes([app]),
 	coder_forget_note([app] id: String),
-	coder_cloud_projects([app]),
-	coder_forget_cloud_project([app] project: String),
+	coder_cloud_workspaces([app]),
+	coder_forget_cloud_workspace([app] workspace: String),
 	coder_get_workspace_instructions([app]),
 	coder_set_workspace_instructions([app] text: String),
 	coder_slack_status([app]),

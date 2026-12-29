@@ -20,8 +20,7 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_protocol::workspace::{FolderOrigin, HostKind, Workspace as WorkspaceRecord, WorkspaceFolder, WorkspaceId};
 use moon_protocol::{MoonError, MoonResult};
-use std::sync::{Arc, OnceLock};
-use tokio::sync::RwLock;
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::host::{LocalHost, WorkspaceHost};
 use crate::shell::ShellResolverHandle;
@@ -85,6 +84,14 @@ impl WorkspaceRegistry {
 		}
 	}
 
+	fn read(&self) -> RwLockReadGuard<'_, RegistryInner> {
+		self.inner.read().unwrap_or_else(PoisonError::into_inner)
+	}
+
+	fn write(&self) -> RwLockWriteGuard<'_, RegistryInner> {
+		self.inner.write().unwrap_or_else(PoisonError::into_inner)
+	}
+
 	/// Install the [`ShellResolverHandle`] every subsequently-added
 	/// folder's [`LocalHost`] picks up. First call wins; later
 	/// calls are silently ignored — wiring belongs in the startup
@@ -145,7 +152,7 @@ impl WorkspaceRegistry {
 			.map_err(|p| MoonError::Internal(format!("non-utf8 path: {}", p.display())))?;
 		let canonical_str = canonical.to_string();
 
-		let mut inner = self.inner.write().await;
+		let mut inner = self.write();
 
 		if let Some(existing) = inner.folders.iter().find(|e| e.folder.path == canonical_str) {
 			let entry = existing.clone();
@@ -282,7 +289,7 @@ impl WorkspaceRegistry {
 	/// label already matches. Reuses the folder's existing host, so
 	/// no git state is rebuilt.
 	pub async fn set_worktree_branch(&self, path: &str, branch: &str) -> bool {
-		let mut inner = self.inner.write().await;
+		let mut inner = self.write();
 		let Some(pos) = inner.folders.iter().position(|e| e.folder.path == path) else {
 			return false;
 		};
@@ -322,7 +329,7 @@ impl WorkspaceRegistry {
 	/// first); when no folders remain the workspace is empty and
 	/// `active_folder` is `None`.
 	pub async fn remove_folder(&self, path: &str) -> MoonResult<()> {
-		let mut inner = self.inner.write().await;
+		let mut inner = self.write();
 		let pos = inner
 			.folders
 			.iter()
@@ -356,7 +363,7 @@ impl WorkspaceRegistry {
 	/// worktrees under it whatever their place in the list, so only
 	/// projects are moved, and the saved session follows this order.
 	pub async fn move_folder(&self, path: &str, before: Option<&str>) -> MoonResult<()> {
-		let mut inner = self.inner.write().await;
+		let mut inner = self.write();
 		let from = inner
 			.folders
 			.iter()
@@ -382,7 +389,7 @@ impl WorkspaceRegistry {
 	/// workspace — callers should `add_folder` first if they need
 	/// to bind a new path.
 	pub async fn set_active_folder(&self, path: &str) -> MoonResult<()> {
-		let mut inner = self.inner.write().await;
+		let mut inner = self.write();
 		if !inner.folders.iter().any(|e| e.folder.path == path) {
 			return Err(MoonError::NotFound(format!("folder {path}")));
 		}
@@ -392,7 +399,7 @@ impl WorkspaceRegistry {
 
 	/// Snapshot the workspace as the wire shape the frontend speaks.
 	pub async fn snapshot(&self) -> WorkspaceRecord {
-		let inner = self.inner.read().await;
+		let inner = self.read();
 		WorkspaceRecord {
 			id: self.id.clone(),
 			folders: inner.folders.iter().map(|e| e.folder.clone()).collect(),
@@ -402,13 +409,13 @@ impl WorkspaceRegistry {
 
 	/// All folder entries in insertion order.
 	pub async fn folders(&self) -> Vec<Arc<WorkspaceFolderEntry>> {
-		self.inner.read().await.folders.clone()
+		self.read().folders.clone()
 	}
 
 	/// Active folder entry. `None` when the workspace is empty or no
 	/// folder has been activated.
 	pub async fn active_folder(&self) -> Option<Arc<WorkspaceFolderEntry>> {
-		let inner = self.inner.read().await;
+		let inner = self.read();
 		let path = inner.active_folder_path.as_ref()?;
 		inner.folders.iter().find(|e| e.folder.path == *path).cloned()
 	}
@@ -425,8 +432,14 @@ impl WorkspaceRegistry {
 
 	/// Look up a folder entry by absolute path.
 	pub async fn folder_for_path(&self, path: &str) -> Option<Arc<WorkspaceFolderEntry>> {
-		let inner = self.inner.read().await;
+		let inner = self.read();
 		inner.folders.iter().find(|e| e.folder.path == path).cloned()
+	}
+
+	/// Whether the folder at `path` is in the workspace, for callers that
+	/// can't await.
+	pub fn is_bound(&self, path: &str) -> bool {
+		self.read().folders.iter().any(|entry| entry.folder.path == path)
 	}
 
 	pub async fn workspace_id(&self) -> WorkspaceId {

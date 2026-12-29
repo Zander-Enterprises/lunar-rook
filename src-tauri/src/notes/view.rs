@@ -10,7 +10,7 @@ use webkit2gtk::{
 	WebContextExt, WebView, WebViewExt, WebsiteDataManager,
 };
 
-use super::pages;
+use super::{clipboard, pages};
 
 /// The notes' view and where it goes. GTK objects stay on their thread.
 struct Shown {
@@ -94,6 +94,7 @@ fn build(origin: &str, storage: &Path) -> WebView {
 	// What shows until the notes have painted; the default is white.
 	view.set_background_color(&gtk::gdk::RGBA::BLACK);
 	pages::connect(&view, &content, &storage.join("pages"));
+	clipboard::connect(&content);
 	if let Some(settings) = WebViewExt::settings(&view) {
 		// Its copy buttons.
 		settings.set_javascript_can_access_clipboard(true);

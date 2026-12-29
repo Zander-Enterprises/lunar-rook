@@ -1,5 +1,5 @@
-//! Which projects' text may go to a model that isn't on a computer of the
-//! user's own. Only their yes on a card allows one (ADR 0154).
+//! Which workspaces' text may go to a model that isn't on a computer of the
+//! user's own. Only their yes on a card allows one (ADR 0154, 0164).
 
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -7,6 +7,8 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use camino::Utf8PathBuf;
+use moon_core::WorkspaceRegistry;
 use moon_protocol::workspace::FolderOrigin;
 use serde::{Deserialize, Serialize};
 
@@ -25,13 +27,14 @@ pub(crate) enum Source {
 #[derive(Clone)]
 struct Sending {
 	from: Source,
-	/// Set while the model is a cloud one: other projects are held back too.
-	cloud: Option<CloudProjects>,
+	/// Set while the model is a cloud one: what the workspace's yes doesn't
+	/// cover is held back.
+	cloud: Option<CloudWorkspaces>,
 	shown: Shown,
 }
 
 /// The other projects a chat has read from. Its later requests repeat that, so
-/// a cloud model needs a yes for each of them as well.
+/// a cloud model gets them only while the workspace's yes still covers each.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Shown(Arc<Mutex<BTreeSet<String>>>);
 
@@ -61,14 +64,14 @@ tokio::task_local! {
 
 /// Runs `work`, whose requests to a model hold text from `from`. A request made
 /// outside of this never reaches a cloud model.
-pub(crate) async fn sending<T>(from: Source, cloud: Option<CloudProjects>, work: impl Future<Output = T>) -> T {
+pub(crate) async fn sending<T>(from: Source, cloud: Option<CloudWorkspaces>, work: impl Future<Output = T>) -> T {
 	sending_in_chat(from, cloud, Shown::default(), work).await
 }
 
 /// The same for a chat, which keeps what it was `shown` from turn to turn.
 pub(crate) async fn sending_in_chat<T>(
 	from: Source,
-	cloud: Option<CloudProjects>,
+	cloud: Option<CloudWorkspaces>,
 	shown: Shown,
 	work: impl Future<Output = T>,
 ) -> T {
@@ -100,6 +103,20 @@ pub(crate) fn may_show(project: &str) -> bool {
 			None => true,
 		})
 		.unwrap_or(true)
+}
+
+/// Whether a note said in `project` of `workspace` may go along: to a cloud
+/// model, only one of this workspace that `may_show` allows.
+pub(crate) fn may_show_note(workspace: &str, project: &str) -> bool {
+	let is_here = SENDING
+		.try_with(|sending| {
+			sending
+				.cloud
+				.as_ref()
+				.is_none_or(|cloud| cloud.current.id() == workspace)
+		})
+		.unwrap_or(true);
+	is_here && may_show(project)
 }
 
 /// The project a folder belongs to: a worktree is its project's.
@@ -135,53 +152,78 @@ pub(crate) fn is_own_computer(address: &str) -> bool {
 	}
 }
 
-/// A project the user said yes to.
+/// A workspace the user said yes to.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Allowed {
-	path: String,
-	/// When its folder was made, so that another folder put at the same path is
-	/// asked about again. Some file systems don't know it.
+	workspace: String,
+	/// When its own folder was made, so that a new workspace with the name of
+	/// a deleted one is asked about again. Some file systems don't know it.
 	made: Option<u64>,
 }
 
 /// The list of them.
 #[derive(Clone)]
-pub struct CloudProjects {
+pub struct CloudWorkspaces {
 	allowed: KeptList,
+	/// Where each workspace has its own folder.
+	workspaces_dir: Utf8PathBuf,
+	/// The workspace of this process.
+	current: Arc<WorkspaceRegistry>,
 }
 
-impl CloudProjects {
-	pub fn new(file: PathBuf) -> Self {
+impl CloudWorkspaces {
+	pub fn new(file: PathBuf, workspaces_dir: Utf8PathBuf, current: Arc<WorkspaceRegistry>) -> Self {
 		Self {
 			allowed: KeptList::new(file),
+			workspaces_dir,
+			current,
 		}
 	}
 
-	/// Every project allowed, by its path.
+	/// The name of every workspace allowed.
 	pub fn list(&self) -> Vec<String> {
-		self.read().into_iter().map(|allowed| allowed.path).collect()
+		self.read().into_iter().map(|allowed| allowed.workspace).collect()
 	}
 
-	pub fn allows(&self, project: &str) -> bool {
-		let made = made(project);
-		let is_it = |allowed: Allowed| allowed.path == project && allowed.made == made;
-		self.read().into_iter().any(is_it)
+	/// Whether the user said yes for the workspace of this process.
+	pub(crate) fn allows_workspace(&self) -> bool {
+		self.read().iter().any(|allowed| self.is_current(allowed))
 	}
 
-	/// Keeps the user's yes. Only for their own answer.
-	pub(crate) fn allow(&self, project: &str) -> Result<(), CoderError> {
+	/// A folder goes by this workspace's yes only while it is in the workspace
+	/// (or is the home folder of a chat without a project). Another
+	/// workspace's yes never covers it.
+	pub(crate) fn allows(&self, project: &str) -> bool {
+		self.is_in_workspace(project) && self.allows_workspace()
+	}
+
+	/// Whether the yes of this workspace, once given, would cover `project`.
+	pub(crate) fn is_in_workspace(&self, project: &str) -> bool {
+		self.current.is_bound(project) || home_folder().is_ok_and(|home| home == project)
+	}
+
+	/// Keeps the user's yes for this workspace. Only for their own answer.
+	pub(crate) fn allow(&self) -> Result<(), CoderError> {
+		if self.allows_workspace() {
+			return Ok(());
+		}
+		let workspace = self.current.id().to_owned();
+		// Made now if it wasn't yet: its age is part of the yes.
+		std::fs::create_dir_all(self.workspaces_dir.join(&workspace)).map_err(not_saved)?;
+		let made = self.made(&workspace);
 		self.change(|list| {
-			list.retain(|allowed| allowed.path != project);
-			list.push(Allowed {
-				path: project.to_owned(),
-				made: made(project),
-			});
+			list.retain(|allowed| allowed.workspace != workspace);
+			list.push(Allowed { workspace, made });
 		})
 	}
 
 	/// Takes the yes back.
-	pub fn forget(&self, project: &str) -> Result<(), CoderError> {
-		self.change(|list| list.retain(|allowed| allowed.path != project))
+	pub fn forget(&self, workspace: &str) -> Result<(), CoderError> {
+		self.change(|list| list.retain(|allowed| allowed.workspace != workspace))
+	}
+
+	fn is_current(&self, allowed: &Allowed) -> bool {
+		allowed.workspace == self.current.id()
 	}
 
 	/// Refuses a request to a cloud model unless its text may go there.
@@ -205,45 +247,80 @@ impl CloudProjects {
 		}
 	}
 
-	/// A list that can't be read allows nothing.
+	/// The workspaces allowed that still exist. A list that can't be read
+	/// allows nothing.
 	fn read(&self) -> Vec<Allowed> {
-		self.allowed.read()
+		let mut list: Vec<Allowed> = self.allowed.read();
+		list.retain(|allowed| self.exists(allowed));
+		list
+	}
+
+	/// Whether it is still the workspace the user was asked about.
+	fn exists(&self, allowed: &Allowed) -> bool {
+		self.workspaces_dir.join(&allowed.workspace).is_dir() && self.made(&allowed.workspace) == allowed.made
+	}
+
+	fn made(&self, workspace: &str) -> Option<u64> {
+		let folder = std::fs::metadata(self.workspaces_dir.join(workspace)).ok()?;
+		let since = folder.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+		u64::try_from(since.as_nanos()).ok()
 	}
 
 	fn change(&self, how: impl FnOnce(&mut Vec<Allowed>)) -> Result<(), CoderError> {
-		self
-			.allowed
-			.change(how)
-			.map_err(|err| CoderError::Internal(format!("couldn't save which projects may use cloud models: {err}")))
+		self.allowed.change(how).map_err(not_saved)
 	}
 }
 
-fn made(project: &str) -> Option<u64> {
-	let made = std::fs::metadata(project).ok()?.created().ok()?;
-	let since = made.duration_since(std::time::UNIX_EPOCH).ok()?;
-	u64::try_from(since.as_nanos()).ok()
+/// The home folder: where a chat without a project works. Canonical, so it
+/// compares equal to the path a chat reports.
+pub(crate) fn home_folder() -> Result<Utf8PathBuf, CoderError> {
+	let home = std::env::var("HOME")
+		.or_else(|_| std::env::var("USERPROFILE"))
+		.map_err(|_| CoderError::Internal("no folder bound and HOME is not set — can't anchor a scratch session".into()))?;
+	let path = moon_gate::canonical(std::path::Path::new(&home))?;
+	Utf8PathBuf::from_path_buf(path).map_err(|path| CoderError::Internal(format!("non-utf8 path: {}", path.display())))
+}
+
+fn not_saved(err: std::io::Error) -> CoderError {
+	CoderError::Internal(format!("couldn't save which workspaces may use cloud models: {err}"))
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
 
+	/// A workspace called `work` with one project in it.
 	struct Scene {
 		folder: tempfile::TempDir,
-		cloud: CloudProjects,
+		registry: Arc<WorkspaceRegistry>,
+		cloud: CloudWorkspaces,
+		own: String,
 	}
 
 	impl Scene {
-		fn new() -> Self {
+		async fn new() -> Self {
 			let folder = tempfile::tempdir().unwrap();
-			let cloud = CloudProjects::new(folder.path().join("data/cloud-projects.json"));
-			Self { folder, cloud }
+			let registry = Arc::new(WorkspaceRegistry::new("work".into()));
+			let cloud = window(&folder, registry.clone());
+			let mut scene = Self {
+				folder,
+				registry,
+				cloud,
+				own: String::new(),
+			};
+			scene.own = scene.add("own").await;
+			scene
 		}
 
-		fn project(&self, name: &str) -> String {
-			let path = self.folder.path().join(name);
+		/// Adds a folder to the workspace, as the user does.
+		async fn add(&self, name: &str) -> String {
+			let path = Utf8PathBuf::from_path_buf(self.folder.path().join(name)).unwrap();
 			std::fs::create_dir_all(&path).unwrap();
-			path.to_str().unwrap().to_owned()
+			self.registry.add_folder(path).await.unwrap().folder.path.clone()
+		}
+
+		fn say_yes(&self) {
+			self.cloud.allow().unwrap();
 		}
 
 		async fn check_from(&self, from: Source) -> bool {
@@ -251,82 +328,144 @@ mod tests {
 		}
 	}
 
+	/// The list as a window of the app with that workspace has it.
+	fn window(folder: &tempfile::TempDir, registry: Arc<WorkspaceRegistry>) -> CloudWorkspaces {
+		let data = Utf8PathBuf::from_path_buf(folder.path().join("data")).unwrap();
+		CloudWorkspaces::new(
+			data.join("cloud-projects.json").into(),
+			data.join("workspaces"),
+			registry,
+		)
+	}
+
 	#[tokio::test]
-	async fn only_the_project_allowed_may_be_sent_until_the_yes_is_taken_back() {
-		let scene = Scene::new();
-		let (one, other) = (scene.project("one"), scene.project("other"));
-		assert!(!scene.check_from(Source::Project(one.clone())).await);
-		scene.cloud.allow(&one).unwrap();
-		scene.cloud.allow(&one).unwrap();
-		assert_eq!(scene.cloud.list(), std::slice::from_ref(&one));
-		assert!(scene.check_from(Source::Project(one.clone())).await);
-		assert!(!scene.check_from(Source::Project(other)).await);
-		assert!(!scene.check_from(Source::Project(format!("{one}/below"))).await);
-		scene.cloud.forget(&one).unwrap();
-		assert!(!scene.check_from(Source::Project(one)).await);
+	async fn one_yes_covers_every_folder_of_the_workspace_until_it_is_taken_back() {
+		let scene = Scene::new().await;
+		let before = scene.add("before").await;
+		let project = |path: &str| Source::Project(path.to_owned());
+		assert!(!scene.check_from(project(&scene.own)).await);
+		scene.say_yes();
+		scene.say_yes();
+		assert_eq!(scene.cloud.list(), ["work"]);
+		let added_later = scene.add("later").await;
+		for path in [&scene.own, &before, &added_later] {
+			assert!(scene.check_from(project(path)).await, "{path}");
+		}
+		let outside = scene.folder.path().join("outside");
+		assert!(!scene.check_from(project(outside.to_str().unwrap())).await);
+		scene.cloud.forget("work").unwrap();
+		for path in [&scene.own, &before, &added_later] {
+			assert!(!scene.check_from(project(path)).await, "{path}");
+		}
+	}
+
+	#[tokio::test]
+	async fn a_folder_taken_out_is_not_covered_until_it_is_added_again() {
+		let scene = Scene::new().await;
+		let leaving = scene.add("leaving").await;
+		scene.say_yes();
+		let project = Source::Project(leaving.clone());
+		assert!(scene.check_from(project.clone()).await);
+		scene.registry.remove_folder(&leaving).await.unwrap();
+		assert!(!scene.check_from(project.clone()).await, "taken out");
+		assert!(!scene.cloud.allows(&leaving));
+		scene.registry.add_folder(leaving.clone().into()).await.unwrap();
+		assert!(scene.check_from(project).await, "added again");
+	}
+
+	#[tokio::test]
+	async fn a_chat_without_a_project_is_covered_without_having_run_before() {
+		let scene = Scene::new().await;
+		let home = home_folder().unwrap();
+		scene.say_yes();
+		assert!(scene.check_from(Source::Project(home.to_string())).await);
+		scene.cloud.forget("work").unwrap();
+		assert!(!scene.check_from(Source::Project(home.to_string())).await);
 	}
 
 	#[tokio::test]
 	async fn a_request_that_names_no_source_is_refused() {
-		let scene = Scene::new();
+		let scene = Scene::new().await;
 		assert!(matches!(scene.cloud.check(), Err(CoderError::CloudNotAllowed)));
 		assert!(scene.check_from(Source::Elsewhere).await);
 	}
 
-	#[test]
-	fn another_window_sees_the_yes_and_a_broken_list_allows_nothing() {
-		let scene = Scene::new();
-		let project = scene.project("one");
-		scene.cloud.allow(&project).unwrap();
-		let file = scene.folder.path().join("data/cloud-projects.json");
-		let other_window = CloudProjects::new(file.clone());
-		assert!(other_window.allows(&project));
-		std::fs::write(&file, "[{").unwrap();
-		assert!(!other_window.allows(&project));
+	#[tokio::test]
+	async fn a_workspaces_yes_never_covers_another_workspaces_text() {
+		let scene = Scene::new().await;
+		scene.say_yes();
+		let same = window(&scene.folder, scene.registry.clone());
+		assert!(same.allows(&scene.own), "another window of it");
+
+		let registry = Arc::new(WorkspaceRegistry::new("play".into()));
+		let other = window(&scene.folder, registry.clone());
+		assert!(!other.allows(&scene.own), "not in that workspace");
+		let home = home_folder().unwrap();
+		assert!(!other.allows(home.as_str()), "its home goes by its own yes");
+		registry.add_folder(scene.own.clone().into()).await.unwrap();
+		assert!(!other.allows(&scene.own), "its own folder goes by its own yes");
+		other.allow().unwrap();
+		assert!(other.allows(&scene.own));
+		assert!(!scene.cloud.allows("/elsewhere"));
 	}
 
-	#[test]
-	fn another_folder_at_the_same_path_is_asked_about_again() {
-		let scene = Scene::new();
-		let project = scene.project("one");
-		if made(&project).is_none() {
+	#[tokio::test]
+	async fn a_broken_or_older_list_allows_nothing() {
+		let scene = Scene::new().await;
+		scene.say_yes();
+		let file = scene.folder.path().join("data/cloud-projects.json");
+		let older = serde_json::json!([{ "path": scene.own, "made": null }]).to_string();
+		for text in ["[{", &older] {
+			std::fs::write(&file, text).unwrap();
+			assert!(!scene.cloud.allows(&scene.own), "{text}");
+		}
+		scene.say_yes();
+		assert!(scene.cloud.allows(&scene.own));
+	}
+
+	#[tokio::test]
+	async fn a_new_workspace_with_a_deleted_ones_name_is_asked_about_again() {
+		let scene = Scene::new().await;
+		scene.say_yes();
+		let folder = scene.folder.path().join("data/workspaces/work");
+		if std::fs::metadata(&folder).unwrap().created().is_err() {
 			return eprintln!("skipped: this file system doesn't know when a folder was made");
 		}
-		scene.cloud.allow(&project).unwrap();
-		std::fs::remove_dir(&project).unwrap();
-		assert!(!scene.cloud.allows(&project), "gone");
+		std::fs::remove_dir(&folder).unwrap();
+		assert!(!scene.cloud.allows(&scene.own), "deleted");
 		std::thread::sleep(std::time::Duration::from_millis(20));
-		scene.project("one");
-		assert!(!scene.cloud.allows(&project), "made again");
+		std::fs::create_dir(&folder).unwrap();
+		assert!(!scene.cloud.allows(&scene.own), "made again");
+		assert!(scene.cloud.list().is_empty());
 	}
 
 	#[tokio::test]
-	async fn a_cloud_model_is_shown_only_its_own_project_and_allowed_ones() {
-		let scene = Scene::new();
-		let (own, allowed, other) = (scene.project("own"), scene.project("allowed"), scene.project("other"));
-		scene.cloud.allow(&allowed).unwrap();
-		let shown = || [&own, &allowed, &other].map(|project| may_show(project));
-		let from = Source::Project(own.clone());
-		let to_cloud = sending(from.clone(), Some(scene.cloud.clone()), async { shown() }).await;
-		assert_eq!(to_cloud, [true, true, false]);
-		assert_eq!(sending(from, None, async { shown() }).await, [true, true, true]);
+	async fn a_cloud_model_is_shown_only_what_the_yes_covers() {
+		let scene = Scene::new().await;
+		let other = scene.add("other").await;
+		let shown = || [scene.own.as_str(), &other, "/elsewhere"].map(may_show);
+		let from = Source::Project(scene.own.clone());
+		let to_cloud = || sending(from.clone(), Some(scene.cloud.clone()), async { shown() });
+		assert_eq!(to_cloud().await, [true, false, false]);
+		scene.say_yes();
+		assert_eq!(to_cloud().await, [true, true, false]);
+		assert_eq!(sending(from.clone(), None, async { shown() }).await, [true; 3]);
 	}
 
 	#[tokio::test]
-	async fn what_a_local_model_was_shown_needs_a_yes_before_a_cloud_one_gets_it() {
-		let scene = Scene::new();
-		let (own, other) = (scene.project("own"), scene.project("other"));
-		scene.cloud.allow(&own).unwrap();
+	async fn what_a_local_model_was_shown_outside_the_workspace_is_never_sent_to_a_cloud_one() {
+		let scene = Scene::new().await;
+		scene.say_yes();
 		let shown = Shown::default();
-		let from = Source::Project(own.clone());
+		let from = Source::Project(scene.own.clone());
 		sending_in_chat(from.clone(), None, shown.clone(), async {
-			ask_to_show(&own).unwrap();
-			ask_to_show(&other).unwrap();
+			ask_to_show(&scene.own).unwrap();
+			ask_to_show("/elsewhere").unwrap();
 			// The model changed in the middle of the turn.
 			assert!(matches!(scene.cloud.check(), Err(CoderError::ModelBecameCloud)));
 		})
 		.await;
-		assert_eq!(shown.list(), std::slice::from_ref(&other));
+		assert_eq!(shown.list(), ["/elsewhere"]);
 		let next_turn = || {
 			sending_in_chat(from.clone(), Some(scene.cloud.clone()), shown.clone(), async {
 				scene.cloud.check()
@@ -336,8 +475,6 @@ mod tests {
 			next_turn().await,
 			Err(CoderError::OtherProjectNotAllowed { .. })
 		));
-		scene.cloud.allow(&other).unwrap();
-		assert!(next_turn().await.is_ok());
 	}
 
 	#[test]

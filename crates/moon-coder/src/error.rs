@@ -89,9 +89,9 @@ pub enum CoderError {
 	#[error("tool {tool} not available in research mode (read-only sub-agent)")]
 	ReadOnlyMode { tool: String },
 
-	/// A project's text was about to go to a cloud model without the
-	/// user's yes (ADR 0154).
-	#[error("nothing was sent: this project's text may go to a cloud model only after your yes. Send a message in one of its chats and answer the card, or choose a model on a computer of your own")]
+	/// A workspace's text was about to go to a cloud model without the
+	/// user's yes (ADR 0154, 0164).
+	#[error("nothing was sent: this workspace's text may go to a cloud model only after your yes. Send a message in one of its chats and answer the card, or choose a model on a computer of your own")]
 	CloudNotAllowed,
 
 	/// The account new chats start with changed while a chat without a choice
@@ -99,8 +99,8 @@ pub enum CoderError {
 	#[error("nothing more was sent: the model changed to a cloud one while the agent worked. Send your message again")]
 	ModelBecameCloud,
 
-	/// Another project's file was about to be shown to a cloud model.
-	#[error("the user hasn't allowed {project} for cloud models, so nothing from it can be read here. They allow it by answering the card in a chat of that project")]
+	/// A file outside this workspace was about to be shown to a cloud model.
+	#[error("{project} can't be read here: the user's yes to cloud models covers only the folders of this workspace, and this one is not in it. They can add it to the workspace, or choose a model on a computer of their own")]
 	OtherProjectNotAllowed { project: String },
 
 	/// User aborted the turn via the panel's stop button / Esc. The

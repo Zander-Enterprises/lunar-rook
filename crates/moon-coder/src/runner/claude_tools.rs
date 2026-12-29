@@ -8,10 +8,12 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
 
 use super::{dispatch_worker_tool, new_message_id, CoderState, FolderEventSink};
 use crate::coordinator::{worker_tool_definitions, WORKERS_PROMPT_SECTION};
 use crate::error::CoderError;
+use crate::tools::HostAsker;
 
 /// The server's name; Claude sees its tools as `mcp__rook__<name>`.
 const SERVER: &str = "rook";
@@ -41,7 +43,13 @@ pub(super) fn own_name(name: &str) -> Option<&str> {
 
 /// Answers one message of Claude Code's to the server. `None` when it is
 /// for another server.
-pub(super) async fn answer(state: &Arc<CoderState>, sink: &FolderEventSink, request: &Value) -> Option<Value> {
+pub(super) async fn answer(
+	state: &Arc<CoderState>,
+	sink: &FolderEventSink,
+	asker: &HostAsker,
+	cancel: &CancellationToken,
+	request: &Value,
+) -> Option<Value> {
 	if request.get("server_name").and_then(Value::as_str) != Some(SERVER) {
 		return None;
 	}
@@ -58,7 +66,10 @@ pub(super) async fn answer(state: &Arc<CoderState>, sink: &FolderEventSink, requ
 			tools.push(crate::tools::code_graph_definition());
 			json!({ "tools": tools.iter().map(listed).collect::<Vec<_>>() })
 		}
-		"tools/call" => call(state, sink, message.get("params").unwrap_or(&Value::Null)).await,
+		"tools/call" => {
+			let params = message.get("params").unwrap_or(&Value::Null);
+			call(state, sink, asker, cancel, params).await
+		}
 		"ping" => json!({}),
 		// Notifications want no answer, but the request they came in does.
 		method if method.starts_with("notifications/") => json!({}),
@@ -79,7 +90,13 @@ fn listed(tool: &crate::inference::ToolDefinition) -> Value {
 	})
 }
 
-async fn call(state: &Arc<CoderState>, sink: &FolderEventSink, params: &Value) -> Value {
+async fn call(
+	state: &Arc<CoderState>,
+	sink: &FolderEventSink,
+	asker: &HostAsker,
+	cancel: &CancellationToken,
+	params: &Value,
+) -> Value {
 	let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
 	let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 	// Ties the session's card to the call the user sees in the chat.
@@ -89,7 +106,7 @@ async fn call(state: &Arc<CoderState>, sink: &FolderEventSink, params: &Value) -
 		.map_or_else(new_message_id, str::to_owned);
 	let answer = match name {
 		"code_graph" => Some(code_graph(state, sink, &args).await),
-		_ => dispatch_worker_tool(state, sink, name, &call_id, &args).await,
+		_ => dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await,
 	};
 	let (text, is_error) = match answer {
 		Some(Ok(value)) => (value.to_string(), false),

@@ -215,7 +215,7 @@ pub fn abort_worker_tool_definition() -> ToolDefinition {
 pub fn clone_repo_tool_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"clone_repo",
-		"Clone a git repository and add it as a workspace folder. The clone runs on the host filesystem so the resulting directory is immediately available to the IDE and container. Pass `path` to control where the repo lands (an absolute host path); omit it to clone into a sibling directory of the active folder. Returns the new folder's path and name. Use this when a task requires a dependency repo, a fresh checkout, or a reference codebase that isn't already in the workspace.",
+		"Clone a git repository and add it as a workspace folder. The clone runs on the host filesystem so the resulting directory is immediately available to the IDE and container. Pass `path` to control where the repo lands (an absolute host path); omit it to clone into a sibling directory of the active folder. The user is asked first. Returns the new folder's path and name. Use this when a task requires a dependency repo, a fresh checkout, or a reference codebase that isn't already in the workspace.",
 		json!({
 			"type": "object",
 			"properties": {
@@ -246,7 +246,7 @@ pub fn clone_repo_tool_definition() -> ToolDefinition {
 pub fn add_folder_tool_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"add_folder",
-		"Bind an existing repository/directory that is a **sibling of your project folder** (same parent directory) as a workspace folder. The already-on-disk counterpart of `clone_repo` / `init_repo` — use it when the repo is already checked out locally (e.g. cloned in an earlier session) instead of re-cloning. Pass `name` = the sibling directory's name. Returns the folder's path and name; pass that path to `spawn_worker`'s `folder` to put a worker in it. Idempotent: binding an already-bound folder just returns it.",
+		"Bind an existing repository/directory that is a **sibling of your project folder** (same parent directory) as a workspace folder. The already-on-disk counterpart of `clone_repo` / `init_repo` — use it when the repo is already checked out locally (e.g. cloned in an earlier session) instead of re-cloning. Pass `name` = the sibling directory's name. The user is asked first. Returns the folder's path and name; pass that path to `spawn_worker`'s `folder` to put a worker in it. Idempotent: binding an already-bound folder just returns it.",
 		json!({
 			"type": "object",
 			"properties": {

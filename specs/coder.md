@@ -495,7 +495,7 @@ subscription billing. Not in the initial sub-phases.
 
 ### A yes before a cloud model
 
-Before the first text of a project goes to a model that does not run on one of the user's own computers, a card asks, once per project. `InferenceClient` refuses every request without that yes, and one that does not say which project it is for ([ADR 0154](decisions/0154-ask-before-cloud-models.md)). New code that calls a model outside a turn wraps the call in `InferenceClient::sending`.
+Before the first text of a workspace goes to a model that does not run on one of the user's own computers, a card asks, once per workspace. The yes covers every folder in it, also those the user adds later; an agent that adds one with `add_folder` or `clone_repo` asks first ([ADR 0164](decisions/0164-one-yes-for-a-workspace.md)). `InferenceClient` refuses every request without that yes, and one that does not say which project it is for ([ADR 0154](decisions/0154-ask-before-cloud-models.md)). New code that calls a model outside a turn wraps the call in `InferenceClient::sending`.
 
 ### Memory
 

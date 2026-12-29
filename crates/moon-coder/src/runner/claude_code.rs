@@ -616,7 +616,7 @@ async fn answer_control_request(
 	let request_id = message.get("request_id").cloned().unwrap_or(Value::Null);
 	let request = message.get("request").cloned().unwrap_or(Value::Null);
 	if request.get("subtype").and_then(Value::as_str) == Some("mcp_message") {
-		if let Some(reply) = claude_tools::answer(state, sink, &request).await {
+		if let Some(reply) = claude_tools::answer(state, sink, &owner_asker(state, rt, sink), cancel, &request).await {
 			return json!({
 				"type": "control_response",
 				"response": { "subtype": "success", "request_id": request_id, "response": { "mcp_response": reply } },
@@ -1573,8 +1573,7 @@ cat > /dev/null
 	#[cfg(unix)]
 	async fn claude_workspace(script: &str) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
 		let made = new_claude_workspace(script).await;
-		let project = made.0.active_folder().await.unwrap();
-		made.0.state.inference.cloud().allow(&project).unwrap();
+		made.0.state.inference.cloud().allow().unwrap();
 		made
 	}
 
@@ -2197,7 +2196,7 @@ cat > /dev/null
 
 	#[cfg(unix)]
 	#[tokio::test]
-	async fn a_projects_text_goes_to_claude_only_after_the_owners_yes_which_lasts() {
+	async fn a_workspaces_text_goes_to_claude_only_after_the_owners_yes_which_lasts() {
 		// Answers each message, as Claude Code does.
 		let script = r#"#!/bin/sh
 echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
@@ -2221,7 +2220,7 @@ done
 		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::Error { .. })).await;
 		assert!(format!("{seen:?}").contains("nothing was sent"), "{seen:?}");
 		assert!(!claude_home.join("stdin.log").exists(), "Claude never started");
-		assert!(coder.cloud_projects().is_empty());
+		assert!(coder.cloud_workspaces().is_empty());
 		// A small request in the background doesn't ask, it is refused.
 		let suggested = coder.suggest_commit_message(&project, "", "+a line").await;
 		assert!(matches!(suggested, Err(CoderError::CloudNotAllowed)), "{suggested:?}");
@@ -2233,14 +2232,66 @@ done
 		};
 		answer_card(&coder, id, "run", "yes").await;
 		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
-		assert_eq!(coder.cloud_projects(), std::slice::from_ref(&project));
+		assert_eq!(coder.cloud_workspaces(), ["test-workspace"]);
 
 		coder.send("once more".into(), Vec::new()).await.unwrap();
 		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
-		assert!(!seen.iter().any(is_card), "asked once for a project");
-		coder.forget_cloud_project(&project).unwrap();
+		assert!(!seen.iter().any(is_card), "asked once for a workspace");
+
+		// A folder added after the yes is covered by it, in its own chats too.
+		let later = tempfile::TempDir::new().unwrap();
+		let later_path = Utf8PathBuf::from_path_buf(later.path().to_path_buf()).unwrap();
+		coder.state.workspaces.add_folder(later_path).await.unwrap();
+		let session = coder.new_session().await.unwrap();
+		coder
+			.send_to(&session.id, "and in this folder?".into(), Vec::new())
+			.await
+			.unwrap();
+		let seen = wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		assert!(!seen.iter().any(is_card), "the yes was for every folder");
+		coder.forget_cloud_workspace("test-workspace").unwrap();
 		coder.send("after taking it back".into(), Vec::new()).await.unwrap();
 		wait_for(&mut events, is_card).await;
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn an_agent_adds_a_folder_only_after_the_owners_yes() {
+		// Asks for the folder next to its own, once for each message.
+		let script = r#"#!/bin/sh
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+while read -r line; do
+	printf '%s\n' "$line" >> "$(dirname "$0")/reply.log"
+	case "$line" in
+		*'"type":"user"'*) ;;
+		*control_response*) echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'; continue ;;
+		*) continue ;;
+	esac
+	echo '{"type":"control_request","request_id":"r1","request":{"subtype":"mcp_message","server_name":"rook","message":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"add_folder","arguments":{"name":"NAME"}}}}}'
+done
+"#;
+		let sibling = tempfile::Builder::new().prefix("sibling").tempdir().unwrap();
+		let name = sibling.path().file_name().unwrap().to_str().unwrap();
+		let (coder, claude_home, _dirs, _) = claude_workspace(&script.replace("NAME", name)).await;
+		let path = moon_gate::canonical(sibling.path()).unwrap();
+		let path = path.to_str().unwrap();
+		let mut events = coder.subscribe();
+		for (answer, is_added) in [("no", false), ("yes", true)] {
+			coder.send("look next door".into(), Vec::new()).await.unwrap();
+			let seen = wait_for(&mut events, is_card).await;
+			let Some(CoderEvent::ToolCall { id, args, .. }) = seen.last() else {
+				panic!("no card: {seen:?}");
+			};
+			assert!(host_command::is_host_command_card(id), "only the owner can answer it");
+			let question = args.pointer("/questions/0/question").and_then(Value::as_str).unwrap();
+			assert!(question.contains(path), "{question}");
+			assert!(!coder.state.workspaces.is_bound(path), "not before the answer");
+			answer_card(&coder, id, "run", answer).await;
+			wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+			assert_eq!(coder.state.workspaces.is_bound(path), is_added, "{answer}");
+		}
+		let replies = std::fs::read_to_string(claude_home.join("reply.log")).unwrap();
+		assert!(replies.contains("the user said no"), "{replies}");
 	}
 
 	#[tokio::test]

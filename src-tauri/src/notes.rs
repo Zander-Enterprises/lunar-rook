@@ -13,6 +13,7 @@ use moon_protocol::MoonError;
 use tauri::{Manager, WebviewWindow};
 use tokio::sync::OnceCell;
 
+mod clipboard;
 mod pages;
 mod view;
 

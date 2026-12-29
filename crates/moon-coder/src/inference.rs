@@ -30,7 +30,7 @@ use futures_util::StreamExt as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::auth::Authenticator;
-use crate::cloud::{self, CloudProjects, Source};
+use crate::cloud::{self, CloudWorkspaces, Source};
 use crate::defaults::HF_ROUTER_BASE;
 use crate::error::{request_id_of, CoderError};
 use crate::models::{ResolvedProvider, SharedCoderModels};
@@ -1213,7 +1213,7 @@ pub struct InferenceClient {
 	hf_base_url: String,
 	models: SharedCoderModels,
 	provider_keys: ProviderKeyring,
-	cloud: CloudProjects,
+	cloud: CloudWorkspaces,
 	chatgpt: crate::chatgpt_auth::ChatGptAuth,
 	/// Body caps providers stated in a 413 (`… maximum allowed size of
 	/// N bytes`), by provider id, for the providers with no cap set.
@@ -1336,7 +1336,7 @@ impl InferenceClient {
 		auth: Authenticator,
 		models: SharedCoderModels,
 		provider_keys: ProviderKeyring,
-		cloud: CloudProjects,
+		cloud: CloudWorkspaces,
 	) -> Result<Self, CoderError> {
 		// `connect_timeout` caps the TCP+TLS handshake so a black-holed
 		// endpoint (proxy that accepts the connection then stalls, DNS
@@ -1556,7 +1556,7 @@ impl InferenceClient {
 		Some(entry.map_or_else(|| "Hugging Face".to_owned(), |entry| entry.label.clone()))
 	}
 
-	pub(crate) fn cloud(&self) -> &CloudProjects {
+	pub(crate) fn cloud(&self) -> &CloudWorkspaces {
 		&self.cloud
 	}
 
@@ -3007,6 +3007,8 @@ mod tests {
 
 		let folder = tempfile::tempdir().unwrap();
 		let project = folder.path().to_str().unwrap().to_owned();
+		let registry = Arc::new(moon_core::WorkspaceRegistry::new("test-workspace".into()));
+		registry.add_folder(project.clone().into()).await.unwrap();
 		let client = |base_url: &str| {
 			let mut models = crate::models::CoderModels::default();
 			models.providers.push(CoderProviderConfig {
@@ -3025,7 +3027,11 @@ mod tests {
 				crate::auth::Authenticator::new().unwrap(),
 				crate::models::shared(models),
 				crate::providers::ProviderKeyring::new(),
-				super::CloudProjects::new(folder.path().join("list.json")),
+				super::CloudWorkspaces::new(
+					folder.path().join("list.json"),
+					project.clone().into(),
+					registry.clone(),
+				),
 			)
 			.unwrap()
 		};
@@ -3040,7 +3046,7 @@ mod tests {
 		let streamed = cloud.chat_completion_stream("m", &[], &[], None, &cancel, |_| {});
 		assert!(is_refused(cloud.sending(from.clone(), streamed).await));
 
-		cloud.cloud().allow(&project).unwrap();
+		cloud.cloud().allow().unwrap();
 		assert!(cloud.sending(from, cloud.resolve_allowed_route()).await.is_ok());
 		let own = client("http://127.0.0.1:9/v1");
 		assert!(own.resolve_allowed_route().await.is_ok(), "a server on this PC");

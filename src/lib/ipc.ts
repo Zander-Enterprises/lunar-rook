@@ -11,6 +11,7 @@ import type {
 	BrowserTab,
 	CoderHubBucket,
 	CoderModelSettings,
+	SubagentModelPick,
 	CoderProviderConfig,
 	CoderProviderLock,
 	CoderSessionSummary,
@@ -364,6 +365,10 @@ export const ipc = {
 			call<ProjectComposeStatus>('project_compose_service_restart', { folderPath, service }),
 		serviceRecreate: (folderPath: string, service: string) =>
 			call<ProjectComposeStatus>('project_compose_service_recreate', { folderPath, service }),
+	},
+	assistantModel: {
+		get: () => local<SubagentModelPick | null>('rook_model_get'),
+		set: (pick: SubagentModelPick | null) => local<void>('rook_model_set', { pick }),
 	},
 	/** Microphone capture for the composer's voice input; desktop-
 	 *  local (the mic is on this machine, the workspace may not be). */

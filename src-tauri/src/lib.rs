@@ -147,6 +147,8 @@ pub fn run() {
 			commands::app_info::app_info,
 			commands::app_state::app_state_load,
 			commands::app_state::app_state_save,
+			commands::rook_model::rook_model_get,
+			commands::rook_model::rook_model_set,
 			commands::workspace::workspace_catalog,
 			commands::workspace::workspace_create,
 			commands::workspace::workspace_add_remote,

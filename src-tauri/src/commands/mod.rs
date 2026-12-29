@@ -5,6 +5,7 @@ pub mod companion;
 pub mod editor_forward;
 pub mod fs;
 pub mod remote;
+pub mod rook_model;
 pub mod rpc;
 pub mod system;
 pub mod voice;

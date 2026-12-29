@@ -222,6 +222,14 @@ settings:
 
 Every change saves as it is made.
 
+In a local workspace, **Settings → Models → Assistant model** picks an
+account and model for the standalone Rook popup. **Use IDE default**
+follows the global choice. The desktop saves this optional pick in
+`rook-assistant-model.json` in its config directory. A separate file
+keeps the choice local even when project workspaces run over SSH.
+The popup picks it up on the next turn. Project chats and follow-ups
+sent to another session use their own settings.
+
 The default is for new chats. A chat's first turn saves the account and
 model it used in the chat's header (`model_override`), and the chat stays
 on them until the user picks another in its model menu

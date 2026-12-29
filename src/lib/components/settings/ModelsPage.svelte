@@ -1,11 +1,14 @@
 <script lang="ts">
 	// The models to choose from, which one new chats start with, and
 	// adding more from the accounts (ADR 0139). Every change is saved at once.
+	import { onMount } from 'svelte';
 	import { coder, FIXED_REASONING_EFFORTS } from '../../coder.svelte';
+	import { ipc } from '../../ipc';
 	import {
 		accountCatalog,
 		defaultModel,
 		distinctAccounts,
+		fromPick,
 		hubCatalog,
 		isReady,
 		sameModel,
@@ -15,7 +18,8 @@
 		type ListedModel,
 		type ModelRef,
 	} from '../../modelList';
-	import type { CoderModelSettings } from '../../protocol';
+	import { formatError, type CoderModelSettings } from '../../protocol';
+	import { remote } from '../../remote.svelte';
 	import CloseIcon from '../icons/CloseIcon.svelte';
 	import PlusIcon from '../icons/PlusIcon.svelte';
 
@@ -34,6 +38,41 @@
 
 	const settings = $derived(coder.modelSettings);
 	const listed = $derived(coder.offeredModels);
+	let assistant = $state<ModelRef | null>(null);
+	let pending = $state(true);
+	let assistantError = $state('');
+	const modelKey = (ref: ModelRef): string => JSON.stringify([ref.account, ref.model]);
+	const selectedKey = $derived(assistant ? modelKey(assistant) : '');
+
+	onMount(() => {
+		void loadAssistant();
+	});
+
+	async function loadAssistant() {
+		try {
+			const pick = await ipc.assistantModel.get();
+			assistant = pick ? fromPick(pick) : null;
+		} catch (err) {
+			assistantError = formatError(err);
+		} finally {
+			pending = false;
+		}
+	}
+
+	async function chooseAssistant(select: HTMLSelectElement) {
+		const model = listed.find((row) => modelKey(row) === select.value);
+		pending = true;
+		assistantError = '';
+		try {
+			await ipc.assistantModel.set(model ? toPick(model) : null);
+			assistant = model ?? null;
+		} catch (err) {
+			select.value = selectedKey;
+			assistantError = formatError(err);
+		} finally {
+			pending = false;
+		}
+	}
 	const isAutomatic = $derived((settings?.model_list ?? []).length === 0);
 	const loading = $derived(coder.catalogsLoading.length > 0 || coder.modelsLoading);
 
@@ -211,6 +250,27 @@
 			</div>
 		{/each}
 	</div>
+
+	{#if remote.target === null}
+		<label class="field">
+			<span>Assistant model</span>
+			<select value={selectedKey} disabled={pending} onchange={(event) => void chooseAssistant(event.currentTarget)}>
+				<option value="">Use IDE default</option>
+				{#if assistant && !listed.some((row) => modelKey(row) === selectedKey)}
+					<option value={selectedKey} disabled>{assistant.model} · Unavailable</option>
+				{/if}
+				{#each listed as model (modelKey(model))}
+					<option value={modelKey(model)}>{model.name} · {model.accountName}</option>
+				{/each}
+			</select>
+			<span class="hint">Applies to the next message in the Rook popup. Project chats keep their own models.</span>
+		</label>
+		{#if assistantError}
+			<p class="error" role="alert">{assistantError}</p>
+		{/if}
+	{:else}
+		<p class="hint">Choose the assistant model in a local workspace on this PC.</p>
+	{/if}
 
 	<section aria-label="Thinking">
 		<h4>Thinking</h4>

@@ -261,6 +261,16 @@ fn a_hook_does_not_commit_what_the_user_hid_from_git() {
 
 #[cfg(unix)]
 #[test]
+fn hooks_can_be_turned_off() {
+	let scene = Scene::new();
+	scene.git(&["config", "core.hooksPath", "/dev/null"]);
+	scene.write("one", "mine\n");
+	scene.commit(&["one"]).unwrap();
+	assert_eq!(scene.committed(), ["M one"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_commit_that_lands_on_another_branch_says_so() {
 	let scene = Scene::new();
 	scene.write("one", "mine\n");

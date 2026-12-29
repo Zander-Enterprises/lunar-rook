@@ -610,7 +610,7 @@ pub(super) fn commit(root: &Utf8Path, target: &ShellTarget, wanted: &Wanted<'_>)
 	}
 	with_selection(&repository, picks, |index| {
 		// Without one, as when a file can't be read, the commit goes on.
-		let copy = match repository.has_commit_hooks()? {
+		let copy = match repository.has_commit_hooks().unwrap_or(true) {
 			true => SafetyCopy::take(&shared, &repository, format!("{}-all", index.path)).ok(),
 			false => None,
 		};

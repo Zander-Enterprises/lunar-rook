@@ -1,4 +1,4 @@
-# ADR 0164: One yes to cloud models covers the whole workspace
+# ADR 0167: One yes to cloud models covers the whole workspace
 
 Supersedes the scope of the yes in [ADR 0154](0154-ask-before-cloud-models.md). What counts as a cloud model, and that only the user can say yes, stay as they are there.
 

@@ -90,7 +90,7 @@ pub enum CoderError {
 	ReadOnlyMode { tool: String },
 
 	/// A workspace's text was about to go to a cloud model without the
-	/// user's yes (ADR 0154, 0164).
+	/// user's yes (ADR 0154, 0167).
 	#[error("nothing was sent: this workspace's text may go to a cloud model only after your yes. Send a message in one of its chats and answer the card, or choose a model on a computer of your own")]
 	CloudNotAllowed,
 

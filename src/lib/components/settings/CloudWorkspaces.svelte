@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The workspaces whose text may go to cloud models, and taking that back
-	// (ADR 0164). A yes itself is only given on the card in a chat.
+	// (ADR 0167). A yes itself is only given on the card in a chat.
 	import { onMount } from 'svelte';
 	import { ipc } from '../../ipc';
 	import { formatError } from '../../protocol';

@@ -601,7 +601,7 @@ export const ipc = {
 		/** What the user asked to have remembered (ADR 0155). */
 		listNotes: () => call<MemoryNote[]>('coder_list_notes'),
 		forgetNote: (id: string) => call<MemoryNote[]>('coder_forget_note', { id }),
-		/** The workspaces whose text may go to cloud models (ADR 0164). */
+		/** The workspaces whose text may go to cloud models (ADR 0167). */
 		cloudWorkspaces: () => call<string[]>('coder_cloud_workspaces'),
 		forgetCloudWorkspace: (workspace: string) => call<string[]>('coder_forget_cloud_workspace', { workspace }),
 

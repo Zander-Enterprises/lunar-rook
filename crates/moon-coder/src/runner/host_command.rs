@@ -103,7 +103,7 @@ pub(crate) fn owner_asker(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sin
 }
 
 /// Asks the owner before the first text of this workspace goes to a cloud
-/// model, and keeps a yes for the whole workspace (ADR 0164).
+/// model, and keeps a yes for the whole workspace (ADR 0167).
 pub(super) async fn allow_cloud(
 	state: &Arc<CoderState>,
 	rt: &Arc<SessionRuntime>,

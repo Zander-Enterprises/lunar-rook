@@ -1513,7 +1513,7 @@ impl CoderHandle {
 		self.state.hub_sync.clone()
 	}
 
-	/// The workspaces whose text may go to cloud models (ADR 0164).
+	/// The workspaces whose text may go to cloud models (ADR 0167).
 	pub fn cloud_workspaces(&self) -> Vec<String> {
 		self.state.inference.cloud().list()
 	}

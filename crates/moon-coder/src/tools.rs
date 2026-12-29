@@ -150,9 +150,9 @@ pub enum HostQuestion<'a> {
 	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
 	/// Send the text of the workspace with these folders to a cloud model
-	/// (ADR 0164).
+	/// (ADR 0167).
 	Cloud { folders: &'a str, service: &'a str },
-	/// Add this folder, or a clone of this address, to the workspace (ADR 0164).
+	/// Add this folder, or a clone of this address, to the workspace (ADR 0167).
 	Folder(&'a str),
 	/// Change the file at this path, which agents take their instructions
 	/// or settings from (ADR 0144).
@@ -249,7 +249,7 @@ pub(crate) async fn command_pass(
 }
 
 /// Refuses to add a folder to the workspace unless the owner says yes: what is
-/// in the workspace may go to the cloud models allowed there (ADR 0164).
+/// in the workspace may go to the cloud models allowed there (ADR 0167).
 pub(crate) async fn ask_to_add_folder(
 	tool: &'static str,
 	asker: &HostAsker,

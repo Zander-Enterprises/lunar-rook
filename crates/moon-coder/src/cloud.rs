@@ -1,5 +1,5 @@
 //! Which workspaces' text may go to a model that isn't on a computer of the
-//! user's own. Only their yes on a card allows one (ADR 0154, 0164).
+//! user's own. Only their yes on a card allows one (ADR 0154, 0167).
 
 use std::collections::BTreeSet;
 use std::future::Future;

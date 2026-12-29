@@ -21,7 +21,10 @@ const FASTEST = 14;
 /** Below this it is still. */
 const SETTLED = 0.02;
 
-type Cell = { x: number; y: number; dots: number[] };
+type Cell = { x: number; y: number; weight: number; dots: number[] };
+
+/** Dots with many links need more room around them. */
+const weightOf = (dot: Dot): number => 1 + dot.degree / 12;
 
 export class GraphLayout {
 	dots: Dot[] = [];
@@ -102,9 +105,10 @@ export class GraphLayout {
 		const cells = new Map<string, Cell>();
 		this.dots.forEach((dot, at) => {
 			const key = cellOf(dot.x, dot.y);
-			const cell = cells.get(key) ?? { x: 0, y: 0, dots: [] };
+			const cell = cells.get(key) ?? { x: 0, y: 0, weight: 0, dots: [] };
 			cell.x += dot.x;
 			cell.y += dot.y;
+			cell.weight += weightOf(dot);
 			cell.dots.push(at);
 			cells.set(key, cell);
 		});
@@ -132,13 +136,13 @@ export class GraphLayout {
 			};
 			for (const cell of cells) {
 				if (Math.abs(cell.x - dot.x) > CELL * 1.5 || Math.abs(cell.y - dot.y) > CELL * 1.5) {
-					pushFrom(cell.x, cell.y, cell.dots.length);
+					pushFrom(cell.x, cell.y, cell.weight);
 					continue;
 				}
 				for (const other of cell.dots) {
 					const near = this.dots[other];
 					if (near !== undefined && other !== at) {
-						pushFrom(near.x, near.y, 1);
+						pushFrom(near.x, near.y, weightOf(near));
 					}
 				}
 			}

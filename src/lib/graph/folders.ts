@@ -2,42 +2,44 @@
 
 export type Folder = { path: string; count: number };
 
-const folderAt = (file: string, below: string): string => {
-	const rest = file.slice(below.length).split('/');
-	return rest.length > 1 ? `${below}${rest[0] ?? ''}/` : below;
-};
-
-/** At most `most` folders that hold all of `files`, the largest first. Starts
- *  at the top and opens the largest one as long as there is room, so that a
- *  project with everything in `src/` still gets several. */
+/** At most `most` folders to sort `files` into, the largest first. Each file
+ *  belongs to the closest one, and the empty path stands for the rest. */
 export function mainFolders(files: readonly string[], most: number): Folder[] {
-	let folders = new Map<string, string[]>([['', [...files]]]);
+	const groups = new Map<string, readonly string[]>(files.length === 0 ? [] : [['', files]]);
 	const whole = new Set<string>();
-	for (;;) {
-		const open = [...folders].filter(([path]) => !whole.has(path));
+	while (groups.size < most) {
+		// The largest gives its largest folder a color of its own.
+		const open = [...groups].filter(([path]) => !whole.has(path));
 		const largest = open.toSorted((one, other) => other[1].length - one[1].length)[0];
 		if (largest === undefined) {
 			break;
 		}
 		const [path, inside] = largest;
-		const parts = new Map<string, string[]>();
+		const below = new Map<string, number>();
 		for (const file of inside) {
-			const part = folderAt(file, path);
-			parts.set(part, [...(parts.get(part) ?? []), file]);
+			const [folder, ...rest] = file.slice(path.length).split('/');
+			if (rest.length > 0) {
+				const key = `${path}${folder ?? ''}/`;
+				below.set(key, (below.get(key) ?? 0) + 1);
+			}
 		}
-		const isDivided = parts.size > 1 || !parts.has(path);
-		if (!isDivided || folders.size - 1 + parts.size > most) {
+		const next = [...below].toSorted((one, other) => other[1] - one[1])[0]?.[0];
+		if (next === undefined) {
 			whole.add(path);
 			continue;
 		}
-		folders = new Map([...folders].filter(([other]) => other !== path));
-		for (const [part, held] of parts) {
-			folders.set(part, held);
+		const left = inside.filter((file) => !file.startsWith(next));
+		groups.set(
+			next,
+			inside.filter((file) => file.startsWith(next)),
+		);
+		if (left.length === 0) {
+			groups.delete(path);
+		} else {
+			groups.set(path, left);
 		}
-		// Its own files, which no folder below it holds.
-		whole.add(path);
 	}
-	return [...folders]
+	return [...groups]
 		.map(([path, inside]) => ({ path, count: inside.length }))
 		.toSorted((one, other) => other.count - one.count || one.path.localeCompare(other.path));
 }

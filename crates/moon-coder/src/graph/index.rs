@@ -30,6 +30,9 @@ struct Node {
 	/// `L12`.
 	#[serde(default)]
 	source_location: Option<String>,
+	/// `code`, or what a comment talks about, such as `doc_ref`.
+	#[serde(default)]
+	file_type: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,6 +61,10 @@ impl Node {
 			.is_some_and(|file| file.rsplit('/').next() == Some(&self.label))
 	}
 
+	fn is_code(&self) -> bool {
+		self.is_file() || self.file_type.as_deref().is_none_or(|kind| kind == "code")
+	}
+
 	fn place(&self) -> String {
 		match self.file() {
 			Some(file) if self.is_file() => file.to_owned(),
@@ -75,10 +82,13 @@ fn is_use(relation: &str) -> bool {
 impl Index {
 	/// None there yet is an empty one.
 	pub fn read(file: &Path) -> io::Result<Index> {
-		match std::fs::File::open(file) {
-			Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Index::default()),
-			opened => Ok(serde_json::from_reader(io::BufReader::new(opened?))?),
-		}
+		let opened = match std::fs::File::open(file) {
+			Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Index::default()),
+			opened => opened?,
+		};
+		let mut index: Index = serde_json::from_reader(io::BufReader::new(opened))?;
+		index.nodes.retain(Node::is_code);
+		Ok(index)
 	}
 
 	/// Adds uses between files that Graphify doesn't see.
@@ -100,6 +110,7 @@ impl Index {
 						label: file.rsplit('/').next().unwrap_or(&file).to_owned(),
 						source_file: Some(file),
 						source_location: None,
+						file_type: None,
 					});
 					id
 				});
@@ -123,11 +134,11 @@ impl Index {
 			.iter()
 			.filter_map(|node| Some((node.id.as_str(), *places.get(node.file()?)?)))
 			.collect();
-		let links = uses(self.links.iter(), &of_node);
+		let links = between(self.links.iter().filter(|link| is_use(&link.relation)), &of_node);
 		(files.into_iter().map(str::to_owned).collect(), links)
 	}
 
-	/// What is in one file, and which of it uses which.
+	/// What is in one file, and which of it uses or holds which.
 	pub fn inside(&self, file: &str) -> FileGraph {
 		let mut nodes: Vec<&Node> = self
 			.nodes
@@ -142,7 +153,7 @@ impl Index {
 		});
 		FileGraph {
 			symbols: symbols.collect(),
-			links: uses(self.links.iter(), &places),
+			links: between(self.links.iter(), &places),
 		}
 	}
 
@@ -189,9 +200,9 @@ impl Index {
 	}
 }
 
-/// The uses between nodes that have a place, each once.
-fn uses<'a>(links: impl Iterator<Item = &'a Link>, places: &HashMap<&str, u32>) -> Vec<GraphLink> {
-	let found = links.filter(|link| is_use(&link.relation)).filter_map(|link| {
+/// The links between nodes that have a place, each once.
+fn between<'a>(links: impl Iterator<Item = &'a Link>, places: &HashMap<&str, u32>) -> Vec<GraphLink> {
+	let found = links.filter_map(|link| {
 		let from = *places.get(link.source.as_str())?;
 		let to = *places.get(link.target.as_str())?;
 		(from != to).then_some(GraphLink { from, to })

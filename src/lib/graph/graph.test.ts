@@ -80,19 +80,17 @@ describe('GraphLayout', () => {
 });
 
 describe('mainFolders', () => {
-	it('opens the largest folder as long as there is room', () => {
+	it('gives the largest folders a color, and the rest one together', () => {
 		const files = ['src/a/1', 'src/a/2', 'src/a/3', 'src/b/1', 'src/b/2', 'docs/1', 'top'];
 		const paths = (most: number) => mainFolders(files, most).map(({ path, count }) => [path, count]);
-		expect(paths(3)).toEqual([
+		expect(paths(2)).toEqual([
 			['src/', 5],
-			['', 1],
-			['docs/', 1],
+			['', 2],
 		]);
-		expect(paths(4)).toEqual([
+		expect(paths(3)).toEqual([
 			['src/a/', 3],
-			['src/b/', 2],
-			['', 1],
-			['docs/', 1],
+			['', 2],
+			['src/', 2],
 		]);
 	});
 

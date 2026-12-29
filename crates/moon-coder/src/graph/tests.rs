@@ -67,6 +67,31 @@ fn inside_a_file_are_its_functions_in_their_order() {
 }
 
 #[test]
+fn a_class_is_linked_to_its_methods_and_comments_are_left_out() {
+	let place = tempfile::tempdir().unwrap();
+	let file = place.path().join("graph.json");
+	let node = |id: &str, label: &str, kind: &str, line: u32| json!({ "id": id, "label": label, "file_type": kind, "source_file": "src/a.ts", "source_location": format!("L{line}") });
+	let text = json!({
+		"nodes": [
+			node("a", "a.ts", "code", 1),
+			node("note", "ADR-0114", "doc_ref", 2),
+			node("list", "List", "code", 4),
+			node("add", ".add()", "code", 5),
+		],
+		"links": [
+			{ "source": "a", "target": "note", "relation": "references" },
+			{ "source": "a", "target": "list", "relation": "contains" },
+			{ "source": "list", "target": "add", "relation": "method" },
+		],
+	});
+	std::fs::write(&file, text.to_string()).unwrap();
+	let inside = Index::read(&file).unwrap().inside("src/a.ts");
+	let names: Vec<&str> = inside.symbols.iter().map(|symbol| symbol.name.as_str()).collect();
+	assert_eq!(names, ["List", ".add()"]);
+	assert_eq!(inside.links, [GraphLink { from: 0, to: 1 }]);
+}
+
+#[test]
 fn an_agent_hears_where_something_is_and_what_uses_it() {
 	let told = index().describe("load");
 	assert_eq!(told["matches"][0]["is"], "load() at src/b.rs:5");

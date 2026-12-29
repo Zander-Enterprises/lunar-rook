@@ -45,6 +45,8 @@
 	let canvas: HTMLCanvasElement | undefined = $state();
 	let zoom = 1;
 	let offset = { x: 0, y: 0 };
+	/** Until the user moves the view, it follows the dots. */
+	let isFollowing = true;
 	let frame = 0;
 	const isCalm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -73,8 +75,9 @@
 			file: inside?.file ?? dot.key,
 			line: symbol?.line ?? 1,
 			lists: [
-				{ title: 'Used by', others: names(true) },
-				{ title: 'Uses', others: names(false) },
+				// Within a file, a class is linked to its methods too.
+				{ title: inside === null ? 'Used by' : 'Linked from', others: names(true) },
+				{ title: inside === null ? 'Uses' : 'Links to', others: names(false) },
 			],
 		};
 	});
@@ -155,24 +158,24 @@
 		hovered = null;
 		if (isOther) {
 			selected = null;
-			offset = { x: 0, y: 0 };
+			isFollowing = true;
 			// Most of the way before the first look, so that it doesn't explode open.
 			for (let step = 0; step < (isCalm ? 500 : 120); step += 1) {
 				layout.step();
 			}
-			fit();
 		}
 		shownVersion += 1;
 		run();
 	}
 
 	/** Zooms so that all dots are in view. */
-	function fit(): void {
-		if (canvas === undefined) {
+	function follow(): void {
+		if (canvas === undefined || !isFollowing) {
 			return;
 		}
 		const width = Math.max(1, ...layout.dots.map((dot) => Math.abs(dot.x))) * 2 + 80;
 		const height = Math.max(1, ...layout.dots.map((dot) => Math.abs(dot.y))) * 2 + 80;
+		offset = { x: 0, y: 0 };
 		zoom = Math.min(2, canvas.clientWidth / width, canvas.clientHeight / height);
 	}
 
@@ -183,10 +186,14 @@
 			while (steps < 300 && layout.step()) {
 				steps += 1;
 			}
+			follow();
 			draw();
 			return;
 		}
 		const isMoving = layout.step();
+		if (layout.held === null) {
+			follow();
+		}
 		draw();
 		if (isMoving) {
 			frame = requestAnimationFrame(run);
@@ -296,6 +303,7 @@
 		}
 		const dot = layout.held === null ? undefined : layout.dots[layout.held];
 		pressed = { x: event.clientX, y: event.clientY, hasMoved: true };
+		isFollowing = false;
 		if (dot === undefined) {
 			offset = { x: offset.x + dx, y: offset.y + dy };
 			draw();
@@ -323,7 +331,14 @@
 			const { x, y } = place(event);
 			offset = { x: offset.x + x * (zoom - next), y: offset.y + y * (zoom - next) };
 		}
+		isFollowing = false;
 		zoom = next;
+		draw();
+	}
+
+	function fitAll(): void {
+		isFollowing = true;
+		follow();
 		draw();
 	}
 
@@ -333,7 +348,10 @@
 			zoomBy(event.deltaY < 0 ? 1.15 : 1 / 1.15, event);
 		};
 		node.addEventListener('wheel', turnWheel, { passive: false });
-		const resized = new ResizeObserver(draw);
+		const resized = new ResizeObserver(() => {
+			follow();
+			draw();
+		});
 		resized.observe(node);
 		return () => {
 			node.removeEventListener('wheel', turnWheel);
@@ -356,7 +374,7 @@
 		hidden = next;
 	}
 
-	const nameOf = (path: string): string => (path === '' ? 'Top folder' : path.replace(/\/$/, ''));
+	const nameOf = (path: string): string => (path === '' ? 'Everything else' : path.split('/').slice(-3, -1).join('/'));
 </script>
 
 <div class="graph">
@@ -407,7 +425,7 @@
 						type="button"
 						class="folder"
 						aria-pressed={!hidden.has(group)}
-						title="Show or hide these files"
+						title="Show or hide the files in {path === '' ? 'other folders' : path}"
 						onclick={() => toggle(group)}
 					>
 						<span class="dot" style:background="var({COLORS[group]})"></span>
@@ -464,6 +482,7 @@
 			<button type="button" onclick={() => void turn(false)}>Turn off</button>
 		</div>
 		<div class="zoom">
+			<button type="button" class="fit" onclick={fitAll}>Fit</button>
 			<button type="button" aria-label="Zoom out" onclick={() => zoomBy(0.8)}>−</button>
 			<button type="button" aria-label="Zoom in" onclick={() => zoomBy(1.25)}>+</button>
 		</div>
@@ -481,6 +500,8 @@
 		--m-graph-7: #d6c04a;
 		--m-graph-8: #b0b0b0;
 		position: relative;
+		flex: 1;
+		width: 100%;
 		height: 100%;
 		min-width: 0;
 		overflow: hidden;
@@ -591,7 +612,8 @@
 		align-items: center;
 		gap: 8px;
 		max-width: 100%;
-		background: transparent;
+		/* Readable over the dots. */
+		background: color-mix(in srgb, var(--m-bg) 75%, transparent);
 		padding: 3px 8px;
 	}
 	.folder[aria-pressed='false'] {
@@ -673,7 +695,7 @@
 	}
 	.foot {
 		left: var(--m-space-3);
-		right: 100px;
+		right: 140px;
 		pointer-events: none;
 	}
 	.foot button {
@@ -688,5 +710,8 @@
 	.zoom button {
 		width: 30px;
 		padding: 5px 0;
+	}
+	.zoom .fit {
+		width: 40px;
 	}
 </style>

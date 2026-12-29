@@ -55,6 +55,8 @@ export default defineConfig(async ({ command }) => ({
 	],
 
 	resolve: {
+		// DOM component tests need Svelte’s client mount and unmount functions.
+		...(process.env.VITEST ? { conditions: ['browser', 'module', 'development'] } : {}),
 		alias: {
 			$lib: fileURLToPath(new URL('./src/lib', import.meta.url)),
 		},

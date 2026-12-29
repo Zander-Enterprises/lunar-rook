@@ -107,3 +107,11 @@ UI components must handle `HostUnavailable` gracefully (Phase 2+).
 ## Versioning
 
 Single integer `protocol_version` advertised by the core. The agent must match. Bump on breaking changes; describe in CHANGELOG.
+
+### Local Rook
+
+`coder_local_rook({ folder, request }) -> LocalRookReply` runs only for the
+active local host folder. [The request and reply types](../crates/moon-protocol/src/local_rook.rs)
+cover Ask, Search, Graph, Repair and Apply. Only a successful repair can issue
+a review ticket. Apply accepts that ticket, never patch text or a command.
+See [ADR 0168](decisions/0168-local-rook.md).

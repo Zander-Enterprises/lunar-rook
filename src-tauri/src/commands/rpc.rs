@@ -11,6 +11,9 @@ use crate::state::{AppState, Backend};
 pub async fn rpc(state: State<'_, AppState>, method: String, params: Value) -> Result<Value, MoonError> {
 	match &state.backend {
 		Backend::Local(core) => core.dispatch(&method, params).await,
+		Backend::Remote(_) if method == "coder_local_rook" => {
+			Err(MoonError::invalid("Local Rook requires a local workspace."))
+		}
 		Backend::Remote(remote) => remote.call(&method, params).await,
 	}
 }

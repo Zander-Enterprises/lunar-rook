@@ -1,3 +1,5 @@
+import type { LocalRookReply } from '../../crates/moon-protocol/bindings/LocalRookReply';
+import type { LocalRookRequest } from '../../crates/moon-protocol/bindings/LocalRookRequest';
 import type { CanopyCard } from '../../crates/moon-protocol/bindings/CanopyCard';
 import type { CanopyRequest } from '../../crates/moon-protocol/bindings/CanopyRequest';
 import type { RookAction } from '../../crates/moon-protocol/bindings/RookAction';
@@ -509,6 +511,8 @@ export const ipc = {
 		notifyFilesChanged: (changes: readonly LspFileChange[]) => call<void>('lsp_notify_files_changed', { changes }),
 	},
 	coder: {
+		localRook: (folder: string, request: LocalRookRequest) =>
+			call<LocalRookReply>('coder_local_rook', { folder, request }),
 		status: () => call<CoderStatus>('coder_status'),
 		folderSummary: (folder: string) => call<string | null>('coder_folder_summary', { folder }),
 		startDeviceFlow: () => call<DeviceCode>('coder_start_device_flow'),

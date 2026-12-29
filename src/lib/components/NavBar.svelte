@@ -11,6 +11,7 @@
 	import CodeIcon from './icons/CodeIcon.svelte';
 	import CommentIcon from './icons/CommentIcon.svelte';
 	import NotesIcon from './icons/NotesIcon.svelte';
+	import LocalRook from './LocalRook.svelte';
 	import InboxButton from './InboxButton.svelte';
 	import SearchIcon from './icons/SearchIcon.svelte';
 	import SettingsIcon from './icons/SettingsIcon.svelte';
@@ -43,6 +44,11 @@
 		{/each}
 		{#if workspace.workspace}
 			<InboxButton />
+			{#if workspace.activeFolderPath}
+				{#key workspace.activeFolderPath}
+					<LocalRook folder={workspace.activeFolderPath} />
+				{/key}
+			{/if}
 		{/if}
 		<button
 			type="button"
@@ -89,7 +95,7 @@
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		flex: none;
+		flex: 0 1 32px;
 		width: 32px;
 		height: 26px;
 		padding: 0;

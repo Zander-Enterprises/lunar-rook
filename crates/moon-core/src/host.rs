@@ -4,6 +4,7 @@
 //! so call sites in higher layers don't have to be rewritten when
 //! `RemoteHost` lands in Phase 2.
 
+mod local_rook;
 mod selection;
 use async_trait::async_trait;
 use camino::{Utf8Path, Utf8PathBuf};
@@ -77,6 +78,10 @@ impl WorktreeBranch {
 
 #[async_trait]
 pub trait WorkspaceHost: Send + Sync {
+	async fn local_rook(
+		&self,
+		request: moon_protocol::local_rook::LocalRookRequest,
+	) -> MoonResult<moon_protocol::local_rook::LocalRookReply>;
 	async fn read_dir(&self, path: &Utf8Path) -> MoonResult<Vec<DirEntry>>;
 	async fn read_file(&self, path: &Utf8Path) -> MoonResult<ReadFileResult>;
 	async fn write_file(&self, path: &Utf8Path, text: &str) -> MoonResult<WriteFileResult>;
@@ -1296,6 +1301,18 @@ impl LocalHost {
 
 #[async_trait]
 impl WorkspaceHost for LocalHost {
+	async fn local_rook(
+		&self,
+		request: moon_protocol::local_rook::LocalRookRequest,
+	) -> MoonResult<moon_protocol::local_rook::LocalRookReply> {
+		if !matches!(self.shell_target().await, ShellTarget::Host) {
+			return Err(MoonError::invalid(
+				"Local Rook requires a host folder outside a container.",
+			));
+		}
+		local_rook::run(self.root(), request).await
+	}
+
 	async fn read_dir(&self, path: &Utf8Path) -> MoonResult<Vec<DirEntry>> {
 		let resolved = self.resolve(path)?;
 		let mut read = tokio::fs::read_dir(resolved.as_std_path())

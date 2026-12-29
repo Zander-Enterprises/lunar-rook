@@ -20,6 +20,7 @@ use moon_protocol::coder_models::{
 use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use moon_protocol::coder_slack::{SlackConnection, SlackStatus};
 use moon_protocol::git::GitPick;
+use moon_protocol::local_rook::{LocalRookReply, LocalRookRequest};
 use moon_protocol::MoonError;
 use serde::Deserialize;
 
@@ -1836,7 +1837,20 @@ pub async fn coder_mcp_remove_custom(app: &AppCore, id: String) -> Result<Vec<Mc
 	Ok(moon_coder::mcp::server_rows(&session.coder_mcp))
 }
 
+async fn coder_local_rook(
+	app: &AppCore,
+	folder: String,
+	request: LocalRookRequest,
+) -> Result<LocalRookReply, MoonError> {
+	let entry = app.workspaces.require_active_folder().await?;
+	if entry.folder.path != folder {
+		return Err(MoonError::invalid("Active folder changed. Try again."));
+	}
+	entry.host.local_rook(request).await
+}
+
 crate::commands! {
+	coder_local_rook([app] folder: String, request: LocalRookRequest),
 	coder_status([app]),
 	coder_folder_summary([app] folder: String),
 	coder_start_device_flow([app]),

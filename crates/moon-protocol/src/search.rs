@@ -40,9 +40,8 @@ pub struct ContentSearchOptions {
 	/// `src/lib/**` so users don't have to remember glob syntax for the
 	/// common "scope to a subdirectory" case; anything containing a
 	/// glob metacharacter (`*`, `?`, `[`, `]`, `!`) is passed through
-	/// to the `ignore` crate's `OverrideBuilder` verbatim, so users
-	/// who do know globs can write `**/*.svelte` or `!**/snapshots/**`
-	/// and have it Just Work.
+	/// to the `ignore` crate's `OverrideBuilder` verbatim. Patterns
+	/// can match file extensions or exclude snapshot directories.
 	#[serde(default)]
 	pub include_glob: Option<String>,
 	/// Cap to keep the UI responsive. The first `max_matches` matches are

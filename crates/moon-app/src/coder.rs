@@ -1728,11 +1728,7 @@ pub async fn coder_slack_disconnect(app: &AppCore) -> Result<(), MoonError> {
 /// read; no workspace bound degrades to the preset list with
 /// everything disabled so the settings section can still render.
 pub async fn coder_mcp_servers(app: &AppCore) -> Result<Vec<McpServerStatus>, MoonError> {
-	let Some(id) = app.workspace_id() else {
-		return Ok(moon_coder::mcp::server_rows(&Default::default()));
-	};
-	let session = core_session::load(&app.workspaces_dir, id).await?;
-	Ok(moon_coder::mcp::server_rows(&session.coder_mcp))
+	crate::settings::mcp_servers(&settings_context(app)).await
 }
 
 /// Flip one server's enabled flag for the active workspace. The
@@ -1740,26 +1736,11 @@ pub async fn coder_mcp_servers(app: &AppCore) -> Result<Vec<McpServerStatus>, Mo
 /// meta-tools accordingly. Disabling also kills the server's live
 /// connection so the child process doesn't linger.
 pub async fn coder_mcp_set_enabled(app: &AppCore, id: String, enabled: bool) -> Result<(), MoonError> {
-	let Some(workspace_id) = app.workspace_id() else {
-		return Err(MoonError::invalid("no workspace bound to this process"));
-	};
-	let workspace_id = workspace_id.to_owned();
-	let mut session = core_session::load(&app.workspaces_dir, &workspace_id).await?;
-	let known = moon_coder::mcp::server_rows(&session.coder_mcp);
-	if !known.iter().any(|row| row.config.id == id) {
-		return Err(MoonError::invalid(format!("unknown MCP server `{id}`")));
+	crate::settings::mcp_set_enabled(&app.coder, &settings_context(app), &id, enabled).await?;
+	if id == "graphify" && enabled {
+		app.fs_watcher.refresh_graph();
 	}
-	let currently = session.coder_mcp.enabled.iter().any(|e| e == &id);
-	if currently == enabled {
-		return Ok(());
-	}
-	if enabled {
-		session.coder_mcp.enabled.push(id.clone());
-	} else {
-		session.coder_mcp.enabled.retain(|e| e != &id);
-		app.coder.mcp_drop_connection(&id).await;
-	}
-	core_session::save(&app.workspaces_dir, &workspace_id, &session).await
+	Ok(())
 }
 
 #[derive(Deserialize)]

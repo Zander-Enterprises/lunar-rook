@@ -2044,7 +2044,7 @@ impl ToolRegistry {
 			ToolDefinition::function(
 				"mcp_list_tools",
 				format!(
-					"List the tools an enabled MCP (Model Context Protocol) server exposes: name, description, and JSON-Schema input schema per tool. Call this once before the first `mcp_call` against a server in this session — don't guess tool names or argument shapes.\n\nEnabled servers:\n{catalog}"
+					"List the tools an enabled MCP (Model Context Protocol) server exposes: name, description, and JSON-Schema input schema per tool. Call this before the first `mcp_call` unless the tool and arguments are documented below.\n\nEnabled servers:\n{catalog}"
 				),
 				json!({
 					"type": "object",
@@ -2598,7 +2598,10 @@ impl ToolRegistry {
 			Ok(session) => session.coder_mcp,
 			Err(err) => {
 				tracing::warn!(error = %err, "mcp: could not read session.json, treating as no servers");
-				Default::default()
+				moon_protocol::coder_mcp::CoderMcpWorkspaceConfig {
+					graphify_disabled: true,
+					..Default::default()
+				}
 			}
 		}
 	}
@@ -2720,6 +2723,20 @@ impl ToolRegistry {
 		let parsed: McpCallArgs =
 			serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("mcp_call", err.to_string()))?;
 		let server = self.mcp_enabled_server("mcp_call", &parsed.server).await?;
+		if server.id == "graphify" {
+			// Only the active folder gets filesystem events. A background
+			// agent on another folder needs an incremental scan at query time.
+			let watched = self
+				.workspaces
+				.active_folder()
+				.await
+				.is_some_and(|active| Arc::ptr_eq(&active, &cx.folder));
+			cx.folder
+				.host
+				.refresh_code_graph(watched)
+				.await
+				.map_err(|err| CoderError::tool_failed("mcp_call", err.to_string()))?;
+		}
 		let spawn = self.mcp_spawn_target(cx).await;
 		let call_args = if parsed.args.is_null() { json!({}) } else { parsed.args };
 		let images_ok = self.images_supported().await;

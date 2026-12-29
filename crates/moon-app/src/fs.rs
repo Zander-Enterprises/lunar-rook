@@ -778,7 +778,17 @@ pub async fn fs_git_revert(app: &AppCore, sha: String) -> Result<(), MoonError> 
 	entry.host.git_revert(&sha).await
 }
 
+pub async fn fs_code_graph(
+	app: &AppCore,
+	folder_path: String,
+	build: bool,
+) -> Result<Option<moon_protocol::fs::CodeGraph>, MoonError> {
+	let entry = folder_or_active(app, Some(folder_path)).await?;
+	entry.host.code_graph(build).await
+}
+
 crate::commands! {
+	fs_code_graph([app] folder_path: String, build: bool),
 	fs_browse(path: Option<String>),
 	fs_read_range(path: String, offset: u64, length: u64),
 	fs_read_dir([app] path: String),

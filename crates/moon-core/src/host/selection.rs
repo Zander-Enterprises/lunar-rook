@@ -119,11 +119,34 @@ impl<'a> Repository<'a> {
 		])
 	}
 
-	/// The files that are committed but on purpose not on disk.
-	fn left_out(&self) -> MoonResult<HashSet<String>> {
-		let listed = checked(self.git(None).args(["ls-files", "-t", "-z"]))?;
-		let left_out = fields(&listed).filter_map(|line| line.strip_prefix("S "));
-		Ok(left_out.map(str::to_owned).collect())
+	/// The files Git was told to look away from: not on disk on purpose, or
+	/// changed only for this PC.
+	fn hidden(&self) -> MoonResult<Hidden> {
+		let listed = checked(self.git(None).args(["ls-files", "-v", "-z"]))?;
+		let mut hidden = Hidden::default();
+		for (mark, path) in fields(&listed).filter_map(|line| line.split_once(' ')) {
+			if mark.eq_ignore_ascii_case("S") {
+				hidden.skipped.insert(path.to_owned());
+			}
+			if mark.starts_with(|mark: char| mark.is_ascii_lowercase()) {
+				hidden.assumed.insert(path.to_owned());
+			}
+		}
+		Ok(hidden)
+	}
+
+	/// Hides them in `index` too, where writing a file forgets it. Only `there`
+	/// is in it.
+	fn hide(&self, hidden: &Hidden, there: &HashSet<String>, index: &str) -> MoonResult<()> {
+		let marks = [
+			("--skip-worktree", &hidden.skipped),
+			("--assume-unchanged", &hidden.assumed),
+		];
+		for (mark, paths) in marks {
+			let paths: Vec<&str> = there.intersection(paths).map(String::as_str).collect();
+			self.give_paths(&[mark], &paths, index)?;
+		}
+		Ok(())
 	}
 
 	/// Every file of a commit, with its mode and id.
@@ -136,6 +159,33 @@ impl<'a> Repository<'a> {
 			Some((path.to_owned(), (mode.to_owned(), id.to_owned())))
 		};
 		Ok(fields(&listed).filter_map(read).collect())
+	}
+
+	/// Whether something may run before a commit is made.
+	fn has_commit_hooks(&self) -> MoonResult<bool> {
+		let configured = self.git(None).args(["config", "--get-regexp", r"^hook\."]).output();
+		if configured.map_err(MoonError::io)?.status.success() {
+			return Ok(true);
+		}
+		let folder = self.text(&["rev-parse", "--path-format=absolute", "--git-path", "hooks"])?;
+		let folder = folder.trim_end_matches(['\n', '\r']);
+		for name in ["pre-commit", "prepare-commit-msg", "commit-msg"] {
+			if self.has_file(&format!("{folder}/{name}"))? {
+				return Ok(true);
+			}
+		}
+		Ok(false)
+	}
+
+	/// The first few files between two commits that are not in `picked`.
+	fn committed_besides(&self, picked: &HashSet<&str>, from: &str, to: &str) -> Option<String> {
+		let args = ["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to];
+		let committed = self.names(&args).ok()?;
+		let mut others: Vec<&str> = committed.iter().map(String::as_str).collect();
+		others.retain(|path| !picked.contains(path));
+		others.sort_unstable();
+		others.truncate(5);
+		(!others.is_empty()).then(|| others.join(", "))
 	}
 
 	/// Every staged file, with its mode and id.
@@ -167,6 +217,12 @@ impl<'a> Repository<'a> {
 		git.args(["update-index", "-z"]).args(options).arg("--stdin");
 		fed(&mut git, listed.as_bytes()).map(drop)
 	}
+}
+
+#[derive(Default)]
+struct Hidden {
+	skipped: HashSet<String>,
+	assumed: HashSet<String>,
 }
 
 /// One line for `git update-index --index-info -z`.
@@ -293,6 +349,17 @@ impl Index<'_> {
 			false => err,
 		})?;
 		self.refuse_others(paths)
+	}
+
+	/// Or a hook that stages every change would commit them.
+	fn hide_the_hidden(&self) -> MoonResult<()> {
+		let hidden = self.repository.hidden()?;
+		if hidden.skipped.is_empty() && hidden.assumed.is_empty() {
+			return Ok(());
+		}
+		let listed = checked(self.git().args(["ls-files", "-z"]))?;
+		let there = fields(&listed).map(str::to_owned).collect();
+		self.repository.hide(&hidden, &there, &self.path)
 	}
 
 	/// Nothing but the picked files may differ from the last commit.
@@ -543,8 +610,13 @@ pub(super) fn commit(root: &Utf8Path, target: &ShellTarget, wanted: &Wanted<'_>)
 	}
 	with_selection(&repository, picks, |index| {
 		// Without one, as when a file can't be read, the commit goes on.
-		let copy = SafetyCopy::take(&shared, &repository, format!("{}-all", index.path)).ok();
+		let copy = match repository.has_commit_hooks()? {
+			true => SafetyCopy::take(&shared, &repository, format!("{}-all", index.path)).ok(),
+			false => None,
+		};
+		let here = || repository.text(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
 		let branch = wanted.new_branch.map(|name| NewBranch::make(index, name)).transpose()?;
+		let branch_before = here();
 		let made = index.commit(message, amend).map_err(|err| {
 			if let Some(branch) = &branch {
 				branch.take_back();
@@ -556,17 +628,25 @@ pub(super) fn commit(root: &Utf8Path, target: &ShellTarget, wanted: &Wanted<'_>)
 		})?;
 		// The commit is made. What goes wrong from here on is no failure of it.
 		let always = paths.iter().copied().collect();
-		let brought = shared.bring(&index.from, &made, &always);
-		let warning = brought
-			.err()
-			.map(|err| format!("Committed, but the staged files could not be brought up to date: {err}"));
+		let mut warnings = Vec::new();
+		if let Some(others) = repository.committed_besides(&always, &index.from, &made) {
+			warnings.push(format!("Committed, with files a hook added: {others}."));
+		}
+		if here() != branch_before {
+			warnings.push("Committed, but on another branch: it was switched meanwhile.".to_owned());
+		}
+		if let Err(err) = shared.bring(&index.from, &made, &always) {
+			warnings.push(format!(
+				"Committed, but the staged files could not be brought up to date: {err}"
+			));
+		}
 		let log = repository.text(&["log", "-1", "--format=%h%n%s", &made]);
 		let log = log.unwrap_or_else(|_| format!("{}\n{message}", &made[..7]));
 		let mut lines = log.lines();
 		Ok(GitCommitResult {
 			short_sha: lines.next().unwrap_or_default().into(),
 			summary: lines.next().unwrap_or_default().into(),
-			warning,
+			warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
 		})
 	})
 }
@@ -625,6 +705,7 @@ fn with_selection<T>(
 		index.take(&paths)?;
 		picks.iter().try_for_each(|pick| index.partial(pick))?;
 	}
+	index.hide_the_hidden()?;
 	run(&index)
 }
 

@@ -246,6 +246,31 @@ fn a_file_kept_off_the_disk_on_purpose_is_not_deleted_later() {
 
 #[cfg(unix)]
 #[test]
+fn a_hook_does_not_commit_what_the_user_hid_from_git() {
+	for mark in ["--skip-worktree", "--assume-unchanged"] {
+		let scene = Scene::new();
+		scene.git(&["update-index", mark, "two"]);
+		scene.write("two", "PRIVATE\n");
+		scene.write("one", "mine\n");
+		scene.hook("pre-commit", "#!/bin/sh\ngit add -u\n");
+		scene.commit(&["one"]).unwrap();
+		assert_eq!(scene.committed(), ["M one"], "{mark}");
+		assert_eq!(scene.status(), "", "{mark}: it is still hidden");
+	}
+}
+
+#[cfg(unix)]
+#[test]
+fn a_commit_that_lands_on_another_branch_says_so() {
+	let scene = Scene::new();
+	scene.write("one", "mine\n");
+	scene.hook("pre-commit", "#!/bin/sh\ngit switch -qc theirs\n");
+	let done = scene.commit(&["one"]).unwrap();
+	assert!(done.warning.unwrap().contains("another branch"));
+}
+
+#[cfg(unix)]
+#[test]
 fn a_link_can_take_the_place_of_a_folder() {
 	let scene = Scene::new();
 	scene.write("d/x", "x\n");
@@ -355,7 +380,8 @@ fn a_file_a_hook_changes_is_up_to_date_and_what_others_staged_stays() {
 	scene.write("one", "mine\n");
 	scene.write("two", "theirs\n");
 	scene.git(&["add", "two"]);
-	scene.commit(&["one"]).unwrap();
+	let done = scene.commit(&["one"]).unwrap();
+	assert!(done.warning.unwrap().contains("version"), "the user didn't tick it");
 	assert_eq!(scene.committed(), ["M one", "A version"]);
 	assert_eq!(scene.status(), "M  two\n");
 }

@@ -12,9 +12,11 @@ Hold `index.lock` from before the last commit is read until the shared index is 
 
 A commit to a new branch makes the branch and moves HEAD under the same lock. If the commit fails, HEAD goes back and the branch is removed, unless somebody has committed there.
 
-A hook that fails halfway can leave files deleted (ADR 0015). So all changed files are kept in Git before the hooks run. After a failed commit the missing ones are put back. Files that only differ are left, because an agent may have edited them, and the message names the copy.
+A hook that fails halfway can leave files deleted (ADR 0015). So if there are hooks, all changed files are kept in Git before they run. After a failed commit the missing ones are put back. Files that only differ are left, because an agent may have edited them, and the message names the copy.
 
-Once the commit is made, trouble with the shared index is a warning and not a failed commit. After a commit, what was not selected stays out of the next one.
+Files hidden from Git, with `skip-worktree` or `assume-unchanged`, are hidden in the private index too. Otherwise a hook that runs `git add -u` would commit them.
+
+Once the commit is made, trouble with the shared index is a warning and not a failed commit. So are files that a hook added, and a branch that was switched meanwhile. After a commit, what was not selected stays out of the next one.
 
 A selected file can have a staged version that is neither committed nor on disk. Committing it drops that version, so the user is asked first. The texts under review come from Git, not from disk, because Git may change line endings. Of a change with several lines, each added line goes where the removed one it replaces was. Undo of the last ordinary local commit moves its branch back one parent and keeps the files. It also takes the undone version out of the index, but nothing staged since. Reject a changed tip or a commit reachable from known remote tracking refs.
 

@@ -6,11 +6,23 @@ use std::process::Command;
 
 use super::{checked, entry_of_change, MoonError, MoonResult, Repository, INDEX_PAUSE, INDEX_TRIES};
 
+/// Makes a file unless there is one. Only ever with `set -C`, or it could
+/// take a lock without knowing, or empty another's. Tried again for the reason
+/// when there is none.
+const CLAIM: &str = r#"
+if (set -C; : > "$1") 2> /dev/null; then echo made
+elif [ -e "$1" ]; then echo there
+elif (set -C; : > "$1"); then echo made
+elif [ -e "$1" ]; then echo there
+else exit 1
+fi"#;
+
 pub(super) struct SharedIndex<'a> {
 	repository: &'a Repository<'a>,
 	path: String,
 	/// The lock, and at the end also the next index, as Git does it.
 	lock: String,
+	is_ours: bool,
 }
 
 impl<'a> SharedIndex<'a> {
@@ -20,7 +32,12 @@ impl<'a> SharedIndex<'a> {
 		let lock = format!("{path}.lock");
 		for _ in 0..INDEX_TRIES {
 			if repository.claim(&lock)? {
-				return Ok(SharedIndex { repository, path, lock });
+				return Ok(SharedIndex {
+					repository,
+					path,
+					lock,
+					is_ours: true,
+				});
 			}
 			std::thread::sleep(INDEX_PAUSE);
 		}
@@ -42,7 +59,7 @@ impl<'a> SharedIndex<'a> {
 	/// Brings it from the commit `from` to `to`, for the files that differ
 	/// between them, and lets go. A file that somebody staged since stays
 	/// staged, unless it is among `always`.
-	pub(super) fn bring(self, from: &str, to: &str, always: &HashSet<&str>) -> MoonResult<()> {
+	pub(super) fn bring(mut self, from: &str, to: &str, always: &HashSet<&str>) -> MoonResult<()> {
 		self.copy_to(&self.lock)?;
 		let repository = self.repository;
 		let staged = repository.staged_since(from)?;
@@ -80,20 +97,25 @@ impl<'a> SharedIndex<'a> {
 				there.insert(path.to_owned());
 			}
 		}
-		let left_out = repository.left_out()?;
+		let hidden = repository.hidden()?;
 		repository.write_entries(&entries, &self.lock)?;
-		// Writing an entry forgets that the file isn't on disk on purpose, and
-		// the next commit would delete it.
-		let left_out: Vec<&str> = there.intersection(&left_out).map(String::as_str).collect();
-		repository.give_paths(&["--skip-worktree"], &left_out, &self.lock)?;
-		repository.replace(&self.lock, &self.path)
+		repository.hide(&hidden, &there, &self.lock)?;
+		self.hand_over()
+	}
+
+	/// Makes the lock the index. Whoever locks next has a lock of their own.
+	fn hand_over(&mut self) -> MoonResult<()> {
+		self.repository.replace(&self.lock, &self.path)?;
+		self.is_ours = false;
+		Ok(())
 	}
 }
 
 impl Drop for SharedIndex<'_> {
 	fn drop(&mut self) {
-		// Not there any more once it became the index.
-		self.repository.remove(&self.lock);
+		if self.is_ours {
+			self.repository.remove(&self.lock);
+		}
 	}
 }
 
@@ -108,9 +130,7 @@ impl Repository<'_> {
 
 	/// Makes a file, unless there is one.
 	fn claim(&self, path: &str) -> MoonResult<bool> {
-		let script =
-			r#"if (set -C; : > "$1") 2> /dev/null; then echo made; elif [ -e "$1" ]; then echo there; else : > "$1"; fi"#;
-		if let Some(said) = self.in_container(script, &[path]) {
+		if let Some(said) = self.in_container(CLAIM, &[path]) {
 			return said.map(|said| said.starts_with(b"made"));
 		}
 		match std::fs::File::create_new(path) {
@@ -120,7 +140,7 @@ impl Repository<'_> {
 		}
 	}
 
-	fn has_file(&self, path: &str) -> MoonResult<bool> {
+	pub(super) fn has_file(&self, path: &str) -> MoonResult<bool> {
 		let script = r#"if [ -e "$1" ]; then echo yes; fi"#;
 		if let Some(said) = self.in_container(script, &[path]) {
 			return said.map(|said| !said.is_empty());
@@ -153,3 +173,6 @@ impl Repository<'_> {
 		}
 	}
 }
+
+#[cfg(all(test, unix))]
+mod tests;

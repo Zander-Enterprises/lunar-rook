@@ -24,7 +24,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: never
   # Set in the repository's settings, under Actions > Variables.
-  SERVER: ${{ vars.FORGEJO_URL }}
+  SERVER: ${{ vars.HUB_URL }}
   TOKEN: ${{ github.token }}
 
 jobs:

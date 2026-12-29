@@ -2841,14 +2841,16 @@ export class CoderPanelState {
 	 *  reads through the backend's active-folder pointer and must
 	 *  wait until the workspace folder-restore loop has stopped
 	 *  mutating that pointer. */
-	async wireRuntime(): Promise<void> {
+	async wireRuntime(scratchOnly = false): Promise<void> {
 		if (this.#listenersWired) {
 			return;
 		}
 		this.#listenersWired = true;
 		try {
 			const unlisten = await subscribe(CODER_EVENT_CHANNEL, (payload: CoderEventEnvelope) => {
-				this.#dispatchEnvelope(payload);
+				// A standalone popup has no folder bar. Its backend files sessions
+				// under the home directory while its UI always uses the scratch bucket.
+				this.#dispatchEnvelope(scratchOnly ? { ...payload, folder: NO_FOLDER_KEY } : payload);
 			});
 			this.#unlisten.push(unlisten);
 		} catch {

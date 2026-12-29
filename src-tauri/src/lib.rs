@@ -72,7 +72,12 @@ pub fn run() {
 	// reqwest is unaffected either way (it picks its own provider).
 	let _ = rustls::crypto::ring::default_provider().install_default();
 
-	let cli_workspace = parse_workspace_arg();
+	let popup = commands::rook_assistant::rook_assistant_requested();
+	let cli_workspace = if popup {
+		Some("rook-assistant".to_owned())
+	} else {
+		parse_workspace_arg()
+	};
 	let workspaces_dir = resolve_workspaces_dir();
 	logging::init(
 		workspaces_dir
@@ -92,7 +97,12 @@ pub fn run() {
 	// The launcher / focus-relay paths return `None` here and the
 	// process exits with no window ever appearing.
 	let config_dir = resolve_config_dir().expect("could not resolve app config dir");
-	let workspaces_dir = workspaces_dir.expect("could not resolve workspaces dir");
+	let mut workspaces_dir = workspaces_dir.expect("could not resolve workspaces dir");
+	// Keep Canopy's instance socket and scratch state separate from a
+	// real workspace with the same slug.
+	if popup {
+		workspaces_dir.set_file_name("rook-popup");
+	}
 	let Some(boot) = bootstrap(&cli_workspace, &config_dir, &workspaces_dir) else {
 		return;
 	};
@@ -107,15 +117,35 @@ pub fn run() {
 		workspaces_dir,
 	})));
 
-	tauri::Builder::default()
+	let mut context = tauri::generate_context!();
+	let mut builder = tauri::Builder::default();
+	if popup {
+		let window = &mut context.config_mut().app.windows[0];
+		window.title = "Canopy".into();
+		window.width = commands::rook_assistant::WIDTH.into();
+		window.height = commands::rook_assistant::MIN_HEIGHT.into();
+		window.transparent = true;
+		window.shadow = false;
+		window.min_width = Some(window.width);
+		window.max_width = Some(window.width);
+		#[cfg(target_os = "linux")]
+		{
+			window.max_height = Some(window.height);
+		}
+		window.min_height = Some(commands::rook_assistant::MIN_HEIGHT.into());
+		window.center = true;
+		window.visible = false;
+		window.always_on_top = true;
+		window.skip_taskbar = true;
+		window.decorations = false;
+		window.resizable = false;
+	} else {
+		builder = builder.plugin(tauri_plugin_window_state::Builder::new().build());
+	}
+	builder
 		.plugin(tauri_plugin_clipboard_manager::init())
 		.plugin(tauri_plugin_dialog::init())
 		.plugin(tauri_plugin_opener::init())
-		// Persists window size / position / maximized / fullscreen
-		// state to a plugin-owned JSON next to `state.json` and
-		// restores it on next launch. No code on our side — the
-		// plugin hooks into window creation and close events.
-		.plugin(tauri_plugin_window_state::Builder::new().build())
 		.register_asynchronous_uri_scheme_protocol(file_protocol::SCHEME, |ctx, request, responder| {
 			let app = ctx.app_handle().clone();
 			tauri::async_runtime::spawn(async move {
@@ -172,6 +202,15 @@ pub fn run() {
 			commands::companion::companion_e2e_devices,
 			commands::companion::companion_e2e_revoke,
 			commands::browser::browser_capture,
+			#[cfg(unix)]
+			commands::rook_assistant::rook_assistant,
+			commands::rook_assistant::rook_assistant_requested,
+			commands::rook_assistant::canopy_drag,
+			#[cfg(unix)]
+			commands::rook_assistant::canopy_permissions,
+			commands::rook_assistant::rook_popup_visible,
+			commands::rook_assistant::rook_popup_resize,
+			commands::rook_assistant::rook_popup_model,
 			commands::voice::voice_start,
 			commands::voice::voice_stop,
 			commands::voice::voice_cancel,
@@ -198,7 +237,7 @@ pub fn run() {
 			// Coder sessions / folder summaries live alongside compose
 			// state under the shared `moon-ide/` data dir.
 			let moon_ide_data = workspaces_dir.parent().expect("workspaces_dir has a parent").to_owned();
-			let coder_sessions_dir = moon_ide_data.join("coder-sessions");
+			let coder_sessions_dir = moon_ide_data.join(if popup { "rook-assistant-sessions" } else { "coder-sessions" });
 			let folder_summaries_dir = moon_ide_data.join("folder-summaries");
 
 			// Host-side ssh-agent proxy (ADR 0060): a stable socket
@@ -245,7 +284,7 @@ pub fn run() {
 			// `restore_session` reads exactly what just hit
 			// disk, with no chance of a sibling process
 			// sneaking a write in between.
-			let loaded_state = if matches!(mode, AppMode::Workspace { .. }) {
+			let loaded_state = if !popup && matches!(mode, AppMode::Workspace { .. }) {
 				let now = std::time::SystemTime::now()
 					.duration_since(std::time::UNIX_EPOCH)
 					.map(|d| d.as_secs() as i64)
@@ -304,7 +343,7 @@ pub fn run() {
 			let remote = loaded_state
 				.workspaces
 				.iter()
-				.find(|m| m.id == workspace_id)
+				.find(|m| !popup && m.id == workspace_id)
 				.and_then(|m| m.remote.clone());
 			if let Some(target) = remote {
 				return setup_remote(
@@ -348,7 +387,8 @@ pub fn run() {
 			} else {
 				None
 			};
-			let initial_coder_models = moon_app::boot::coder_models(&loaded_state, initial_provider_lock.as_ref());
+			let mut initial_coder_models = moon_app::boot::coder_models(&loaded_state, initial_provider_lock.as_ref());
+			initial_coder_models.auto_title = !popup;
 			// Shared with the coder so its `list_terminals` /
 			// `read_terminal` tools see the same open terminals the
 			// user does (ADR 0048). Created here because both
@@ -378,7 +418,7 @@ pub fn run() {
 			// Workspace mode only — preboot has no agents to
 			// report on. Managed so the window-event handler and
 			// `workspace_set_color` can reach it.
-			if matches!(mode, AppMode::Workspace { .. }) {
+			if !popup && matches!(mode, AppMode::Workspace { .. }) {
 				let indicator = agent_indicator::AgentIndicator::spawn(
 					app.handle(),
 					workspace_id.clone(),
@@ -491,8 +531,17 @@ pub fn run() {
 			// Restore folder set from the per-workspace
 			// session.json. Only meaningful in workspace mode;
 			// preboot has nothing to restore.
-			if matches!(state.mode, AppMode::Workspace { .. }) {
+			if !popup && matches!(state.mode, AppMode::Workspace { .. }) {
 				tauri::async_runtime::block_on(restore_session(&state, &workspace_id));
+				#[cfg(unix)]
+				{
+					let listener = rook_assistant::listen_canopy(workspaces_dir.clone(), core.coder.clone());
+					tauri::async_runtime::spawn(async move {
+						if let Err(err) = listener.await {
+							tracing::warn!(%err, "Canopy permissions unavailable");
+						}
+					});
+				}
 			}
 
 			// Agents open terminals through the registry they share
@@ -505,7 +554,7 @@ pub fn run() {
 			// reconnect, not a re-enroll). Without this, the outbound
 			// client only ever existed after an in-session enroll — an
 			// IDE restart silently dropped off the relay.
-			if matches!(mode, AppMode::Workspace { .. }) {
+			if !popup && matches!(mode, AppMode::Workspace { .. }) {
 				match remote_bridge::load_credential() {
 					Ok(Some(cred)) => {
 						tracing::info!(bridge_url = %cred.bridge_url, "reconnecting to remote bridge with stored credential");
@@ -561,7 +610,7 @@ pub fn run() {
 			// and it self-exits when the last workspace closes. Dev
 			// builds skip this — a forked child can't reach the vite dev
 			// server, and the developer runs `moon-bridge serve` by hand.
-			if !cfg!(debug_assertions) && matches!(mode, AppMode::Workspace { .. }) {
+			if !popup && !cfg!(debug_assertions) && matches!(mode, AppMode::Workspace { .. }) {
 				// In a bundled build the bridge + PWA live under the
 				// tauri resource dir (`<resource>/bridge/`); in a
 				// `--no-bundle` build they sit next to the exe. Pass
@@ -583,7 +632,7 @@ pub fn run() {
 			// the time `auto_resume_project_composes` issues
 			// per-folder `compose up`s, which try to attach
 			// it to each project network).
-			if matches!(mode, AppMode::Workspace { .. }) {
+			if !popup && matches!(mode, AppMode::Workspace { .. }) {
 				// Start the docker-events watcher for this workspace's
 				// dev container so the status pip (and terminal
 				// reconciliation downstream) tracks daemon-driven
@@ -617,7 +666,7 @@ pub fn run() {
 			);
 			Ok(())
 		})
-		.build(tauri::generate_context!())
+		.build(context)
 		.expect("error while building moon-ide")
 		.run(|app, event| {
 			// moon-ide treats itself as the command centre for
@@ -1117,7 +1166,11 @@ fn bootstrap(
 			}),
 			Err(err) => {
 				tracing::info!(slug = %slug, error = %err, "workspace already owned; sending focus");
-				if let Err(send_err) = tauri::async_runtime::block_on(focus_socket::send_focus(workspaces_dir, slug)) {
+				if let Err(send_err) = tauri::async_runtime::block_on(focus_socket::send_focus(
+					workspaces_dir,
+					slug,
+					commands::rook_assistant::rook_assistant_requested(),
+				)) {
 					tracing::warn!(slug = %slug, error = %send_err, "failed to focus existing window");
 				}
 				None

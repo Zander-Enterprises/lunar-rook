@@ -1,16 +1,11 @@
 //! Microphone capture for the composer's voice input.
 //!
-//! Desktop-local on purpose: the microphone is on the machine running
-//! the window, while the workspace process (which transcribes) may be
-//! remote. Recording shells out to PipeWire's `pw-record` (falling back
-//! to ALSA's `arecord`) rather than linking an audio library, so the
-//! build needs no ALSA headers. Linux only for now.
-
-use std::path::PathBuf;
+//! The assistant transcribes on this desktop. The standard chat keeps its WAV contract.
+use base64::Engine as _;
 use std::time::Duration;
 
-use base64::Engine as _;
 use moon_protocol::MoonError;
+use rook_voice::Recognizer;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -23,7 +18,8 @@ const SILENCE_RMS: f64 = 100.0;
 
 struct Recording {
 	child: Child,
-	path: PathBuf,
+	dir: tempfile::TempDir,
+	recognizer: Option<Recognizer>,
 }
 
 #[derive(Default)]
@@ -71,13 +67,20 @@ pub async fn voice_start(voice: tauri::State<'_, Voice>) -> Result<(), MoonError
 	if slot.is_some() {
 		return Err(MoonError::invalid("already recording"));
 	}
-	let path = std::env::temp_dir().join(format!("moon-voice-{}.wav", std::process::id()));
-	let _ = std::fs::remove_file(&path);
+	let recognizer = crate::commands::rook_assistant::rook_assistant_requested()
+		.then(Recognizer::local)
+		.transpose()
+		.map_err(MoonError::internal)?;
+	let dir = tempfile::Builder::new()
+		.prefix("rook-voice-")
+		.tempdir()
+		.map_err(|err| MoonError::internal(format!("Could not create a recording directory: {err}")))?;
+	let path = dir.path().join("input.wav");
 	let path_str = path.to_string_lossy().into_owned();
 	for (program, args) in recorders(&path_str) {
 		match Command::new(program).args(&args).kill_on_drop(true).spawn() {
 			Ok(child) => {
-				*slot = Some(Recording { child, path });
+				*slot = Some(Recording { child, dir, recognizer });
 				return Ok(());
 			}
 			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -89,7 +92,7 @@ pub async fn voice_start(voice: tauri::State<'_, Voice>) -> Result<(), MoonError
 	))
 }
 
-/// Stop recording and return the clip as base64 WAV, or an empty
+/// Stop recording and return popup text or a normal chat WAV, or an empty
 /// string when nothing above silence was captured.
 #[tauri::command]
 pub async fn voice_stop(voice: tauri::State<'_, Voice>) -> Result<String, MoonError> {
@@ -97,11 +100,14 @@ pub async fn voice_stop(voice: tauri::State<'_, Voice>) -> Result<String, MoonEr
 		return Err(MoonError::invalid("not recording"));
 	};
 	finish(&mut recording.child).await;
-	let bytes = std::fs::read(&recording.path);
-	let _ = std::fs::remove_file(&recording.path);
+	let path = recording.dir.path().join("input.wav");
+	let bytes = tokio::fs::read(&path).await;
 	let bytes = bytes.map_err(|err| MoonError::internal(format!("could not read the recording: {err}")))?;
 	if wav_rms(&bytes).is_none_or(|rms| rms < SILENCE_RMS) {
 		return Ok(String::new());
+	}
+	if let Some(recognizer) = recording.recognizer {
+		return recognizer.transcribe(&path).await.map_err(MoonError::internal);
 	}
 	Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
@@ -111,7 +117,6 @@ pub async fn voice_stop(voice: tauri::State<'_, Voice>) -> Result<String, MoonEr
 pub async fn voice_cancel(voice: tauri::State<'_, Voice>) -> Result<(), MoonError> {
 	if let Some(mut recording) = voice.recording.lock().await.take() {
 		let _ = recording.child.kill().await;
-		let _ = std::fs::remove_file(&recording.path);
 	}
 	Ok(())
 }

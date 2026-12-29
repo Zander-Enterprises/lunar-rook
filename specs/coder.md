@@ -222,13 +222,17 @@ settings:
 
 Every change saves as it is made.
 
-In a local workspace, **Settings → Models → Assistant model** picks an
-account and model for the standalone Rook popup. **Use IDE default**
+In a local workspace, **Settings → Models → Canopy model** picks an
+account and model for Rook in the Canopy popup. **Use IDE default**
 follows the global choice. The desktop saves this optional pick in
 `rook-assistant-model.json` in its config directory. A separate file
 keeps the choice local even when project workspaces run over SSH.
 The popup picks it up on the next turn. Project chats and follow-ups
 sent to another session use their own settings.
+
+Canopy shows pending host and Claude tool permissions from live local
+sessions above the composer. The owner can allow a single action or deny it.
+See [ADR 0166](decisions/0166-canopy-local-permissions.md).
 
 The default is for new chats. A chat's first turn saves the account and
 model it used in the chat's header (`model_override`), and the chat stays

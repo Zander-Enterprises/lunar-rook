@@ -274,12 +274,13 @@ async fn probe_alive(path: &Path) -> bool {
 /// Send a `Focus` message to the existing owner of `slug`.
 /// Returns `Ok(())` on success, `Err` if the socket is missing,
 /// stale, or the write fails.
-pub async fn send_focus(workspaces_dir: &Utf8Path, slug: &str) -> std::io::Result<()> {
+pub async fn send_focus(workspaces_dir: &Utf8Path, slug: &str, assistant: bool) -> std::io::Result<()> {
 	let path = socket_path(workspaces_dir, slug);
 	let mut stream = tokio::time::timeout(CONNECT_TIMEOUT, LocalStream::connect(&path))
 		.await
 		.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "connect timed out"))??;
-	let bytes = encode_request(&Request::Focus)?;
+	let request = if assistant { Request::Assistant } else { Request::Focus };
+	let bytes = encode_request(&request)?;
 	stream.write_all(&bytes).await?;
 	stream.flush().await?;
 	Ok(())
@@ -385,6 +386,16 @@ async fn handle_connection(
 	};
 
 	match request {
+		Request::Assistant => {
+			if crate::commands::rook_assistant::rook_assistant_requested() {
+				let visible = app
+					.get_webview_window("main")
+					.is_some_and(|w| w.is_visible().unwrap_or(false));
+				if let Err(err) = app.emit("rook-assistant-toggle", !visible) {
+					tracing::warn!(%err, "Could not toggle Canopy");
+				}
+			}
+		}
 		Request::Focus => {
 			focus_main_window(&app);
 			// Fire-and-forget; the sender already disconnected

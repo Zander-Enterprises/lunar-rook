@@ -643,8 +643,12 @@ async fn answer_control_request(
 		Some(_) => new_message_id(),
 		None => format!("{}{}", host_command::CARD_PREFIX, new_message_id()),
 	};
+	let access = match request["tool_name"].as_str() {
+		Some("AskUserQuestion" | "") | None => CanopyAccess::IdeOnly,
+		Some(_) => CanopyAccess::ClaudeOnce,
+	};
 	let started = Instant::now();
-	rt.show_card(sink, &id, &card);
+	rt.show_card(sink, &id, &card, access);
 	let answer = handle_ask_user(state, rt, cancel, &id, &card).await;
 	rt.close_card(&id);
 	sink.send(CoderEvent::ToolResult {

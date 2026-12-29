@@ -23,6 +23,7 @@
 //!
 //! ```text
 //! request := "F\n"                     # bring the IDE window to front
+//!          | "A\n"                     # toggle Canopy
 //!          | "E\n" <host-path> "\n"    # open <host-path> as a buffer
 //!                                      # and block until the user is done
 //!
@@ -63,6 +64,8 @@ use std::io;
 pub enum Request {
 	/// "Bring the IDE window to front." Carries no body.
 	Focus,
+	/// Toggle the floating Canopy window.
+	Assistant,
 	/// "Open this host-absolute path as a buffer and block until
 	/// the user finishes or cancels." The path is sent verbatim;
 	/// the listener is responsible for any normalisation /
@@ -155,6 +158,7 @@ pub fn encode_request(req: &Request) -> Result<Vec<u8>, EncodeError> {
 	let mut out = Vec::new();
 	match req {
 		Request::Focus => out.extend_from_slice(b"F\n"),
+		Request::Assistant => out.extend_from_slice(b"A\n"),
 		Request::Edit { host_path } => {
 			if host_path.as_bytes().contains(&b'\n') {
 				return Err(EncodeError::NewlineInPath);
@@ -216,6 +220,7 @@ pub fn parse_request(buf: &[u8]) -> Result<(Request, usize), ParseError> {
 		.ok_or(ParseError::Truncated)?;
 	match *tag_byte {
 		b'F' => Ok((Request::Focus, after_tag)),
+		b'A' => Ok((Request::Assistant, after_tag)),
 		b'E' => {
 			let body_start = after_tag;
 			let body_nl = buf[body_start..]
@@ -358,6 +363,14 @@ impl From<EncodeError> for io::Error {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn assistant_toggle_round_trips() {
+		assert_eq!(
+			parse_request(&encode_request(&Request::Assistant).unwrap()).unwrap(),
+			(Request::Assistant, 2)
+		);
+	}
 
 	#[test]
 	fn encode_focus_is_two_bytes() {

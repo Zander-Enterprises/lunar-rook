@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
+	"crates/rook-voice",
+	"crates/rook-assistant",
 	"src-tauri",
 	"crates/moon-protocol",
 	"crates/moon-core",
@@ -29,6 +31,8 @@ rust-version = "1.89"
 license = "AGPL-3.0-or-later"
 
 [workspace.dependencies]
+rook-voice = { path = "crates/rook-voice" }
+rook-assistant = { path = "crates/rook-assistant" }
 moon-core = { path = "crates/moon-core" }
 moon-protocol = { path = "crates/moon-protocol" }
 moon-coder = { path = "crates/moon-coder" }

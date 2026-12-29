@@ -47,6 +47,9 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+	/// Handle one Rook assistant request from the owner over SSH.
+	#[cfg(unix)]
+	Assistant,
 	/// Sign in to Hugging Face (device flow — prints a URL + code to
 	/// approve from any browser). Stores the OAuth bundle in the OS
 	/// keyring, same entry the desktop uses.
@@ -216,6 +219,11 @@ fn main() -> anyhow::Result<()> {
 			Command::Enroll { bridge, code, label } => enroll(bridge, code, label).await,
 			Command::WorkspaceAdd { name, folder, slug } => workspace_add(name, folder, slug).await,
 			Command::WorkspaceRemoveFolder { workspace, folder } => workspace_remove_folder(workspace, folder).await,
+			#[cfg(unix)]
+			Command::Assistant => {
+				let catalog = app_state_store::load(&config_dir()?).await?.workspaces;
+				rook_assistant::stdio(&data_dirs()?.1, catalog).await
+			}
 			Command::Serve { workspace } => serve(workspace).await,
 			Command::Attach { workspace } => attach(workspace).await,
 			Command::Pair { workspace, no_qr } => pair(workspace, no_qr).await,
@@ -644,6 +652,21 @@ async fn serve(slug: String) -> anyhow::Result<()> {
 		log_streams: Default::default(),
 		fs_watcher,
 	});
+	#[cfg(unix)]
+	{
+		let permissions = rook_assistant::listen_canopy(workspaces_dir.clone(), coder.clone());
+		tokio::spawn(async move {
+			if let Err(err) = permissions.await {
+				tracing::warn!(%err, "Canopy permissions unavailable");
+			}
+		});
+		let assistant = rook_assistant::listen(workspaces_dir.clone(), coder.clone(), registry.clone());
+		tokio::spawn(async move {
+			if let Err(err) = assistant.await {
+				tracing::warn!(%err, "Rook assistant unavailable");
+			}
+		});
+	}
 	core.spawn_pumps();
 	core.install_agent_terminals();
 	tokio::spawn(moon_app::container_events::watch(core.clone()));

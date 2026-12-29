@@ -5,6 +5,7 @@
 
 pub mod app_info;
 pub mod app_state;
+pub mod assistant;
 pub mod browser;
 pub mod coder_graph;
 pub mod coder_hub;

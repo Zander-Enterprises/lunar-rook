@@ -1,0 +1,20 @@
+[package]
+name = "rook-assistant"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+moon-core = { workspace = true }
+moon-protocol = { workspace = true }
+moon-coder = { workspace = true }
+camino = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

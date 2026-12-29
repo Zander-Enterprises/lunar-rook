@@ -3665,6 +3665,8 @@ dependencies = [
  "moon-remote",
  "moon-terminal",
  "notify-rust",
+ "rook-assistant",
+ "rook-voice",
  "rustls",
  "serde",
  "serde_json",
@@ -3747,6 +3749,7 @@ dependencies = [
  "moon-terminal",
  "qrcode",
  "reqwest 0.12.28",
+ "rook-assistant",
  "rustls",
  "serde",
  "serde_json",
@@ -5301,6 +5304,29 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rook-assistant"
+version = "1.0.0"
+dependencies = [
+ "anyhow",
+ "camino",
+ "moon-coder",
+ "moon-core",
+ "moon-protocol",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "rook-voice"
+version = "1.0.0"
+dependencies = [
+ "dirs",
+ "tokio",
 ]
 
 [[package]]

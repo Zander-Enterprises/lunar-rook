@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
+use super::{new_message_id, publish_needs_input, CanopyAccess, CoderState, FolderEventSink, SessionRuntime};
 use crate::cloud::{project_of, Source};
 use crate::error::CoderError;
 use crate::event::CoderEvent;
@@ -168,7 +168,11 @@ impl AskHostCommand for OwnerAsker {
 		// would never show.
 		let card_id = format!("{CARD_PREFIX}{tool_call_id}:{}", new_message_id());
 		let args = card(tool, question);
-		self.rt.show_card(&self.sink, &card_id, &args);
+		let access = match kind {
+			Kind::Cloud | Kind::Folder => CanopyAccess::IdeOnly,
+			Kind::Command | Kind::Write | Kind::AgentFile => CanopyAccess::HostOnce,
+		};
+		self.rt.show_card(&self.sink, &card_id, &args, access);
 		let answer = self.rt.prompts.register(&card_id).await;
 		publish_needs_input(&self.state, &self.rt, &args).await;
 		let outcome = tokio::select! {

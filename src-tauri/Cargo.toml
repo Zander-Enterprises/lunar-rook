@@ -21,6 +21,8 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2.5", features = [] }
 
 [dependencies]
+rook-voice = { workspace = true }
+tempfile = { workspace = true }
 moon-app = { workspace = true }
 moon-coder = { workspace = true }
 moon-container = { workspace = true }
@@ -80,6 +82,7 @@ hostname = "0.4"
 # running, or did it crash?). Unix-only; Windows support is
 # deferred along with the rest of the single-instance plumbing.
 [target.'cfg(unix)'.dependencies]
+rook-assistant = { workspace = true }
 libc = { workspace = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "dragonfly", target_os = "netbsd", target_os = "openbsd"))'.dependencies]
@@ -93,6 +96,3 @@ cairo-rs = { version = "0.18", features = ["png"] }
 # The Notes screen's own view (ADR 0138), beside the main one.
 gtk = "0.18"
 moon-notes = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }

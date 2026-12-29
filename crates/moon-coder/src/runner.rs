@@ -22,6 +22,7 @@
 //! 6. Cap iterations at [`MAX_TURN_ITERATIONS`] so a misbehaving
 //!    model can't run forever.
 
+mod canopy;
 mod host_command;
 
 use std::collections::{HashMap, HashSet};
@@ -618,8 +619,17 @@ struct SessionRuntime {
 	open_cards: std::sync::Mutex<Vec<OpenCard>>,
 }
 
+/// Only the card's creator knows whether approval lasts beyond one action.
+#[derive(Clone, Copy)]
+enum CanopyAccess {
+	IdeOnly,
+	HostOnce,
+	ClaudeOnce,
+}
+
 #[derive(Clone)]
 struct OpenCard {
+	access: CanopyAccess,
 	id: String,
 	args: Value,
 	started_at_ms: i64,
@@ -641,8 +651,9 @@ impl SessionRuntime {
 	}
 
 	/// Shows a permission card, until [`Self::close_card`].
-	fn show_card(&self, sink: &FolderEventSink, id: &str, args: &Value) {
+	fn show_card(&self, sink: &FolderEventSink, id: &str, args: &Value, access: CanopyAccess) {
 		let card = OpenCard {
+			access,
 			id: id.to_owned(),
 			args: args.clone(),
 			started_at_ms: current_time_ms(),
@@ -7955,7 +7966,7 @@ fn spawn_turn_loop(
 						}
 					}
 				}
-				if auto_rename_after {
+				if auto_rename_after && state.models.read().await.auto_title {
 					let source = state.source_of(folder_for_turn.as_str()).await;
 					spawn_auto_rename(state.clone(), rt_for_turn.clone(), sink_for_turn, source);
 				}

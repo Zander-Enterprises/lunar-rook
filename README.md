@@ -226,6 +226,14 @@ docker build -t moon-base:dev images/moon-base/
   - Pick a sensible default model automatically after connecting to HF.
 - Better LSP restart on changed revs/..., need to restart manually at the moment to remove TS errors
 
+## Canopy
+
+Press Super+R, or run `moon-desktop --assistant`, on Linux to show or hide Canopy, the floating chat with Rook. The installer sets up Super+R on Omarchy's Hyprland. Drag the dotted grip, the orbit icon or the space around them to move the window. Escape hides it without clearing the draft.
+
+Review requests from live Rook sessions on this PC above the input. Check the workspace, session and action before choosing **Allow once** or **Deny**. Both the popup and the workspace process need a version with [local permissions](specs/decisions/0166-canopy-local-permissions.md).
+
+**Sessions** can also show configured SSH workspaces running a matching `moon-remote`. For optional local dictation, run `bash scripts/setup-rook-voice.sh` once and review the transcript before sending. See [the popup design](specs/decisions/0165-rook-assistant.md).
+
 ## License
 
 Lunar Rook is licensed under the GNU Affero General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).

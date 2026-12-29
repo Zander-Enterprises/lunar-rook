@@ -1,5 +1,6 @@
 import { mount } from 'svelte';
 import App from './App.svelte';
+import { ipc } from './lib/ipc';
 import './styles.css';
 import { frontendLog } from './lib/logs.svelte';
 
@@ -43,4 +44,14 @@ if (!target) {
 // appends; it doesn't replace.
 target.replaceChildren();
 
-mount(App, { target });
+void ipc.assistant
+	.requested()
+	.catch(() => false)
+	.then(async (popup) => {
+		if (popup) {
+			const { default: RookPopup } = await import('./lib/components/RookPopup.svelte');
+			mount(RookPopup, { target });
+			return;
+		}
+		mount(App, { target });
+	});

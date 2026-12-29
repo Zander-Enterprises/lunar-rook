@@ -1,3 +1,7 @@
+import type { CanopyCard } from '../../crates/moon-protocol/bindings/CanopyCard';
+import type { CanopyRequest } from '../../crates/moon-protocol/bindings/CanopyRequest';
+import type { RookAction } from '../../crates/moon-protocol/bindings/RookAction';
+import type { RookWorkspace } from '../../crates/moon-protocol/bindings/RookWorkspace';
 import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
 import type { GitReviewText } from '../../crates/moon-protocol/bindings/GitReviewText';
 import type { FileGraph } from '../../crates/moon-protocol/bindings/FileGraph';
@@ -370,11 +374,20 @@ export const ipc = {
 		get: () => local<SubagentModelPick | null>('rook_model_get'),
 		set: (pick: SubagentModelPick | null) => local<void>('rook_model_set', { pick }),
 	},
+	assistant: {
+		drag: () => local<void>('canopy_drag'),
+		permissions: (request: CanopyRequest) => local<CanopyCard[]>('canopy_permissions', { request }),
+		requested: () => local<boolean>('rook_assistant_requested'),
+		visible: (visible: boolean) => local<void>('rook_popup_visible', { visible }),
+		resize: (height: number) => local<void>('rook_popup_resize', { height }),
+		model: () => local<CoderModelSettings>('rook_popup_model'),
+		run: (host: string | null, action: RookAction) => local<RookWorkspace[]>('rook_assistant', { host, action }),
+	},
 	/** Microphone capture for the composer's voice input; desktop-
 	 *  local (the mic is on this machine, the workspace may not be). */
 	voice: {
 		start: () => local<void>('voice_start'),
-		/** Base64 WAV, or '' when only silence was captured. */
+		/** Popup text or standard chat WAV, or '' when only silence was captured. */
 		stop: () => local<string>('voice_stop'),
 		cancel: () => local<void>('voice_cancel'),
 	},

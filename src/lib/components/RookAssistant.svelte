@@ -1,0 +1,506 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { confirm } from '@tauri-apps/plugin-dialog';
+	import { coder } from '../coder.svelte';
+	import { ipc } from '../ipc';
+	import { formatError } from '../protocol';
+	import { workspace } from '../state.svelte';
+	import { findSessions, status, targetKey, type Machine, type Target, type SessionRequest } from '../rook-assistant';
+	import RefreshIcon from './icons/RefreshIcon.svelte';
+	import MicIcon from './icons/MicIcon.svelte';
+
+	let { request, back }: { request: SessionRequest | null; back: () => void } = $props();
+
+	let machines = $state<Machine[]>([]);
+	let refreshing = $state(false);
+	let search = $state('');
+	let runningOnly = $state(false);
+	let selected = $state('');
+	let preview = $state('');
+	async function select(target: Target) {
+		const key = targetKey(target);
+		selected = selected === key ? '' : key;
+		preview = '';
+		if (!selected || target.space.error) {
+			return;
+		}
+		try {
+			const result = await ipc.assistant.run(target.host, {
+				kind: 'inspect',
+				workspace: target.space.id,
+				id: target.session.id,
+			});
+			if (selected === key) {
+				preview = result[0]?.sessions[0]?.preview ?? 'No recent answer.';
+			}
+		} catch (err) {
+			if (selected === key) {
+				preview = formatError(err);
+			}
+		}
+	}
+	let drafts = $state<Record<string, string>>({});
+	let busy = $state(false);
+	let recording = $state(false);
+	let polling = false;
+	let disposed = false;
+	const matches = $derived(findSessions(machines, search, runningOnly));
+	const running = $derived(findSessions(machines, '', true).length);
+
+	async function refresh() {
+		if (polling || document.hidden || recording) {
+			return;
+		}
+		polling = true;
+		refreshing = true;
+		try {
+			const catalog = await ipc.workspaces.catalog();
+			const hosts = [...new Set([null, ...catalog.flatMap((m) => (m.remote ? [m.remote.host] : []))])];
+			machines = hosts.map((host) => machines.find((m) => m.host === host) ?? { host, spaces: [] });
+			await Promise.all(
+				hosts.map(async (host, index) => {
+					try {
+						const spaces = await ipc.assistant.run(host, { kind: 'list' });
+						machines[index] = { host, spaces };
+					} catch (err) {
+						machines[index] = { host, spaces: [], error: formatError(err) };
+					}
+				}),
+			);
+		} catch (err) {
+			workspace.flash(formatError(err));
+		} finally {
+			polling = false;
+			refreshing = false;
+		}
+	}
+
+	function route(command: SessionRequest) {
+		if (busy || recording) {
+			workspace.flash('Finish the current action first.');
+			return;
+		}
+		search = command.query;
+		runningOnly = command.running;
+		selected = '';
+		if (!search) {
+			coder.draft = '';
+			return;
+		}
+		const found = findSessions(machines, search, runningOnly);
+		const target = found[0];
+		if (refreshing || found.length !== 1 || !target || target.space.error) {
+			workspace.flash(
+				refreshing
+					? 'Checking machines. Try again when the list refreshes.'
+					: 'Choose one available session or narrow the search.',
+			);
+			return;
+		}
+		void select(target);
+		if (command.message) {
+			const key = targetKey(target);
+			if (target.session.archived || drafts[key]?.trim()) {
+				workspace.flash('Check the selected session before replacing its draft.');
+				return;
+			}
+			drafts[key] = command.message;
+			workspace.flash('Review the follow-up, then press Send.');
+		}
+		coder.draft = '';
+	}
+
+	onMount(() => {
+		void refresh().then(() => {
+			if (request && !disposed) {
+				route(request);
+			}
+		});
+		const timer = window.setInterval(() => {
+			if (!recording && !busy) {
+				void refresh();
+			}
+		}, 15000);
+		return () => {
+			disposed = true;
+			window.clearInterval(timer);
+			if (recording) {
+				void ipc.voice.cancel();
+			}
+		};
+	});
+
+	async function dictate(key: string) {
+		busy = true;
+		try {
+			if (!recording) {
+				await ipc.voice.start();
+				if (disposed) {
+					await ipc.voice.cancel();
+					return;
+				}
+				recording = true;
+				return;
+			}
+			recording = false;
+			const text = await ipc.voice.stop();
+			drafts[key] = [drafts[key], text].filter(Boolean).join(' ');
+			if (!text) {
+				workspace.flash("Didn't hear anything");
+			}
+		} catch (err) {
+			workspace.flash(formatError(err));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function manage(target: Target, kind: 'send' | 'stop') {
+		const { host, space, session } = target;
+		const key = targetKey(target);
+		const id = session.id;
+		const text = drafts[key]?.trim() ?? '';
+		busy = true;
+		try {
+			if (
+				kind === 'stop' &&
+				!(await confirm(`Stop “${session.title || id}” in ${space.name} on ${host ?? 'this PC'}?`, {
+					title: 'Canopy',
+					okLabel: 'Stop turn',
+				}))
+			) {
+				return;
+			}
+			await ipc.assistant.run(
+				host,
+				kind === 'send' ? { kind, workspace: space.id, id, text } : { kind, workspace: space.id, id },
+			);
+			if (kind === 'send') {
+				drafts[key] = '';
+			}
+			workspace.flash(kind === 'send' ? 'Message sent' : 'Stop requested');
+			await refresh();
+		} catch (err) {
+			workspace.flash(formatError(err));
+		} finally {
+			busy = false;
+		}
+	}
+
+	function addContext(target: Target) {
+		const { session, host, space } = target;
+		const line = [
+			host ?? 'This PC',
+			space.name,
+			session.project,
+			session.title || session.id,
+			space.error ? 'Offline' : status(session),
+		].join(' / ');
+		coder.draft = [coder.draft, line].filter(Boolean).join('\n');
+		back();
+	}
+</script>
+
+<section aria-label="IDE sessions">
+	<header>
+		<strong>Sessions</strong>
+		<button
+			type="button"
+			title="Refresh sessions"
+			aria-label="Refresh sessions"
+			disabled={refreshing || recording}
+			onclick={() => void refresh()}><RefreshIcon /></button
+		>
+	</header>
+	<input
+		type="search"
+		aria-label="Find sessions"
+		placeholder="Find a session or machine"
+		bind:value={search}
+		disabled={recording}
+	/>
+	<div class="filters">
+		<button type="button" aria-pressed={!runningOnly} disabled={recording} onclick={() => (runningOnly = false)}
+			>All sessions</button
+		>
+		<button type="button" aria-pressed={runningOnly} disabled={recording} onclick={() => (runningOnly = true)}
+			>Running {running}</button
+		>
+	</div>
+	<div class="list">
+		{#each matches as target (targetKey(target))}
+			{@const key = targetKey(target)}
+			{@const s = target.session}
+			<div class="row" class:chosen={key === selected}>
+				<button
+					type="button"
+					class="pick"
+					aria-expanded={key === selected}
+					disabled={recording || busy}
+					onclick={() => void select(target)}
+				>
+					<span class="label">{s.title || 'Untitled session'}</span>
+					<span class="location">{target.host ?? 'This PC'} · {target.space.name} / {s.project}</span>
+					<span class="state" class:live={s.running} class:failed={!s.running && s.failed}
+						>{target.space.error ? 'Offline' : status(s)}</span
+					>
+				</button>
+				{#if key === selected}
+					<div class="details">
+						{#if target.space.error}
+							<p>Open {target.space.name} in Rook on {target.host ?? 'this PC'} to manage this session.</p>
+						{:else}
+							<p class="preview">{preview || 'Reading latest answer…'}</p>
+						{/if}
+						{#if !s.archived && !target.space.error}
+							<textarea
+								rows="3"
+								aria-label="Follow-up for {s.title || s.id}"
+								placeholder="Message this session…"
+								bind:value={drafts[key]}
+								disabled={busy}
+							></textarea>
+							<div class="actions">
+								<button
+									type="button"
+									title="Dictate locally"
+									aria-label="Dictate locally"
+									aria-pressed={recording}
+									disabled={busy || refreshing}
+									onclick={() => void dictate(key)}><MicIcon />{recording ? ' Finish' : ''}</button
+								>
+								{#if recording}
+									<button
+										type="button"
+										onclick={() => {
+											recording = false;
+											void ipc.voice.cancel();
+										}}>Discard</button
+									>
+								{:else}
+									<button
+										type="button"
+										class="send"
+										disabled={busy || !drafts[key]?.trim()}
+										onclick={() => void manage(target, 'send')}>Send</button
+									>
+									{#if s.running}
+										<button type="button" class="stop" disabled={busy} onclick={() => void manage(target, 'stop')}
+											>Stop</button
+										>
+									{/if}
+								{/if}
+							</div>
+						{/if}
+						{#if coder.view === 'session'}
+							<button
+								type="button"
+								class="context"
+								title="Add this session’s title, location and status to your unsent draft"
+								onclick={() => addContext(target)}>Add status to chat</button
+							>
+						{/if}
+					</div>
+				{/if}
+			</div>
+		{:else}
+			<p>
+				{refreshing
+					? 'Checking workspaces…'
+					: search
+						? 'No matching sessions.'
+						: runningOnly
+							? 'No sessions running.'
+							: 'No sessions in open workspaces.'}
+			</p>
+		{/each}
+	</div>
+	<details>
+		<summary>Machines · {machines.length}</summary>
+		{#each machines as machine (machine.host)}
+			<strong>{machine.host ?? 'This PC'}</strong>
+			{#if machine.error}<p>{machine.error}</p>{/if}
+			{#each machine.spaces as space (space.id)}
+				<div class="space" title={space.error ?? space.name}>
+					<span>{space.name}</span>
+					<span>{space.error ? 'Offline' : space.sessions.length}</span>
+				</div>
+			{/each}
+		{/each}
+	</details>
+</section>
+
+<style>
+	section {
+		display: flex;
+		flex-direction: column;
+		min-height: 0;
+		flex: 1;
+		font-size: var(--m-text-sm);
+		color: var(--m-fg-muted);
+	}
+	header,
+	.actions,
+	.filters,
+	.space {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+	}
+	header {
+		padding: 0 10px 6px 14px;
+	}
+	header strong {
+		font-size: 18px;
+		color: var(--m-fg);
+		margin-right: auto;
+		letter-spacing: -0.5px;
+	}
+	button {
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
+		font: inherit;
+		cursor: pointer;
+		border: none;
+		border-radius: var(--m-radius-md);
+		background: none;
+		color: inherit;
+		padding: 6px;
+	}
+	button:disabled {
+		cursor: default;
+		opacity: 0.5;
+	}
+	button:hover:enabled,
+	button[aria-pressed='true'],
+	.chosen {
+		color: var(--m-fg);
+		background: var(--m-bg-3);
+	}
+	input,
+	textarea {
+		font: inherit;
+		background: var(--m-bg-1);
+		color: var(--m-fg);
+		border: 1px solid var(--m-border);
+		border-radius: var(--m-radius-md);
+		padding: 8px;
+		min-width: 0;
+	}
+	input {
+		margin: 0 12px;
+	}
+	button:focus-visible,
+	input:focus-visible,
+	textarea:focus-visible,
+	summary:focus-visible {
+		outline: 2px solid var(--m-accent);
+		outline-offset: -2px;
+	}
+	textarea {
+		resize: vertical;
+		box-sizing: border-box;
+		width: 100%;
+	}
+	.filters {
+		padding: 8px 10px;
+	}
+	.filters button {
+		font-weight: 500;
+	}
+	.list {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 0 6px;
+	}
+	.row {
+		border-radius: var(--m-radius-md);
+		margin: 2px 0;
+	}
+	.pick {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		text-align: left;
+		width: 100%;
+		padding: 9px 8px;
+		gap: 4px;
+	}
+	.label,
+	.location,
+	.space span {
+		overflow: hidden;
+		white-space: nowrap;
+		text-overflow: ellipsis;
+	}
+	.label {
+		color: var(--m-fg);
+		font-weight: 500;
+	}
+	.location {
+		grid-column: 1/-1;
+		font-size: var(--m-text-xs);
+		color: var(--m-fg-muted);
+	}
+	.state {
+		grid-area: 1/2;
+		font-size: var(--m-text-xs);
+	}
+	.live,
+	.context:hover {
+		color: var(--m-accent);
+	}
+	.failed,
+	.stop {
+		color: var(--m-danger);
+	}
+	.preview {
+		white-space: pre-wrap;
+		max-height: 12em;
+		overflow: auto;
+		margin: 0 0 8px;
+		line-height: 1.5;
+	}
+	.details {
+		padding: 0 8px 8px;
+	}
+	.actions {
+		margin-top: 4px;
+	}
+	.actions .send {
+		background: var(--m-fg);
+		color: var(--m-bg-1);
+		padding: 4px 12px;
+	}
+	.stop {
+		margin-left: auto;
+	}
+	.context {
+		font-size: var(--m-text-xs);
+	}
+	p {
+		padding: 6px 8px;
+		overflow-wrap: anywhere;
+	}
+	details {
+		border-top: 1px solid var(--m-border);
+		padding: 8px 14px 0;
+		max-height: 35%;
+		overflow: auto;
+	}
+	summary {
+		cursor: pointer;
+		padding: 5px 0;
+	}
+	details strong {
+		display: block;
+		color: var(--m-fg);
+		margin: 8px 0;
+		overflow-wrap: anywhere;
+	}
+	.space {
+		justify-content: space-between;
+		min-height: 24px;
+	}
+</style>

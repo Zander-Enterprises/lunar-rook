@@ -28,11 +28,7 @@ pub struct RemoteWorkspace {
 impl RemoteWorkspace {
 	/// Start connecting. Must run on the tokio runtime.
 	pub fn connect(target: &RemoteTarget, events: Arc<dyn EventSink>) -> Result<Self, MoonError> {
-		validate_target(target)?;
-		let ssh = Ssh {
-			host: target.host.clone(),
-			control_dir: control_dir()?,
-		};
+		let ssh = Ssh::for_target(target)?;
 		let tunnels = Arc::new(Tunnels {
 			ssh: ssh.clone(),
 			forwarded: tokio::sync::Mutex::default(),
@@ -153,6 +149,14 @@ pub struct Ssh {
 }
 
 impl Ssh {
+	pub(crate) fn for_target(target: &RemoteTarget) -> Result<Self, MoonError> {
+		validate_target(target)?;
+		Ok(Self {
+			host: target.host.clone(),
+			control_dir: control_dir()?,
+		})
+	}
+
 	/// `ssh … <host>`, ready for a remote command line to be appended.
 	pub fn command(&self) -> tokio::process::Command {
 		let mut command = tokio::process::Command::new("ssh");

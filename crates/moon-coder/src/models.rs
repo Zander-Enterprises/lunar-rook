@@ -68,6 +68,9 @@ fn session_pick() -> Option<SessionModel> {
 
 #[derive(Debug, Clone)]
 pub struct CoderModels {
+	/// A dedicated popup has no title list and must not pass its transcript
+	/// to a separate helper model for naming.
+	pub auto_title: bool,
 	/// HF-tier standard slug (optionally `:provider` /
 	/// `:fastest` / `:cheapest` / `:preferred` suffixed). Empty
 	/// string → fall back to [`DEFAULT_STANDARD_MODEL`]. Read only
@@ -171,6 +174,7 @@ pub struct CoderModels {
 impl Default for CoderModels {
 	fn default() -> Self {
 		Self {
+			auto_title: true,
 			standard: DEFAULT_STANDARD_MODEL.to_string(),
 			cheap: DEFAULT_CHEAP_MODEL.to_string(),
 			bill_to: None,

@@ -57,7 +57,7 @@ pub(crate) async fn window_open_impl(state: &AppState, workspace_id: String) -> 
 	}
 
 	if focus_socket::workspace_is_live(&state.workspaces_dir, &workspace_id).await {
-		focus_socket::send_focus(&state.workspaces_dir, &workspace_id)
+		focus_socket::send_focus(&state.workspaces_dir, &workspace_id, false)
 			.await
 			.map_err(|err| MoonError::Internal(format!("failed to focus existing window: {err}")))?;
 		moon_app::bump_last_active(&state.config_dir, &workspace_id).await;

@@ -1,0 +1,11 @@
+[package]
+name = "rook-voice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+dirs = { workspace = true }
+tokio = { workspace = true }

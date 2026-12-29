@@ -21,6 +21,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -66,6 +67,7 @@ for (const name of older.slice(KEPT).filter((old) => !inUse.has(old))) {
 	rmSync(join(home, name), { recursive: true });
 }
 addToLauncher();
+addAssistantKey();
 console.log(`Installed ${target}`);
 
 /** Unless the user has an entry for it, whatever its name. */
@@ -94,6 +96,69 @@ function addToLauncher() {
 		'Categories=Development;IDE;',
 	];
 	writeFileSync(join(entries, 'rook-ide.desktop'), `${entry.join('\n')}\n`);
+}
+
+/** Super+R toggles the Rook popup (ADR 0165), on Omarchy's Hyprland. */
+function addAssistantKey() {
+	const command = `${join(link, 'moon-desktop')} --assistant`;
+	const hypr = join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'hypr');
+	const config = join(hypr, 'hyprland.lua');
+	if (!existsSync(config) || !readFileSync(config, 'utf8').includes('default.hypr.omarchy')) {
+		console.log(`No Omarchy Hyprland config: bind \`${command}\` to a key to open the Rook popup.`);
+		return;
+	}
+	const ours = join(hypr, 'rook-ide.lua');
+	if (!existsSync(ours) && isSuperRTaken()) {
+		console.log(`Super+R is already bound: bind \`${command}\` to another key to open the Rook popup.`);
+		return;
+	}
+	const bind = [
+		"-- Written by Rook IDE's installer, and again on every install.",
+		`o.bind("SUPER + R", "Rook assistant", ${JSON.stringify(command)})`,
+		'',
+		'-- Omarchy puts a titlebar on every floating window; the popup draws its own grip.',
+		'if hl.plugin and hl.plugin.hyprbars then',
+		'\thl.window_rule({ match = { class = "^moon-desktop$", title = "^Canopy$" }, ["hyprbars:no_bar"] = true })',
+		'end',
+	];
+	writeFileSync(ours, `${bind.join('\n')}\n`);
+	loadFromConfig(config);
+	reportConfigErrors();
+}
+
+/** pcall keeps Hyprland starting if rook-ide.lua is later removed. */
+function loadFromConfig(config) {
+	const text = readFileSync(config, 'utf8');
+	const load = 'pcall(require, "hypr.rook-ide") -- Rook IDE: Super+R opens the Rook popup';
+	if (text.includes('"hypr.rook-ide"')) {
+		return;
+	}
+	const after = 'require("hypr.bindings")\n';
+	const updated = text.includes(after) ? text.replace(after, `${after}${load}\n`) : `${text.trimEnd()}\n${load}\n`;
+	writeFileSync(config, updated);
+}
+
+/** A key the user already bound stays theirs. Outside Hyprland, nothing is bound yet. */
+function isSuperRTaken() {
+	const SUPER = 64;
+	try {
+		const binds = JSON.parse(execFileSync('hyprctl', ['binds', '-j'], { encoding: 'utf8' }));
+		return binds.some((bind) => bind.modmask === SUPER && bind.key.toUpperCase() === 'R');
+	} catch {
+		return false;
+	}
+}
+
+function reportConfigErrors() {
+	try {
+		execFileSync('hyprctl', ['reload'], { stdio: 'ignore' });
+		const errors = execFileSync('hyprctl', ['configerrors'], { encoding: 'utf8' }).trim();
+		if (errors) {
+			console.error(`Hyprland reports config errors:\n${errors}`);
+		}
+	} catch {
+		// Not inside a Hyprland session; the key works from the next login.
+	}
 }
 
 /** Installs a running program was started from. */

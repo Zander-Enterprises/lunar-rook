@@ -253,7 +253,7 @@
 
 	{#if remote.target === null}
 		<label class="field">
-			<span>Assistant model</span>
+			<span>Canopy model</span>
 			<select value={selectedKey} disabled={pending} onchange={(event) => void chooseAssistant(event.currentTarget)}>
 				<option value="">Use IDE default</option>
 				{#if assistant && !listed.some((row) => modelKey(row) === selectedKey)}
@@ -263,13 +263,13 @@
 					<option value={modelKey(model)}>{model.name} · {model.accountName}</option>
 				{/each}
 			</select>
-			<span class="hint">Applies to the next message in the Rook popup. Project chats keep their own models.</span>
+			<span class="hint">Applies to the next message in Canopy. Project chats keep their own models.</span>
 		</label>
 		{#if assistantError}
 			<p class="error" role="alert">{assistantError}</p>
 		{/if}
 	{:else}
-		<p class="hint">Choose the assistant model in a local workspace on this PC.</p>
+		<p class="hint">Choose the Canopy model in a local workspace on this PC.</p>
 	{/if}
 
 	<section aria-label="Thinking">

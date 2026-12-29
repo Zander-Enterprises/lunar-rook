@@ -193,6 +193,22 @@ export type CoderView = 'empty' | 'session' | 'subagent';
  *  `error` / `aborted` once `subagent_finished` lands. */
 export type SubagentStatus = 'running' | 'done' | 'error';
 
+type ToolRow = Extract<CoderRow, { kind: 'tool' }>;
+
+/** A worker's open permission card, shown in its coordinator's chat. */
+export type WorkerPermission = { worker: { id: string; folder: string }; card: ToolRow };
+
+/** A question or permission card nobody has answered yet. */
+function isOpenCard(row: CoderRow): row is ToolRow {
+	return row.kind === 'tool' && row.name === 'ask_user' && !row.hasResult;
+}
+
+/** The id marks a card only the user may answer (`CARD_PREFIX` in
+ *  `runner/host_command.rs`). */
+export function isPermissionCard(callId: string): boolean {
+	return callId.startsWith('host-command:');
+}
+
 /** Summary card displayed inline under a `task` tool
  *  call in the parent's transcript. Keyed by `toolCallId` so the
  *  card lookup matches the tool row's stable id. */
@@ -3588,6 +3604,28 @@ export class CoderPanelState {
 		return [...this.subagentSummaries.values()].filter((s) => s.worker && this.isSessionRunningAnywhere(s.id));
 	}
 
+	/** Permission cards the visible session's workers wait on, oldest
+	 *  first, so the user can answer them here (ADR 0163). A worker's
+	 *  plain questions stay out: the coordinator may answer those. */
+	get workerPermissions(): WorkerPermission[] {
+		const coordinatorId = this.current.visibleSessionId;
+		if (coordinatorId === null) {
+			return [];
+		}
+		const requests: WorkerPermission[] = [];
+		for (const [folderPath, folder] of this.byFolder) {
+			for (const [id, session] of folder.sessionsById) {
+				if (!session.awaitingInput || this.#orchestratorOf(folder, id) !== coordinatorId) {
+					continue;
+				}
+				const worker = { id, folder: this.#sessionWorktreeRoot(folder, id) ?? folderPath };
+				const cards = session.rows.filter(isOpenCard).filter((card) => isPermissionCard(card.id));
+				requests.push(...cards.map((card) => ({ worker, card })));
+			}
+		}
+		return requests.toSorted((a, b) => a.card.startedAt - b.card.startedAt);
+	}
+
 	/** A session's title, whichever folder it lives in. */
 	sessionTitle(sessionId: string): string | null {
 		for (const folder of this.byFolder.values()) {
@@ -3999,9 +4037,7 @@ export class CoderPanelState {
 			// cleared `awaitingInput` too.
 			if (envelope.event.in_flight) {
 				sessionBucket.busy = true;
-				sessionBucket.awaitingInput = sessionBucket.rows.some(
-					(row) => row.kind === 'tool' && row.name === 'ask_user' && !row.hasResult,
-				);
+				sessionBucket.awaitingInput = sessionBucket.rows.some(isOpenCard);
 			}
 			return;
 		}
@@ -4232,11 +4268,10 @@ export class CoderPanelState {
 							session.pendingNotify = [...session.pendingNotify, notifyId];
 						}
 					}
-					// The parked `ask_user` prompt just resolved
-					// (answered or skipped) — drop the "needs input"
-					// cue; the turn either continues working or ends.
+					// Parallel tool calls can each have a card open, so
+					// the "needs input" cue stays until the last settles.
 					if (toolRow.name === 'ask_user') {
-						session.awaitingInput = false;
+						session.awaitingInput = session.rows.some(isOpenCard);
 					}
 				}
 				// Mirror the canonical post-merge list from a

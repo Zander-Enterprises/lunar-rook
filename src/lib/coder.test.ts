@@ -7,7 +7,15 @@ import {
 	type TerminalAttachment,
 } from './coder.svelte';
 import { ipc } from './ipc';
-import type { CoderModelSettings, CoderProviderConfig, CoderSessionSummary, CoderStatus } from './protocol';
+import type {
+	CoderEvent,
+	CoderEventEnvelope,
+	CoderModelSettings,
+	CoderProviderConfig,
+	CoderSessionSummary,
+	CoderStatus,
+} from './protocol';
+import * as transport from './transport';
 
 const PARENT = '/repo';
 const WORKTREE = '/repo/.worktrees/agent-abc';
@@ -21,6 +29,91 @@ function summary(id: string, worktreeRoot: string | null): CoderSessionSummary {
 		worktree_root: worktreeRoot,
 	};
 }
+
+describe('worker permission cards in the coordinator (ADR 0163)', () => {
+	/** A chat on screen with one worker of its own, in another folder. */
+	async function chatWithWorker() {
+		let deliver = (_: CoderEventEnvelope): void => {};
+		vi.spyOn(transport, 'subscribe').mockImplementation((channel, handler) => {
+			if (channel === 'coder:event') {
+				deliver = (envelope) => void Reflect.apply(handler, undefined, [envelope]);
+			}
+			return Promise.resolve(() => {});
+		});
+		const coder = new CoderPanelState();
+		await coder.wireRuntime();
+		coder.setActiveFolder(PARENT, PARENT);
+		coder.current.visibleSessionId = 'manager';
+		const send = (folder: string, session_id: string, event: CoderEvent) => deliver({ folder, session_id, event });
+		send(PARENT, 'manager', {
+			kind: 'subagent_spawned',
+			tool_call_id: 'spawn',
+			subagent_id: 'worker',
+			target_folder: '/other',
+			mode: 'agent',
+			worker: true,
+		});
+		const worker = coder.sessionStateFor('/other', 'worker');
+		worker.busy = true;
+		const ask = (id: string) =>
+			send('/other', 'worker', { kind: 'tool_call', id, name: 'ask_user', args: { questions: [] } });
+		const settle = (id: string) =>
+			send('/other', 'worker', {
+				kind: 'tool_result',
+				id,
+				result: { status: 'answered', answers: [] },
+				is_error: false,
+			});
+		const stop = () => send('/other', 'worker', { kind: 'aborted' });
+		return { coder, worker, ask, settle, stop };
+	}
+
+	const cardIds = (coder: CoderPanelState) => coder.workerPermissions.map((request) => request.card.id);
+
+	it('shows them until each is answered', async () => {
+		const { coder, worker, ask, settle } = await chatWithWorker();
+		ask('host-command:1');
+		ask('host-command:2');
+		expect(cardIds(coder)).toEqual(['host-command:1', 'host-command:2']);
+		expect(coder.workerPermissions[0]?.worker.id).toBe('worker');
+
+		settle('host-command:1');
+		expect(cardIds(coder)).toEqual(['host-command:2']);
+		expect(worker.awaitingInput).toBe(true);
+
+		settle('host-command:2');
+		expect(cardIds(coder)).toEqual([]);
+		expect(worker.awaitingInput).toBe(false);
+	});
+
+	it("leaves out a worker's plain questions, which the coordinator may answer", async () => {
+		const { coder, ask } = await chatWithWorker();
+		ask('call-1');
+		expect(cardIds(coder)).toEqual([]);
+	});
+
+	it('shows nothing in a chat that did not start the worker', async () => {
+		const { coder, ask } = await chatWithWorker();
+		ask('host-command:1');
+		coder.current.visibleSessionId = 'another-chat';
+		expect(cardIds(coder)).toEqual([]);
+	});
+
+	it('includes a worker that was attached rather than spawned', async () => {
+		const { coder, ask } = await chatWithWorker();
+		coder.bucketFor('/other').sessions = [{ ...summary('worker', WORKTREE), orchestrator_session_id: 'adopter' }];
+		coder.current.visibleSessionId = 'adopter';
+		ask('host-command:1');
+		expect(coder.workerPermissions[0]?.worker).toEqual({ id: 'worker', folder: WORKTREE });
+	});
+
+	it('drops a card whose turn was stopped', async () => {
+		const { coder, ask, stop } = await chatWithWorker();
+		ask('host-command:1');
+		stop();
+		expect(cardIds(coder)).toEqual([]);
+	});
+});
 
 describe('folder-bar agent-status rollups (ADR 0028)', () => {
 	it('keeps a worktree session off the parent row and on the worktree row', () => {

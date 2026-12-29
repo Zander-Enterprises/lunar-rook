@@ -15,7 +15,7 @@
 ## Limits
 
 - **Nothing is signed**, and the app doesn't look for updates.
-- **Linux on x64 only** so far.
+- **x64 only**, for Linux and Windows. The Windows installer is an early version ([ADR 0153](0153-windows.md)).
 
 ## Rejected alternatives
 

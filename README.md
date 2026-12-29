@@ -91,7 +91,9 @@ bun run install:app
 2. Push a tag such as `v1.0.0`. The server builds the packages, the Notes screen included, and puts them in a draft under Releases.
 3. Try the files of that draft, then publish it.
 
-For Linux there are two packages. The `.deb` is for Debian 12, Ubuntu 24.04 and newer. The `.tar.zst` is for any other distribution: unpack it and run `./install.sh`, which installs for your user only. That one needs `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator` and `bubblewrap` from your distribution. The reasons are in [ADR 0159](specs/decisions/0159-releases.md).
+For Linux there are two packages. The `.deb` is for Debian 12, Ubuntu 24.04 and newer. The `.tar.zst` is for any other distribution: unpack it and run `./install.sh`, which installs for your user only. That one needs `webkit2gtk-4.1`, `gtk3`, `libayatana-appindicator` and `bubblewrap` from your distribution.
+
+For Windows there is an installer, made on the same server (`.forgejo/workflows/release-windows.yml`). It is an early version: there is no sandbox and no Notes screen yet, and agents' commands need [Git for Windows](https://git-scm.com) ([ADR 0153](specs/decisions/0153-windows.md)). The reasons for the packages are in [ADR 0159](specs/decisions/0159-releases.md).
 
 > **Phased delivery rule** — each phase ends with a hand-back to a human reviewer. AI agents do not start the next phase on their own. See [AGENTS.md](AGENTS.md#phased-delivery).
 

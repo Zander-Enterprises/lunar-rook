@@ -104,6 +104,28 @@ fn an_agent_hears_where_something_is_and_what_uses_it() {
 }
 
 #[test]
+fn paths_use_the_same_links_as_the_graph_tab() {
+	let index: Index = serde_json::from_value(json!({
+		"nodes": [
+			{"id":"file", "label":"src/lib.rs", "source_file":"one/src/lib.rs"},
+			{"id":"a", "label":"run()", "source_file":"one/src/lib.rs"},
+			{"id":"b", "label":"load()", "source_file":"two/src/lib.rs"},
+		],
+		"links": [
+			{"source":"a", "target":"b", "relation":"calls"},
+		],
+	}))
+	.unwrap();
+	assert_eq!(index.inside("one/src/lib.rs").symbols.len(), 1);
+	let first = index.describe("one/src/lib.rs");
+	assert_eq!(first["found"], 1);
+	assert_eq!(first["matches"][0]["is"], "one/src/lib.rs");
+	assert_eq!(first["matches"][0]["uses"], json!(["two/src/lib.rs"]));
+	let second = index.describe("two/src/lib.rs");
+	assert_eq!(second["matches"][0]["used_by"], json!(["one/src/lib.rs"]));
+}
+
+#[test]
 fn a_games_files_use_each_other_by_path_and_by_class() {
 	let place = tempfile::tempdir().unwrap();
 	let write = |file: &str, text: &str| {
@@ -141,16 +163,16 @@ fn a_games_files_use_each_other_by_path_and_by_class() {
 }
 
 #[tokio::test]
-async fn it_is_off_until_the_user_turns_it_on_and_only_with_the_sandbox() {
+async fn automatic_indexing_requires_the_sandbox() {
 	let place = tempfile::tempdir().unwrap();
 	let project = place.path().join("project");
 	std::fs::create_dir(&project).unwrap();
 	let project = folder(&project);
 	let sandbox = WorkspaceSandbox::default();
 	let graphs = CodeGraphs::new(place.path().join("graphs"), sandbox.clone());
-	assert!(!graphs.is_on(&project) && !graphs.is_used());
+	assert!(!graphs.is_on(&project));
 	assert!(graphs.files(&project).unwrap().obstacle.is_some());
-	assert!(graphs.set_on(&project, true).is_err(), "there is no sandbox yet");
+	assert!(graphs.refresh(&project).await.is_err(), "there is no sandbox yet");
 	assert!(graphs.answer(&project, "x").await.is_err());
 }
 
@@ -171,8 +193,9 @@ async fn a_project_is_indexed_without_being_written_to() {
 	let sandbox = WorkspaceSandbox::default();
 	sandbox.set_up(&place.path().join("state"));
 	let graphs = CodeGraphs::new(place.path().canonicalize().unwrap().join("graphs"), sandbox);
-	graphs.set_on(&entry, true).unwrap();
-	graphs.refresh(&entry).await.unwrap();
+	assert!(graphs.is_on(&entry));
+	let answer = graphs.answer(&entry, "two").await.unwrap();
+	assert_eq!(answer["found"], 1);
 	let files = graphs.files(&entry).unwrap();
 	assert_eq!(files.files, ["a.py", "b.py"]);
 	assert_eq!(files.links, [GraphLink { from: 0, to: 1 }]);
@@ -185,6 +208,4 @@ async fn a_project_is_indexed_without_being_written_to() {
 	.unwrap();
 	graphs.refresh(&entry).await.unwrap();
 	assert_eq!(graphs.inside(&entry, "b.py").unwrap().symbols.len(), 2);
-	graphs.set_on(&entry, false).unwrap();
-	assert!(!graphs.is_on(&entry));
 }

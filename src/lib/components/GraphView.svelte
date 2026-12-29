@@ -32,7 +32,7 @@
 	let project = $state.raw<ProjectGraph | null>(null);
 	/** The file whose functions are shown, or none for the whole project. */
 	let inside = $state.raw<{ file: string; graph: FileGraph } | null>(null);
-	let isIndexing = $state(false);
+	let isIndexing = $state(true);
 	let error = $state<string | null>(null);
 	let query = $state('');
 	let hidden = $state.raw<ReadonlySet<number>>(new Set());
@@ -108,21 +108,8 @@
 	async function load(): Promise<void> {
 		try {
 			project = await ipc.graph.files(folder);
-			isIndexing ||= project.is_on && project.files.length === 0 && error === null;
+			isIndexing = false;
 			await (inside === null ? showFiles() : showInside(inside.file));
-		} catch (err) {
-			error = formatError(err);
-		}
-	}
-
-	async function turn(on: boolean): Promise<void> {
-		error = null;
-		try {
-			await ipc.graph.setOn(folder, on);
-			isIndexing = on;
-			inside = null;
-			selected = null;
-			await load();
 		} catch (err) {
 			error = formatError(err);
 		}
@@ -396,12 +383,6 @@
 			<p>See which files of this project use which. Agents can look things up in it too.</p>
 			{#if project.obstacle !== null}
 				<p role="alert">{project.obstacle}</p>
-			{:else}
-				<button type="button" class="primary" onclick={() => void turn(true)}>Turn on for this project</button>
-				<p class="small">
-					Rook downloads the program Graphify once. It takes about 160 MB. It reads the code in the sandbox, without the
-					network, and adds nothing to the project.
-				</p>
 			{/if}
 			{#if error !== null}<p role="alert">{error}</p>{/if}
 		</div>
@@ -482,7 +463,6 @@
 		{/if}
 
 		<div class="foot" role="status">
-			<button type="button" onclick={() => void turn(false)}>Turn off</button>
 			{#if error !== null}
 				<span role="alert">{error}</span>
 			{:else if isIndexing}
@@ -559,9 +539,6 @@
 	small,
 	.foot {
 		color: var(--m-fg-muted);
-	}
-	.small {
-		font-size: var(--m-text-xs);
 	}
 	[role='alert'] {
 		color: var(--m-danger);
@@ -709,12 +686,6 @@
 		left: var(--m-space-3);
 		right: 140px;
 		pointer-events: none;
-	}
-	.foot button {
-		pointer-events: auto;
-		background: transparent;
-		color: inherit;
-		text-decoration: underline;
 	}
 	.zoom {
 		right: var(--m-space-3);

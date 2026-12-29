@@ -16,6 +16,7 @@ use moon_sandbox::{Job, Sandbox};
 #[derive(Clone, Default)]
 pub(crate) struct WorkspaceSandbox {
 	made: Arc<OnceLock<Sandbox>>,
+	starting: Arc<OnceLock<tokio::sync::watch::Receiver<()>>>,
 	/// Whether each folder may be shown in it, once asked.
 	fit: Arc<Mutex<HashMap<String, bool>>>,
 	/// Folders of the app's own that commands may read.
@@ -36,6 +37,25 @@ impl WorkspaceSandbox {
 		WorkspaceSandbox {
 			shown: Arc::new(vec![folder]),
 			..WorkspaceSandbox::default()
+		}
+	}
+
+	/// Dropping the sender wakes graph readers on both success and failure.
+	pub fn start(&self, state: PathBuf) {
+		let (done, starting) = tokio::sync::watch::channel(());
+		if self.starting.set(starting).is_err() {
+			return;
+		}
+		let sandbox = self.clone();
+		std::thread::spawn(move || {
+			sandbox.set_up(&state);
+			drop(done);
+		});
+	}
+
+	pub async fn wait_for_setup(&self) {
+		if let Some(starting) = self.starting.get() {
+			let _ = starting.clone().changed().await;
 		}
 	}
 

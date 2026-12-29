@@ -6,11 +6,11 @@ import type { GraphLink } from "./GraphLink";
  */
 export type ProjectGraph = { 
 /**
- * The user turned it on for this project.
+ * The sandbox and Graphify are available for this project.
  */
 is_on: boolean, 
 /**
- * Why it can't be turned on here, if it can't.
+ * Why the graph is unavailable, if it is.
  */
 obstacle: string | null, 
 /**

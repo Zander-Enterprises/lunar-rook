@@ -1299,14 +1299,14 @@ pub struct ToolRegistry {
 	pub(crate) skills: Skills,
 	/// The instructions every chat starts from (ADR 0162).
 	pub(crate) instructions: Instructions,
-	/// What uses what in a project, where the user wants that (ADR 0158).
+	/// What uses what in a project, on supported workspaces (ADR 0158).
 	pub(crate) graphs: CodeGraphs,
 }
 
 pub(crate) fn code_graph_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"code_graph",
-		"Where a function, type or file of this project is, what uses it and what it uses, as `{ matches: [{ is, used_by, uses }], found }`. Cheaper than reading files to see what a change affects. The index can lag behind edits of the last seconds, so check against the source before you change something. Works only in projects the user turned the graph on for.",
+		"Where a function, type or file of this project is, what uses it and what it uses, as `{ matches: [{ is, used_by, uses }], found }`. Cheaper than reading files to see what a change affects. The index can lag behind edits of the last seconds, so check against the source before you change something. Use this first for project relationships. If the sandbox is unavailable, use grep.",
 		json!({
 			"type": "object",
 			"properties": {
@@ -1950,9 +1950,7 @@ impl ToolRegistry {
 				}),
 			),
 		];
-		if self.graphs.is_used() {
-			defs.push(code_graph_definition());
-		}
+		defs.push(code_graph_definition());
 		if self.web.has_tavily_key() {
 			defs.push(ToolDefinition::function(
 				"web_search",

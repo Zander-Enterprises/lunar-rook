@@ -7,9 +7,9 @@ use ts_rs::TS;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[ts(export)]
 pub struct ProjectGraph {
-	/// The user turned it on for this project.
+	/// The sandbox and Graphify are available for this project.
 	pub is_on: bool,
-	/// Why it can't be turned on here, if it can't.
+	/// Why the graph is unavailable, if it is.
 	pub obstacle: Option<String>,
 	/// Paths below the project's folder.
 	pub files: Vec<String>,

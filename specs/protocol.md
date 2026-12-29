@@ -21,7 +21,6 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 
 ### `fs.*`
 
-- `fs.codeGraph({ folderPath, build }) -> CodeGraph | null` — read the bound folder's graph. A missing index returns null on read. With `build`, run local code extraction first. Nodes carry an id, label and optional source file and location. Links carry source and target ids and a relation.
 - `fs.readDir({ path }) -> DirEntry[]`
 - `fs.readFile({ path }) -> { bytes, encoding, mtimeMs }`
 - `fs.writeFile({ path, bytes }) -> { mtimeMs }`
@@ -43,6 +42,13 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 - `fs_git_commit_selected({ folder, message, amend, picks, replaceStaged, newBranch }) -> GitCommitResult` commits only checked paths, on a new branch if `newBranch` names one. Its `warning` says what went wrong after the commit was made. Each `GitPick` has a relative path and either a null partial or the reviewed base, working and selected text. Null base or working text means the corresponding file is absent.
 - `fs_git_selected_patch({ folder, picks }) -> string` returns up to 64 kB of the proposed diff. `coder_suggest_commit_message` accepts the same picks, or null for a full working-tree suggestion.
 - `fs_git_undo_commit({ folder, branch, sha })` checks the named branch and short HEAD before undoing a local single-parent commit.
+
+### Code graph ([ADR 0158](decisions/0158-code-graph.md))
+
+- `graph_files(path)` gives the project's files and which uses which, whether it is turned on, and what stands in the way if it can't be.
+- `graph_inside(path, file)` gives the functions and types of one file.
+- `graph_set_on(path, on)` turns it on or off. Off deletes the index.
+- The event `graph:updated` tells that an update began or ended, and its error.
 
 ### `pr.*` (ADR 0113)
 
@@ -75,8 +81,6 @@ Shapes: [`crates/moon-protocol/src/inbox.rs`](../crates/moon-protocol/src/inbox.
 Defined per-phase. Each follows the same pattern: requests with structured params, streaming events for long-lived subscriptions.
 
 ## Events
-
-- `graph:updated` carries `CodeGraphUpdate { folder, error }` after an automatic refresh. A null error means the folder's graph can be reloaded.
 
 Pushed by the core to the UI. In Tauri this maps to events; in remote mode to JSON-RPC notifications.
 

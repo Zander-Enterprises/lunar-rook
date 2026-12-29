@@ -2126,9 +2126,6 @@
 	}
 
 	function isVisibleMode(): boolean {
-		if (workspace.sidebarTab === 'graph') {
-			return false;
-		}
 		const active = workspace.scmFilterOn ? 'changes' : 'all';
 		return mode === active;
 	}

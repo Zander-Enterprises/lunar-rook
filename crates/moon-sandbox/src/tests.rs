@@ -42,6 +42,7 @@ impl Scene {
 			readable: &[],
 			writable: &[],
 			env: &[],
+			is_offline: false,
 			locked: &["AGENTS.md"],
 			cwd: folder,
 			program: &["bash", "-c", line],
@@ -97,6 +98,7 @@ fn a_readable_folder_can_be_read_and_not_changed() {
 			readable: &[&shown, &scene.home.join("missing")],
 			writable: &[],
 			env: &[],
+			is_offline: false,
 			locked: &[],
 			cwd: &scene.project,
 			program: &["bash", "-c", line],
@@ -208,6 +210,7 @@ fn a_worktree_inside_its_project_can_be_worked_in() {
 					readable: &[],
 					writable: &[],
 					env: &[],
+					is_offline: false,
 					locked: &[".agents"],
 					cwd: &tree,
 					program: &["bash", "-c", line],
@@ -246,6 +249,27 @@ fn a_worktree_file_that_names_another_folder_brings_nothing() {
 }
 
 #[test]
+fn an_offline_job_reaches_no_server() {
+	let scene = Scene::new();
+	let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+	let line = format!("exec 3<>/dev/tcp/127.0.0.1/{}", server.local_addr().unwrap().port());
+	for is_offline in [false, true] {
+		let job = Job {
+			folders: &[],
+			readable: &[],
+			writable: &[],
+			env: &[],
+			is_offline,
+			locked: &[],
+			cwd: Path::new("/tmp"),
+			program: &["bash", "-c", &line],
+		};
+		let ended = scene.sandbox.command(&job).unwrap().status().unwrap();
+		assert_eq!(ended.success(), !is_offline, "offline: {is_offline}");
+	}
+}
+
+#[test]
 fn the_shell_line_runs_the_same_sandbox() {
 	let scene = Scene::new();
 	let job = Job {
@@ -253,6 +277,7 @@ fn the_shell_line_runs_the_same_sandbox() {
 		readable: &[],
 		writable: &[],
 		env: &[],
+		is_offline: false,
 		locked: &[],
 		cwd: &scene.project,
 		program: &["bash", "-c", "echo \"it's $(pwd)\"; cat ~/.ssh/id"],

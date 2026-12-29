@@ -79,6 +79,8 @@ pub struct Job<'a> {
 	pub writable: &'a [&'a Path],
 	/// Variables besides the usual ones.
 	pub env: &'a [(&'a str, &'a Path)],
+	/// Without the network.
+	pub is_offline: bool,
 	/// Names below each project folder that it may not change.
 	pub locked: &'a [&'a str],
 	/// Where it starts.
@@ -107,6 +109,7 @@ impl Sandbox {
 			readable: &[],
 			writable: &[],
 			env: &[],
+			is_offline: false,
 			locked: &[],
 			cwd: Path::new("/tmp"),
 			program: &["true"],
@@ -141,7 +144,10 @@ impl Sandbox {
 		let mut args = Args::default();
 		// A session of its own keeps it off the terminal the app was started
 		// from, and it ends with whoever started it.
-		args.flags(&["--unshare-all", "--share-net", "--die-with-parent", "--new-session"]);
+		args.flags(&["--unshare-all", "--die-with-parent", "--new-session"]);
+		if !job.is_offline {
+			args.flags(&["--share-net"]);
+		}
 		self.system(&mut args);
 		self.home_folder(&mut args);
 		for folder in job.readable {

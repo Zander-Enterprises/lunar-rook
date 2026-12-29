@@ -3,7 +3,6 @@
 	// project's files or git, or on the Chat screen its sessions.
 	import FilesPanel from './FilesPanel.svelte';
 	import FolderBars from './FolderBars.svelte';
-	import GraphPanel from './GraphPanel.svelte';
 	import NavBar from './NavBar.svelte';
 	import ScmPanel from './ScmPanel.svelte';
 	import SessionList from './SessionList.svelte';
@@ -64,10 +63,10 @@
 			<button
 				type="button"
 				class="tab"
-				class:active={workspace.sidebarTab === 'files'}
+				class:active={!workspace.scmFilterOn}
 				role="tab"
-				aria-selected={workspace.sidebarTab === 'files'}
-				onclick={() => workspace.setSidebarTab('files')}
+				aria-selected={!workspace.scmFilterOn}
+				onclick={() => workspace.setScmFilter(false)}
 			>
 				Files
 			</button>
@@ -77,21 +76,13 @@
 				class:active={workspace.scmFilterOn}
 				role="tab"
 				aria-selected={workspace.scmFilterOn}
-				onclick={() => workspace.setSidebarTab('git')}
+				onclick={() => workspace.setScmFilter(true)}
 			>
 				Git
 				{#if changeCount > 0}
 					<span class="count" title="{changeCount} changed file{changeCount === 1 ? '' : 's'}">{changeCount}</span>
 				{/if}
 			</button>
-			<button
-				type="button"
-				class="tab"
-				class:active={workspace.sidebarTab === 'graph'}
-				role="tab"
-				aria-selected={workspace.sidebarTab === 'graph'}
-				onclick={() => workspace.setSidebarTab('graph')}>Graph</button
-			>
 		</div>
 	{/if}
 	<div class="projects-pane" class:lead={onChat} bind:this={projectsPane}>
@@ -101,7 +92,7 @@
 		<div class="stack">
 			<!-- Unseen on the Chat screen but still laid out: open folders,
 			     scroll position and a half-made commit survive the trip. -->
-			<div class="layer" class:hidden={onChat || workspace.sidebarTab === 'graph'}>
+			<div class="layer" class:hidden={onChat}>
 				<!-- Re-mounted per folder so the draft and the branch label
 				     can't leak across folder switches. -->
 				<div class="git" class:hidden={!workspace.scmFilterOn}>
@@ -113,13 +104,6 @@
 					<FilesPanel />
 				</div>
 			</div>
-			{#if workspace.sidebarTab === 'graph' && workspace.activeFolderPath}
-				<div class="layer" class:hidden={onChat}>
-					{#key workspace.activeFolderPath}
-						<GraphPanel folder={workspace.activeFolderPath} />
-					{/key}
-				</div>
-			{/if}
 			{#if onChat}
 				<div class="layer">
 					<SessionList />

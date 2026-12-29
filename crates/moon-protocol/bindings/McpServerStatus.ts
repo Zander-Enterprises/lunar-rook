@@ -33,7 +33,10 @@ args: Array<string>,
 /**
  * Extra environment for the server process, applied over the
  * spawn environment (host env for a host spawn, the
- * container's `docker exec` env otherwise).
+ * container's `docker exec` env otherwise). Empty for every
+ * preset; custom servers use it for config the server reads
+ * from env (`LD_LIBRARY_PATH`-style workarounds, tokens,
+ * feature flags).
  */
 env: { [key in string]: string }, 
 /**

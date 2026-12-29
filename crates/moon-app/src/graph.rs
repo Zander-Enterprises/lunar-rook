@@ -1,56 +1,91 @@
+//! Keeps the code graph of the open project up to date (ADR 0158), and gives it
+//! to the Graph tab.
+
+use std::sync::Arc;
 use std::time::Duration;
 
-use moon_protocol::fs::CodeGraphUpdate;
+use moon_core::WorkspaceFolderEntry;
+use moon_protocol::coder_graph::{FileGraph, GraphUpdate, ProjectGraph};
+use moon_protocol::MoonError;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::{emit, AppCore};
 
-// A watch channel retains changes during an index run without queuing
-// a new subprocess for every save. Bound the delay on busy checkouts.
+const QUIET: Duration = Duration::from_millis(1500);
+/// On a project that is never quiet.
+const LONGEST_WAIT: Duration = Duration::from_secs(15);
+
+/// Waits for a change and then for a pause in them. False when no more come.
 async fn next_batch(changes: &mut watch::Receiver<()>, quiet: Duration) -> bool {
 	if changes.changed().await.is_err() {
 		return false;
 	}
-	let drain = async {
-		while let Ok(next) = timeout(quiet, changes.changed()).await {
-			if next.is_err() {
-				return false;
-			}
-		}
-		true
-	};
-	timeout(Duration::from_secs(10), drain).await.unwrap_or(true)
+	let pause = async { while let Ok(Ok(())) = timeout(quiet, changes.changed()).await {} };
+	let _ = timeout(LONGEST_WAIT, pause).await;
+	true
 }
 
 pub(crate) fn spawn(app: &AppCore) {
-	let Some(id) = app.workspace_id.clone() else {
-		return;
-	};
 	let mut changes = app.fs_watcher.graph_changes();
-	let registry = app.workspaces.clone();
-	let dir = app.workspaces_dir.clone();
-	let events = app.events.clone();
+	let (registry, coder, events) = (app.workspaces.clone(), app.coder.clone(), app.events.clone());
 	tokio::spawn(async move {
-		// Remote startup may have attached the watcher before the pumps.
-		changes.mark_changed();
-		while next_batch(&mut changes, Duration::from_millis(1200)).await {
+		while next_batch(&mut changes, QUIET).await {
 			let Some(entry) = registry.active_folder().await else {
 				continue;
 			};
-			let result = match moon_core::session::load(&dir, &id).await {
-				Ok(session) if session.coder_mcp.is_enabled("graphify") => entry.host.refresh_code_graph(false).await,
-				Ok(_) => continue,
-				Err(err) => Err(err),
+			if !coder.graphs().is_on(&entry) {
+				continue;
+			}
+			let tell = |is_done: bool, error: Option<String>| {
+				let folder = entry.folder.path.clone();
+				emit(&*events, "graph:updated", &GraphUpdate { folder, is_done, error });
 			};
-			let folder = entry.folder.path.clone();
-			let error = result.err().map(|err| {
-				tracing::warn!(%folder, %err, "Graphify update failed");
-				err.to_string()
-			});
-			emit(&*events, "graph:updated", &CodeGraphUpdate { folder, error });
+			tell(false, None);
+			let refreshed = coder.graphs().refresh(&entry).await;
+			tell(true, refreshed.err().map(|err| err.to_string()));
 		}
 	});
+}
+
+async fn folder(app: &AppCore, path: &str) -> Result<Arc<WorkspaceFolderEntry>, MoonError> {
+	let found = app.workspaces.folder_for_path(path).await;
+	found.ok_or_else(|| MoonError::invalid("that project isn't open"))
+}
+
+/// Reading an index of many megabytes would hold other work up.
+async fn aside<T: Send + 'static>(
+	work: impl FnOnce() -> Result<T, moon_coder::CoderError> + Send + 'static,
+) -> Result<T, MoonError> {
+	let done = tokio::task::spawn_blocking(work).await;
+	done
+		.map_err(|err| MoonError::Internal(err.to_string()))?
+		.map_err(MoonError::from)
+}
+
+pub async fn graph_files(app: &AppCore, path: String) -> Result<ProjectGraph, MoonError> {
+	let (entry, graphs) = (folder(app, &path).await?, app.coder.graphs().clone());
+	aside(move || graphs.files(&entry)).await
+}
+
+pub async fn graph_inside(app: &AppCore, path: String, file: String) -> Result<FileGraph, MoonError> {
+	let (entry, graphs) = (folder(app, &path).await?, app.coder.graphs().clone());
+	aside(move || graphs.inside(&entry, &file)).await
+}
+
+pub async fn graph_set_on(app: &AppCore, path: String, on: bool) -> Result<(), MoonError> {
+	let entry = folder(app, &path).await?;
+	app.coder.graphs().set_on(&entry, on)?;
+	if on {
+		app.fs_watcher.refresh_graph();
+	}
+	Ok(())
+}
+
+crate::commands! {
+	graph_files([app] path: String),
+	graph_inside([app] path: String, file: String),
+	graph_set_on([app] path: String, on: bool),
 }
 
 #[cfg(test)]
@@ -70,45 +105,5 @@ mod tests {
 		assert!(!rx.has_changed().unwrap());
 		drop(tx);
 		assert!(!next_batch(&mut rx, quiet).await);
-	}
-
-	#[tokio::test]
-	#[ignore = "requires uvx and Graphify"]
-	async fn graph_tracks_real_edits_without_a_feedback_loop() {
-		use std::sync::Arc;
-		use tokio::sync::mpsc;
-
-		struct Updates(mpsc::UnboundedSender<serde_json::Value>);
-		impl crate::EventSink for Updates {
-			fn emit(&self, name: &str, value: serde_json::Value) {
-				if name == "graph:updated" {
-					self.0.send(value).unwrap();
-				}
-			}
-		}
-
-		let (tx, mut rx) = mpsc::unbounded_channel();
-		let (app, _data) = crate::tests::app_with_events(Arc::new(Updates(tx)));
-		let project = tempfile::tempdir().unwrap();
-		let root = project.path().canonicalize().unwrap();
-		let file = root.join("main.rs");
-		std::fs::write(&file, "fn before_edit() {}").unwrap();
-		let entry = app
-			.workspaces
-			.add_folder(root.clone().try_into().unwrap())
-			.await
-			.unwrap();
-		spawn(&app);
-		app.fs_watcher.set_root(Some(root));
-		for symbol in ["before_edit", "after_edit"] {
-			let update = timeout(Duration::from_secs(60), rx.recv()).await.unwrap().unwrap();
-			assert!(update["error"].is_null(), "{update}");
-			let graph = entry.host.code_graph(false).await.unwrap().unwrap();
-			assert!(graph.nodes.iter().any(|node| node.label.contains(symbol)));
-			if symbol == "before_edit" {
-				std::fs::write(&file, "fn after_edit() {}").unwrap();
-			}
-		}
-		assert!(timeout(Duration::from_secs(3), rx.recv()).await.is_err());
 	}
 }

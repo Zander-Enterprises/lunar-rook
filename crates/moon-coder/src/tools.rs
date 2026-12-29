@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::browser_tabs::BrowserTabRegistry;
 use crate::error::CoderError;
+use crate::graph::CodeGraphs;
 use crate::inference::ToolDefinition;
 use crate::mcp::{McpManager, McpMount, McpRoot, McpSpawnKind, McpSpawnTarget};
 use crate::sandbox::{has_its_own, WorkspaceSandbox};
@@ -1295,6 +1296,25 @@ pub struct ToolRegistry {
 	pub(crate) sandbox: WorkspaceSandbox,
 	/// The skills every agent has (ADR 0151).
 	pub(crate) skills: Skills,
+	/// What uses what in a project, where the user wants that (ADR 0158).
+	pub(crate) graphs: CodeGraphs,
+}
+
+pub(crate) fn code_graph_definition() -> ToolDefinition {
+	ToolDefinition::function(
+		"code_graph",
+		"Where a function, type or file of this project is, what uses it and what it uses, as `{ matches: [{ is, used_by, uses }], found }`. Cheaper than reading files to see what a change affects. The index can lag behind edits of the last seconds, so check against the source before you change something. Works only in projects the user turned the graph on for.",
+		json!({
+			"type": "object",
+			"properties": {
+				"name": {
+					"type": "string",
+					"description": "A name such as `load_settings`, or a file's path below the project."
+				}
+			},
+			"required": ["name"]
+		}),
+	)
 }
 
 impl ToolRegistry {
@@ -1308,6 +1328,8 @@ impl ToolRegistry {
 	) -> Self {
 		// Beside the workspaces, since they belong to none of them.
 		let skills = workspaces_dir.with_file_name("skills").into_std_path_buf();
+		let graphs = workspaces_dir.with_file_name("graphs").into_std_path_buf();
+		let sandbox = WorkspaceSandbox::showing(skills.clone());
 		Self {
 			workspaces,
 			workspaces_dir,
@@ -1317,7 +1339,8 @@ impl ToolRegistry {
 			terminals,
 			browser_tabs: Arc::new(BrowserTabRegistry::new()),
 			models,
-			sandbox: WorkspaceSandbox::showing(skills.clone()),
+			graphs: CodeGraphs::new(graphs, sandbox.clone()),
+			sandbox,
 			skills: Skills::new(skills),
 		}
 	}
@@ -1921,6 +1944,9 @@ impl ToolRegistry {
 				}),
 			),
 		];
+		if self.graphs.is_used() {
+			defs.push(code_graph_definition());
+		}
 		if self.web.has_tavily_key() {
 			defs.push(ToolDefinition::function(
 				"web_search",
@@ -2044,7 +2070,7 @@ impl ToolRegistry {
 			ToolDefinition::function(
 				"mcp_list_tools",
 				format!(
-					"List the tools an enabled MCP (Model Context Protocol) server exposes: name, description, and JSON-Schema input schema per tool. Call this before the first `mcp_call` unless the tool and arguments are documented below.\n\nEnabled servers:\n{catalog}"
+					"List the tools an enabled MCP (Model Context Protocol) server exposes: name, description, and JSON-Schema input schema per tool. Call this once before the first `mcp_call` against a server in this session — don't guess tool names or argument shapes.\n\nEnabled servers:\n{catalog}"
 				),
 				json!({
 					"type": "object",
@@ -2598,10 +2624,7 @@ impl ToolRegistry {
 			Ok(session) => session.coder_mcp,
 			Err(err) => {
 				tracing::warn!(error = %err, "mcp: could not read session.json, treating as no servers");
-				moon_protocol::coder_mcp::CoderMcpWorkspaceConfig {
-					graphify_disabled: true,
-					..Default::default()
-				}
+				Default::default()
 			}
 		}
 	}
@@ -2723,20 +2746,6 @@ impl ToolRegistry {
 		let parsed: McpCallArgs =
 			serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("mcp_call", err.to_string()))?;
 		let server = self.mcp_enabled_server("mcp_call", &parsed.server).await?;
-		if server.id == "graphify" {
-			// Only the active folder gets filesystem events. A background
-			// agent on another folder needs an incremental scan at query time.
-			let watched = self
-				.workspaces
-				.active_folder()
-				.await
-				.is_some_and(|active| Arc::ptr_eq(&active, &cx.folder));
-			cx.folder
-				.host
-				.refresh_code_graph(watched)
-				.await
-				.map_err(|err| CoderError::tool_failed("mcp_call", err.to_string()))?;
-		}
 		let spawn = self.mcp_spawn_target(cx).await;
 		let call_args = if parsed.args.is_null() { json!({}) } else { parsed.args };
 		let images_ok = self.images_supported().await;
@@ -2772,6 +2781,7 @@ impl ToolRegistry {
 			"read_file" => self.read_file(args, cx).await,
 			"list_dir" => self.list_dir(args, cx).await,
 			"grep" => self.grep(args, cx).await,
+			"code_graph" => self.code_graph(args, &cx.folder).await,
 			// `bash` deliberately is *not* mode-gated: a Research
 			// sub-agent gets to run inspection commands (`git log`,
 			// `cargo check`, `pytest --collect-only`, …). The
@@ -2944,6 +2954,15 @@ impl ToolRegistry {
 			"entries": out,
 			"count": entries.len(),
 		}))
+	}
+
+	/// Answers from the index of the chat's project (ADR 0158).
+	pub(crate) async fn code_graph(&self, args: &Value, folder: &WorkspaceFolderEntry) -> Result<Value, CoderError> {
+		let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
+		if name.trim().is_empty() {
+			return Err(CoderError::invalid_args("code_graph", "`name` is missing"));
+		}
+		self.graphs.answer(folder, name).await
 	}
 
 	async fn grep(&self, args: &Value, cx: &ToolContext) -> Result<Value, CoderError> {

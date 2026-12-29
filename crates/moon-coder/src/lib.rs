@@ -28,6 +28,7 @@ pub mod defaults;
 pub mod error;
 pub mod event;
 pub mod folder_summary;
+pub mod graph;
 pub mod hub_sync;
 mod images;
 pub mod inference;

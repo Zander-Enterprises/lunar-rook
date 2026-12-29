@@ -87,14 +87,6 @@ bun run install:app
 
 > **Phased delivery rule** — each phase ends with a hand-back to a human reviewer. AI agents do not start the next phase on their own. See [AGENTS.md](AGENTS.md#phased-delivery).
 
-## Code graph
-
-Open **Graph** beside **Files** and **Git**. The active project indexes automatically when opened and after files change. Search by file or symbol. Follow incoming and outgoing connections or click a source location to open it. Use **Rebuild** for a manual refresh.
-
-Agents can query the graph by default. Clear **Auto-update and use in agents** to turn off both features for the workspace. Each project has its own index in `graphify-out/`. Both indexing and queries use [Graphify](https://github.com/Graphify-Labs/graphify) through `uvx` on the workspace host or in the container. The first run downloads the tool. Indexing uses local code extraction. Graph results a coder requests become part of its model context.
-
-For this checkout, `bun run graphify` also indexes Cargo dependencies and writes a report and a full interactive map under `graphify-out/`. Once exported, the map updates with the index. Reload `graphify-out/graph.html` in a browser to see changes or run `bun run graphify query "McpManager" --budget 800`.
-
 ## Language support
 
 ### LSP
@@ -130,6 +122,10 @@ Full details in [specs/editorconfig.md](specs/editorconfig.md) and [ADR 0013](sp
    A missing formatter binary logs a one-time warning and the save proceeds with the normalized bytes.
 
 Like LSP, the formatter chain runs inside the workspace shell container when one is up.
+
+## Code graph
+
+The Graph button above the editor shows the files of a project as linked dots. It is off until you turn it on for a project, which needs `uv` and Linux. The first time it downloads Graphify. After that it works without the network, in the sandbox, and writes nothing into the project ([ADR 0158](specs/decisions/0158-code-graph.md)).
 
 ## Phone companion & relay
 

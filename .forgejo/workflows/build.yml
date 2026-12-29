@@ -23,13 +23,28 @@ env:
   CARGO_BUILD_JOBS: 4
   CARGO_INCREMENTAL: 0
   CARGO_TERM_COLOR: never
+  # Set in the repository's settings, under Actions > Variables.
+  SERVER: ${{ vars.FORGEJO_URL }}
+  TOKEN: ${{ github.token }}
 
 jobs:
   linux:
     # Debian 12, whose C library is older than that of the systems it runs on.
     runs-on: server
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v4
+      # The usual checkout and artifact actions drop the path from the server's
+      # address, so these two steps use Git and curl.
+      - name: Get the code
+        run: |
+          git init -q .
+          sign_in=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$sign_in"
+          git -c "http.extraHeader=Authorization: Basic $sign_in" \
+            fetch -q --depth 1 "$SERVER/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
 
       - name: Install what the build needs
         run: |
@@ -54,9 +69,10 @@ jobs:
             moon-desktop moon-bridge companion COMMIT -C ../.. LICENSE NOTICE
           ls -l rook-ide-linux.tar.zst
 
-      - uses: forgejo/upload-artifact@v4
-        with:
-          name: rook-ide-linux
-          path: rook-ide-linux.tar.zst
-          compression-level: 0
-          retention-days: 14
+      # Each branch keeps its newest build.
+      - name: Store
+        run: |
+          place="$SERVER/api/packages/$GITHUB_REPOSITORY_OWNER/generic/rook-ide-linux/${GITHUB_REF_NAME//\//-}"
+          sign_in="Authorization: token $TOKEN"
+          curl -sS -o /dev/null -X DELETE -H "$sign_in" "$place"
+          curl -sS --fail-with-body -T rook-ide-linux.tar.zst -H "$sign_in" "$place/rook-ide-linux.tar.zst"

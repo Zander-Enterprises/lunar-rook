@@ -14,6 +14,7 @@
 		agent_file: 'Agent file',
 		cloud: 'Cloud models',
 		folder: 'Folder',
+		look: 'Screen look',
 		claude_permission: 'Claude Code',
 		question: 'Question',
 	};

@@ -1613,6 +1613,11 @@ impl CoderHandle {
 		self.state.hub_sync.upload_all_sessions(&workspace_id, &folders).await
 	}
 
+	/// Lets this app's chats ask to look at the screen (ADR 0172). Canopy only.
+	pub fn allow_screen_look(&self, screen: Arc<dyn crate::look::Screen>) {
+		self.state.tools.allow_screen_look(screen);
+	}
+
 	/// The IDE's browser tab registry (ADR 0088), shared with the
 	/// Tauri layer for the user's own tab actions and the UI mirror.
 	pub fn browser_tabs(&self) -> Arc<crate::BrowserTabRegistry> {
@@ -8263,6 +8268,7 @@ async fn run_turn(
 	// depth cap is enforced: the model never sees the tool.
 	let scratch = state.is_no_folder_root(&routing_path).await;
 	let mut tool_defs = state.tools.definitions();
+	tool_defs.extend(state.tools.look_definitions());
 	tool_defs.extend(graph_definition_for(&routing_path).await);
 	// MCP meta-tools (ADR 0033): only present when the workspace
 	// has enabled servers, so the model never sees a surface that

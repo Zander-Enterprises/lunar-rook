@@ -236,6 +236,11 @@ consent, Claude Code permissions and agents' questions. Each card has the
 options and text field the IDE gives it, and an answer is the same as one given
 in the IDE. See [ADR 0171](decisions/0171-canopy-answers-every-request.md).
 
+Canopy alone has the tool `look_at_screen` and a Look button. Each look asks
+the owner, refuses password prompts and fullscreen windows, and shows the
+picture only to a model on this PC, which it deletes first. See
+[ADR 0172](decisions/0172-canopy-looks-at-the-screen.md).
+
 The default is for new chats. A chat's first turn saves the account and
 model it used in the chat's header (`model_override`), and the chat stays
 on them until the user picks another in its model menu

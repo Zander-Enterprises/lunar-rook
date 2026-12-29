@@ -4,4 +4,4 @@
  * What a card asks about. Fixed by whoever raised the card, never by the
  * text on it, so Canopy only types free text into a real question.
  */
-export type CanopyKind = "command" | "write" | "agent_file" | "cloud" | "folder" | "claude_permission" | "question";
+export type CanopyKind = "command" | "write" | "agent_file" | "cloud" | "folder" | "look" | "claude_permission" | "question";

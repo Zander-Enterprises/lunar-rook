@@ -403,6 +403,10 @@ pub fn run() {
 				terminals.clone(),
 			)
 			.map_err(|err| format!("could not init moon-coder: {err}"))?;
+			// Only Canopy may ask to look at the screen (ADR 0172).
+			if popup {
+				coder.allow_screen_look(std::sync::Arc::new(moon_coder::look::Hyprland::from_env()));
+			}
 			if matches!(mode, AppMode::Workspace { .. }) {
 				coder.start_sandbox();
 			}

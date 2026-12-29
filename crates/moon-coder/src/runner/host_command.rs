@@ -50,7 +50,7 @@ impl ChatGrants {
 		match kind {
 			Kind::Command => self.commands,
 			Kind::Write => self.writes,
-			Kind::AgentFile | Kind::Cloud | Kind::Folder => false,
+			Kind::AgentFile | Kind::Look | Kind::Cloud | Kind::Folder => false,
 		}
 	}
 
@@ -58,7 +58,7 @@ impl ChatGrants {
 		match kind {
 			Kind::Command => self.commands = true,
 			Kind::Write => self.writes = true,
-			Kind::AgentFile | Kind::Cloud | Kind::Folder => {}
+			Kind::AgentFile | Kind::Look | Kind::Cloud | Kind::Folder => {}
 		}
 	}
 }
@@ -71,6 +71,8 @@ enum Kind {
 	/// Always asked: an agent that may change its own instructions could
 	/// lift its other limits.
 	AgentFile,
+	/// Always asked: a screenshot shows whatever is on screen (ADR 0172).
+	Look,
 	/// Asked once for a workspace; the yes is kept for it.
 	Cloud,
 	/// Always asked: a yes to cloud models covers what is in the workspace.
@@ -83,6 +85,7 @@ impl From<HostQuestion<'_>> for Kind {
 			HostQuestion::Command(_) => Kind::Command,
 			HostQuestion::Write(_) => Kind::Write,
 			HostQuestion::AgentFile(_) => Kind::AgentFile,
+			HostQuestion::Look(_) => Kind::Look,
 			HostQuestion::Cloud { .. } => Kind::Cloud,
 			HostQuestion::Folder(_) => Kind::Folder,
 		}
@@ -97,6 +100,7 @@ impl From<Kind> for CanopyKind {
 			Kind::AgentFile => CanopyKind::AgentFile,
 			Kind::Cloud => CanopyKind::Cloud,
 			Kind::Folder => CanopyKind::Folder,
+			Kind::Look => CanopyKind::Look,
 		}
 	}
 }
@@ -276,6 +280,14 @@ fn card(tool: &str, question: HostQuestion<'_>) -> Value {
 			None,
 			"Don't change it",
 		),
+		HostQuestion::Look(what) => (
+			format!(
+				"Let Canopy take one screenshot of {what}? A model on this PC describes it, and nothing is kept. ({tool})"
+			),
+			"Look",
+			None,
+			"Don't look",
+		),
 		HostQuestion::Cloud { folders, service } => (
 			format!(
 				"May this workspace's text go to {service}? That is its chats and whatever agents read in its folders. A yes counts for every cloud model and every folder in this workspace, also those you add later, until you take it back under Model settings > Accounts.\n\n{folders}"
@@ -380,6 +392,25 @@ mod tests {
 		grants.add(Kind::Write);
 		grants.add(Kind::AgentFile);
 		assert!(grants.covers(Kind::Write) && !grants.covers(Kind::AgentFile));
+	}
+
+	#[test]
+	fn a_look_is_asked_every_time_and_never_for_the_chat() {
+		let asked = card("look_at_screen", HostQuestion::Look("your whole screen"));
+		let options = asked.pointer("/questions/0/options").unwrap().as_array().unwrap();
+		let ids: Vec<_> = options.iter().map(|option| option["id"].as_str().unwrap()).collect();
+		assert_eq!(ids, [YES, NO]);
+		assert_eq!(
+			owners_answer(Some(&answered(QUESTION, &[YES], "")), Kind::Look),
+			Answer::Yes
+		);
+		assert_eq!(
+			owners_answer(Some(&answered(QUESTION, &[YES_FOR_CHAT], "")), Kind::Look),
+			Answer::No
+		);
+		let mut grants = ChatGrants::default();
+		grants.add(Kind::Look);
+		assert!(!grants.covers(Kind::Look));
 	}
 
 	#[test]

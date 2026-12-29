@@ -318,6 +318,30 @@ async fn an_agent_file_card_is_asked_every_time_and_has_no_yes_for_the_chat() {
 }
 
 #[tokio::test]
+async fn a_look_card_is_listed_and_has_only_a_one_time_yes_and_a_no() {
+	let fixture = fixture().await;
+	let asker = fixture.asker();
+	let look = HostQuestion::Look("your whole screen");
+	let ask = |call: &'static str| asker.ask("look_at_screen", call, look, &fixture.cancel);
+	let review = async {
+		let (card, refused) = fixture.answer(&[("run", &["chat"], "")]).await;
+		assert_eq!(card.kind, CanopyKind::Look);
+		assert_eq!(option_ids(&card), ["yes", "no"]);
+		assert!(card.questions[0].question.contains("your whole screen"));
+		assert_eq!(refused, Err(Refusal::NotOffered("no such option")));
+		assert_eq!(fixture.coder.canopy_cards().await.len(), 1, "a refusal leaves it open");
+		fixture.pick("yes").await.1
+	};
+	let (allowed, outcome) = tokio::join!(ask("l1"), review);
+	assert_eq!(outcome, Ok(()));
+	assert!(allowed.unwrap());
+	let (denied, (card, outcome)) = tokio::join!(ask("l2"), fixture.pick("no"));
+	assert_eq!(card.kind, CanopyKind::Look, "asked again, nothing was remembered");
+	assert_eq!(outcome, Ok(()));
+	assert!(!denied.unwrap());
+}
+
+#[tokio::test]
 async fn a_folder_card_has_a_yes_and_a_no() {
 	let fixture = fixture().await;
 	let asker = fixture.asker();

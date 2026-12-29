@@ -157,6 +157,9 @@ pub enum HostQuestion<'a> {
 	/// Change the file at this path, which agents take their instructions
 	/// or settings from (ADR 0144).
 	AgentFile(&'a str),
+	/// Take a screenshot of this part of the screen and describe it with a
+	/// model on this PC (ADR 0172).
+	Look(&'a str),
 }
 
 impl<'a> HostQuestion<'a> {
@@ -166,6 +169,7 @@ impl<'a> HostQuestion<'a> {
 			HostQuestion::Command(text)
 			| HostQuestion::Write(text)
 			| HostQuestion::AgentFile(text)
+			| HostQuestion::Look(text)
 			| HostQuestion::Folder(text) => text,
 			HostQuestion::Cloud { folders, .. } => folders,
 		}
@@ -1328,6 +1332,9 @@ pub struct ToolRegistry {
 	pub(crate) instructions: Instructions,
 	/// What uses what in a project, on supported workspaces (ADR 0158).
 	pub(crate) graphs: CodeGraphs,
+	/// The desktop `look_at_screen` looks at. Set only in Canopy (ADR 0172),
+	/// so no other chat is offered the tool.
+	screen: Arc<std::sync::OnceLock<Arc<dyn crate::look::Screen>>>,
 }
 
 pub(crate) fn code_graph_definition() -> ToolDefinition {
@@ -1374,7 +1381,38 @@ impl ToolRegistry {
 			sandbox,
 			skills: Skills::new(skills),
 			instructions: Instructions::new(instructions),
+			screen: Arc::default(),
 		}
+	}
+
+	/// Offers `look_at_screen` to this app's chats, which is Canopy's alone.
+	pub fn allow_screen_look(&self, screen: Arc<dyn crate::look::Screen>) {
+		let _ = self.screen.set(screen);
+	}
+
+	/// `look_at_screen`, while Canopy may look.
+	pub fn look_definitions(&self) -> Vec<ToolDefinition> {
+		if self.screen.get().is_none() {
+			return Vec::new();
+		}
+		vec![ToolDefinition::function(
+			crate::look::TOOL,
+			"Look at the user's screen, once, and get a short description from a vision model that runs on this PC. The user is asked before every look and may say no. Nothing is kept and nothing leaves this PC. Refused while a password prompt or a fullscreen window is on screen. Use it only when the user asks you to look, or when you cannot help without seeing what they see. `target` is `window` (the window they used before Canopy, the default) or `screen` (the whole monitor). `question` says what to look for; leave it out for a general description. The description is a model's reading of the screen: say so if you rely on it.",
+			json!({
+				"type": "object",
+				"properties": {
+					"target": {
+						"type": "string",
+						"enum": ["window", "screen"],
+						"description": "What to look at. Defaults to `window`."
+					},
+					"question": {
+						"type": "string",
+						"description": "What to look for on the screen. Omit for a general description."
+					}
+				}
+			}),
+		)]
 	}
 
 	pub fn browser_tabs(&self) -> &Arc<BrowserTabRegistry> {
@@ -2856,6 +2894,8 @@ impl ToolRegistry {
 			// the kind of read-only inspection the mode exists for.
 			"web_search" => self.web_search(args, cancel).await,
 			"web_fetch" => self.web_fetch(args, cancel).await,
+			// Only Canopy has a screen to look at, and the owner is asked every time.
+			crate::look::TOOL => self.look_at_screen(args, cx, cancel, tool_call_id).await,
 			// Read-only, like the web tools: not mode-gated.
 			"slack_search" => self.slack_search(args, cancel).await,
 			"slack_read" => self.slack_read(args, cancel).await,
@@ -3295,6 +3335,66 @@ impl ToolRegistry {
 			"results": results,
 			"count": count,
 		}))
+	}
+
+	/// One look at the screen (ADR 0172). Everything that can refuse does so
+	/// before the owner is asked; the owner's yes is asked for every look.
+	async fn look_at_screen(
+		&self,
+		args: &Value,
+		cx: &ToolContext,
+		cancel: &CancellationToken,
+		tool_call_id: &str,
+	) -> Result<Value, CoderError> {
+		use crate::look::{self, LookError, Target};
+		#[derive(serde::Deserialize)]
+		struct Args {
+			target: Option<String>,
+			question: Option<String>,
+		}
+		let failed = |err: LookError| CoderError::tool_failed(look::TOOL, err.to_string());
+		let Some(screen) = self.screen.get() else {
+			return Err(CoderError::tool_failed(
+				look::TOOL,
+				"only Canopy can look at the screen",
+			));
+		};
+		let parsed: Args =
+			serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args(look::TOOL, err.to_string()))?;
+		let target = Target::parse(parsed.target.as_deref())
+			.ok_or_else(|| CoderError::invalid_args(look::TOOL, "target must be `window` or `screen`"))?;
+		let question = parsed
+			.question
+			.as_deref()
+			.map(str::trim)
+			.filter(|question| !question.is_empty())
+			.unwrap_or(look::DEFAULT_QUESTION);
+		let eyes = look::LocalModel::of_chat(&*self.models.read().await).map_err(failed)?;
+		let own_pid = std::process::id();
+		look::preflight(screen.as_ref(), own_pid, target)
+			.await
+			.map_err(failed)?;
+		let Some(asker) = cx.host_asker.0.as_ref() else {
+			return Err(CoderError::tool_failed(
+				look::TOOL,
+				"not looked: there is nobody to ask here",
+			));
+		};
+		let what = match target {
+			Target::Window => "the window you used before Canopy",
+			Target::Screen => "your whole screen",
+		};
+		if !asker
+			.ask(look::TOOL, tool_call_id, HostQuestion::Look(what), cancel)
+			.await?
+		{
+			return Err(CoderError::tool_failed(look::TOOL, "not looked: the user said no"));
+		}
+		let scratch = std::env::temp_dir().join("rook-look");
+		let description = look::look(screen.as_ref(), &eyes, &scratch, own_pid, target, question)
+			.await
+			.map_err(failed)?;
+		Ok(json!({ "description": description }))
 	}
 
 	async fn web_fetch(&self, args: &Value, cancel: &CancellationToken) -> Result<Value, CoderError> {
@@ -6271,6 +6371,207 @@ mod tests {
 				.await
 				.expect("the owner said yes");
 			assert_eq!(yes.asked(), vec!["make"]);
+		}
+
+		/// A desktop with one ordinary window, counting the pictures taken.
+		struct TestScreen {
+			fullscreen: bool,
+			grabs: std::sync::atomic::AtomicUsize,
+		}
+
+		#[async_trait::async_trait]
+		impl crate::look::Screen for TestScreen {
+			async fn clients(&self) -> Result<String, crate::look::LookError> {
+				Ok(
+					serde_json::json!([{
+						"class": "kitty", "title": "build", "fullscreen": i32::from(self.fullscreen),
+						"mapped": true, "hidden": false, "at": [0, 0], "size": [100, 80],
+						"pid": 7, "focusHistoryID": 1, "workspace": { "id": 1 },
+					}])
+					.to_string(),
+				)
+			}
+
+			async fn monitors(&self) -> Result<String, crate::look::LookError> {
+				Ok(serde_json::json!([{ "name": "DP-1", "focused": true, "activeWorkspace": { "id": 1 } }]).to_string())
+			}
+
+			async fn grab(&self, _area: &crate::look::Area, out: &std::path::Path) -> Result<(), crate::look::LookError> {
+				self.grabs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+				std::fs::write(out, b"pretend png").unwrap();
+				Ok(())
+			}
+		}
+
+		/// A model server on this PC that answers every request the same way.
+		async fn local_model() -> String {
+			use tokio::io::{AsyncReadExt, AsyncWriteExt};
+			let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let url = format!("http://{}/v1", listener.local_addr().unwrap());
+			tokio::spawn(async move {
+				loop {
+					let (mut stream, _) = listener.accept().await.unwrap();
+					tokio::spawn(async move {
+						let mut seen = Vec::new();
+						let mut chunk = [0u8; 8192];
+						loop {
+							let read = stream.read(&mut chunk).await.unwrap();
+							seen.extend_from_slice(&chunk[..read]);
+							let text = String::from_utf8_lossy(&seen).to_lowercase();
+							let Some((head, rest)) = text.split_once("\r\n\r\n") else {
+								continue;
+							};
+							let wanted = head
+								.lines()
+								.find_map(|line| {
+									line
+										.strip_prefix("content-length: ")
+										.map(|n| n.trim().parse::<usize>().unwrap())
+								})
+								.unwrap_or(0);
+							if rest.len() >= wanted {
+								break;
+							}
+						}
+						let body = r#"{"choices":[{"message":{"content":"A terminal."}}]}"#;
+						let reply = format!(
+							"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+							body.len()
+						);
+						stream.write_all(reply.as_bytes()).await.unwrap();
+					});
+				}
+			});
+			url
+		}
+
+		async fn use_local_model(tools: &ToolRegistry, base_url: &str) {
+			use moon_protocol::coder_models::{CoderProviderConfig, ProviderKind};
+			let mut models = tools.models.write().await;
+			models.providers = vec![CoderProviderConfig {
+				id: "local".into(),
+				label: "Local".into(),
+				kind: ProviderKind::Custom,
+				base_url: base_url.into(),
+				standard_model: "qwen2.5vl:7b".into(),
+				cheap_model: String::new(),
+				payload_cap_mb: None,
+				subagent_model: None,
+				has_api_key: false,
+			}];
+			models.active_provider = Some("local".into());
+		}
+
+		fn looks(screen: &Arc<TestScreen>) -> usize {
+			screen.grabs.load(std::sync::atomic::Ordering::SeqCst)
+		}
+
+		#[tokio::test]
+		async fn only_canopy_is_offered_the_look() {
+			let (_paths, _dirs, _terminals, tools) = harness(1).await;
+			let cancel = CancellationToken::new();
+			let owner = Owner::who_says(true);
+			let cx = cx_with(&tools, &owner).await;
+			assert!(tools.look_definitions().is_empty());
+			assert!(!tools
+				.definitions()
+				.iter()
+				.any(|def| def.function.name == crate::look::TOOL));
+			let err = tools
+				.dispatch_with_call_id(crate::look::TOOL, &serde_json::json!({}), &cx, &cancel, "call")
+				.await
+				.expect_err("this chat has no screen");
+			assert!(err.to_string().contains("only Canopy"), "{err}");
+			assert!(owner.asked().is_empty());
+
+			tools.allow_screen_look(Arc::new(TestScreen {
+				fullscreen: false,
+				grabs: Default::default(),
+			}));
+			let offered = tools.look_definitions();
+			assert_eq!(offered.len(), 1);
+			assert_eq!(offered[0].function.name, crate::look::TOOL);
+		}
+
+		#[tokio::test]
+		async fn every_look_asks_the_owner_and_a_no_takes_no_picture() {
+			let (_paths, _dirs, _terminals, tools) = harness(1).await;
+			let cancel = CancellationToken::new();
+			let screen = Arc::new(TestScreen {
+				fullscreen: false,
+				grabs: Default::default(),
+			});
+			tools.allow_screen_look(screen.clone());
+			use_local_model(&tools, &local_model().await).await;
+			let call = |cx: ToolContext, args: serde_json::Value| {
+				let tools = tools.clone();
+				let cancel = cancel.clone();
+				async move {
+					tools
+						.dispatch_with_call_id(crate::look::TOOL, &args, &cx, &cancel, "call")
+						.await
+				}
+			};
+
+			let no = Owner::who_says(false);
+			let err = call(cx_with(&tools, &no).await, serde_json::json!({}))
+				.await
+				.expect_err("said no");
+			assert!(err.to_string().contains("said no"), "{err}");
+			assert_eq!((no.asked().len(), looks(&screen)), (1, 0));
+
+			let err = call(cx_for(&tools, 0).await, serde_json::json!({}))
+				.await
+				.expect_err("nobody to ask");
+			assert!(err.to_string().contains("nobody to ask"), "{err}");
+			assert_eq!(looks(&screen), 0);
+
+			let yes = Owner::who_says(true);
+			let cx = cx_with(&tools, &yes).await;
+			for target in ["window", "screen"] {
+				let seen = call(cx.clone(), serde_json::json!({ "target": target }))
+					.await
+					.expect("said yes");
+				assert_eq!(seen["description"], "A terminal.");
+			}
+			assert_eq!(
+				yes.asked().len(),
+				2,
+				"each look was asked about, none rode on an earlier yes"
+			);
+			assert_eq!(looks(&screen), 2);
+
+			let err = call(cx, serde_json::json!({ "target": "everything" }))
+				.await
+				.expect_err("bad target");
+			assert!(err.to_string().contains("target"), "{err}");
+			assert_eq!(yes.asked().len(), 2);
+		}
+
+		#[tokio::test]
+		async fn a_look_that_would_be_refused_is_not_asked_about() {
+			let (_paths, _dirs, _terminals, tools) = harness(1).await;
+			let cancel = CancellationToken::new();
+			let owner = Owner::who_says(true);
+			let cx = cx_with(&tools, &owner).await;
+			let game = Arc::new(TestScreen {
+				fullscreen: true,
+				grabs: Default::default(),
+			});
+			tools.allow_screen_look(game.clone());
+			let args = serde_json::json!({});
+			let ask = || tools.dispatch_with_call_id(crate::look::TOOL, &args, &cx, &cancel, "call");
+
+			// The chat's model is not on this PC (the default route is hosted).
+			let err = ask().await.expect_err("hosted model");
+			assert!(err.to_string().contains("not on this PC"), "{err}");
+
+			use_local_model(&tools, &local_model().await).await;
+			let err = ask().await.expect_err("fullscreen");
+			assert!(err.to_string().contains("fullscreen"), "{err}");
+
+			assert!(owner.asked().is_empty());
+			assert_eq!(looks(&game), 0);
 		}
 
 		/// Anything that is not the container's own name is the host, so

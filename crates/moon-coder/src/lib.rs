@@ -34,6 +34,7 @@ mod images;
 pub mod inference;
 mod instructions;
 mod kept_list;
+pub mod look;
 pub mod mcp;
 mod memory;
 pub mod models;

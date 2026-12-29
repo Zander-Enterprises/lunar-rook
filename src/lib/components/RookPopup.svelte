@@ -7,10 +7,12 @@
 	import { subscribe } from '../transport';
 	import { formatError } from '../protocol';
 	import { sessionRequest, type SessionRequest } from '../rook-assistant';
+	import { lookRequest } from '../canopy-look';
 	import CanopyPermissions from './CanopyPermissions.svelte';
 	import RookAssistant from './RookAssistant.svelte';
 	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
 	import MicIcon from './icons/MicIcon.svelte';
+	import EyeIcon from './icons/EyeIcon.svelte';
 	import CloseIcon from './icons/CloseIcon.svelte';
 	import PlusIcon from './icons/PlusIcon.svelte';
 	import ChevronDownIcon from './icons/ChevronDownIcon.svelte';
@@ -201,6 +203,14 @@
 			input?.focus();
 		}
 	}
+	// Asks Rook to look. The model calls look_at_screen, and the owner is asked first.
+	async function look() {
+		if (!ready || locked) {
+			return;
+		}
+		coder.draft = lookRequest(coder.draft);
+		await send();
+	}
 	function drag(event: PointerEvent) {
 		if (!event.isPrimary || event.button !== 0) {
 			return;
@@ -357,6 +367,12 @@
 					stroke-linecap="round"><path d="M3 11a9 9 0 1 1 2 7M3 5v6h6M12 7v5l3 2" /></svg
 				>
 			</button>
+			<button
+				aria-label="Look at my screen"
+				title="Look at my screen (you are asked first)"
+				disabled={!ready || locked || coder.busy}
+				onclick={() => void look()}><EyeIcon size={19} /></button
+			>
 			<button
 				class="mic"
 				aria-label={recording ? 'Finish dictation' : 'Dictate locally'}

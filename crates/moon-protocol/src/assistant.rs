@@ -73,6 +73,7 @@ pub enum CanopyKind {
 	AgentFile,
 	Cloud,
 	Folder,
+	Look,
 	ClaudePermission,
 	Question,
 }

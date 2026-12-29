@@ -3087,12 +3087,12 @@ class WorkspaceState {
 	 * expansion / scroll state — Pierre keeps each tree's
 	 * internal model intact across the visibility flip.
 	 */
-	scmFilterOn = $state(false);
+	sidebarTab = $state<'files' | 'git' | 'graph'>('files');
+	scmFilterOn = $derived(this.sidebarTab === 'git');
 
-	/** The sidebar's Git tab (`true`) or its Files tab. */
-	setScmFilter(on: boolean) {
-		this.scmFilterOn = on;
-		if (on) {
+	setSidebarTab(tab: 'files' | 'git' | 'graph') {
+		this.sidebarTab = tab;
+		if (tab !== 'files') {
 			this.setSidePanelVisible(true);
 		}
 	}

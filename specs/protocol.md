@@ -21,6 +21,7 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 
 ### `fs.*`
 
+- `fs.codeGraph({ folderPath, build }) -> CodeGraph | null` — read the bound folder's graph. A missing index returns null on read. With `build`, run local code extraction first. Nodes carry an id, label and optional source file and location. Links carry source and target ids and a relation.
 - `fs.readDir({ path }) -> DirEntry[]`
 - `fs.readFile({ path }) -> { bytes, encoding, mtimeMs }`
 - `fs.writeFile({ path, bytes }) -> { mtimeMs }`
@@ -74,6 +75,8 @@ Shapes: [`crates/moon-protocol/src/inbox.rs`](../crates/moon-protocol/src/inbox.
 Defined per-phase. Each follows the same pattern: requests with structured params, streaming events for long-lived subscriptions.
 
 ## Events
+
+- `graph:updated` carries `CodeGraphUpdate { folder, error }` after an automatic refresh. A null error means the folder's graph can be reloaded.
 
 Pushed by the core to the UI. In Tauri this maps to events; in remote mode to JSON-RPC notifications.
 

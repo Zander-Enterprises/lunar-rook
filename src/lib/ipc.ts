@@ -1,3 +1,4 @@
+import type { CodeGraph } from '../../crates/moon-protocol/bindings/CodeGraph';
 import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
 import type { GitReviewText } from '../../crates/moon-protocol/bindings/GitReviewText';
 import { call, local } from './transport';
@@ -183,6 +184,7 @@ export const ipc = {
 		setTitle: (title: string) => local<void>('window_set_title', { title }),
 	},
 	fs: {
+		codeGraph: (folderPath: string, build: boolean) => call<CodeGraph | null>('fs_code_graph', { folderPath, build }),
 		readDir: (path: string) => call<DirEntry[]>('fs_read_dir', { path }),
 		collectPaths: (maxDepth: number) => call<CollectPathsResult>('fs_collect_paths', { maxDepth }),
 		collectPathsUnder: (rel: string, maxDepth: number) =>

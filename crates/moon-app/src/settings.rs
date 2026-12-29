@@ -45,7 +45,12 @@ pub async fn workspace_provider_lock(ctx: &SettingsContext) -> Option<CoderProvi
 /// disabled so the companion card can still render.
 pub async fn mcp_servers(ctx: &SettingsContext) -> Result<Vec<moon_protocol::coder_mcp::McpServerStatus>, MoonError> {
 	let Some(id) = ctx.workspace_id.as_deref() else {
-		return Ok(moon_coder::mcp::server_rows(&Default::default()));
+		return Ok(moon_coder::mcp::server_rows(
+			&moon_protocol::coder_mcp::CoderMcpWorkspaceConfig {
+				graphify_disabled: true,
+				..Default::default()
+			},
+		));
 	};
 	let session = core_session::load(&ctx.workspaces_dir, id).await?;
 	Ok(moon_coder::mcp::server_rows(&session.coder_mcp))
@@ -69,14 +74,12 @@ pub async fn mcp_set_enabled(
 	if !known.iter().any(|row| row.config.id == server_id) {
 		return Err(MoonError::invalid(format!("unknown MCP server `{server_id}`")));
 	}
-	let currently = session.coder_mcp.enabled.iter().any(|e| e == server_id);
+	let currently = session.coder_mcp.is_enabled(server_id);
 	if currently == enabled {
 		return Ok(());
 	}
-	if enabled {
-		session.coder_mcp.enabled.push(server_id.to_owned());
-	} else {
-		session.coder_mcp.enabled.retain(|e| e != server_id);
+	session.coder_mcp.set_enabled(server_id, enabled);
+	if !enabled {
 		coder.mcp_drop_connection(server_id).await;
 	}
 	core_session::save(&ctx.workspaces_dir, &workspace_id, &session).await

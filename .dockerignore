@@ -3,6 +3,7 @@
 .git
 .github
 .moon
+graphify-out
 .playwright-mcp
 node_modules
 dist

@@ -138,6 +138,7 @@ mod tests {
 				uploaded: Default::default(),
 			}),
 			coder_mcp: moon_protocol::coder_mcp::CoderMcpWorkspaceConfig {
+				graphify_disabled: false,
 				enabled: vec!["playwright".into()],
 				custom: Vec::new(),
 			},

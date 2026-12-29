@@ -10,11 +10,10 @@ import type { McpServerConfig } from "./McpServerConfig";
  */
 export type CoderMcpWorkspaceConfig = { 
 /**
- * Ids (preset or custom) enabled for this workspace. Empty =
- * the meta-tools aren't advertised at all.
+ * Other servers explicitly enabled in this workspace.
  */
 enabled: Array<string>, 
 /**
  * User-defined servers for this workspace.
  */
-custom: Array<McpServerConfig>, };
+custom: Array<McpServerConfig>, graphify_disabled: boolean, };

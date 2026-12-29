@@ -15,6 +15,9 @@ Windows gets its own side wherever the app called Linux directly, behind the sam
 - **Paths that the screens, agents and Linux containers see** are written with `/` (`moon_core::slashes`).
 - **The sandbox** has no Windows side yet. `Sandbox::set_up` says so, and commands ask, as on any PC where the sandbox doesn't work.
 
+- **The app has a console without a window**, which every program it starts shares. Without one, each `git` or `bash` would open a black window for a moment.
+- **The installer** is made with NSIS by the server (`.forgejo/workflows/release-windows.yml`). It installs for one user, without an administrator. Windows' own web view is downloaded where it is missing.
+
 Windows programs are built on Linux with the `x86_64-pc-windows-gnu` target and MinGW, and tested in a Windows 11 virtual machine.
 
 ## What is not done
@@ -24,9 +27,8 @@ Windows programs are built on Linux with the `x86_64-pc-windows-gnu` target and 
 - **The tests with a stand-in for Claude Code** are a shell script and run on Linux only.
 - **The sandbox.** The plan is a separate account with few rights, made by the installer, that commands run under, so that Windows itself keeps them out of the user's files.
 - **`moon-remote`, the program for remote computers**, stays Linux only. The app's window can still reach one.
-- **The Notes screen** has no Windows view.
+- **The Notes screen** has no Windows view. It says so when it is opened.
 - **The SSH agent** isn't handed to containers.
-- **An installer.**
 
 ## Rejected alternatives
 

@@ -23,6 +23,9 @@ mod focus_socket;
 mod logging;
 #[cfg(target_os = "linux")]
 mod notes;
+#[cfg(not(target_os = "linux"))]
+#[path = "no_notes.rs"]
+mod notes;
 mod own_exe;
 mod remote_bridge;
 mod remote_workspace;
@@ -80,6 +83,10 @@ pub fn run() {
 			.as_deref(),
 		cli_workspace.as_deref().unwrap_or("launcher"),
 	);
+	#[cfg(windows)]
+	if let Err(err) = moon_core::console::share_hidden() {
+		tracing::warn!(error = %err, "no console to share; programs may open windows of their own");
+	}
 
 	// Resolve mode + (optional) listener before touching Tauri.
 	// The launcher / focus-relay paths return `None` here and the
@@ -132,9 +139,7 @@ pub fn run() {
 		})
 		.invoke_handler(tauri::generate_handler![
 			commands::fs::fs_reveal_in_folder,
-			#[cfg(target_os = "linux")]
 			notes::notes_show,
-			#[cfg(target_os = "linux")]
 			notes::notes_hide,
 			commands::rpc::rpc,
 			commands::remote::remote_status,

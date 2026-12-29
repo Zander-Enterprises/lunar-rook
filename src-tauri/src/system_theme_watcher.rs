@@ -18,6 +18,7 @@
 
 use tauri::AppHandle;
 
+#[cfg(not(any(target_os = "macos", windows)))]
 pub const SYSTEM_THEME_EVENT: &str = "system:theme-changed";
 
 #[cfg(any(

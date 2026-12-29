@@ -5,11 +5,12 @@
 
 use moon_coder::{TurnOutcome, TurnSettled};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 /// Emitted when the user clicks a turn notification, after the
 /// window is focused: the frontend switches to the session's
 /// folder and opens the session.
+#[cfg(all(unix, not(target_os = "macos")))]
 pub const FOCUS_SESSION_EVENT: &str = "coder:focus_session";
 
 /// Payload of [`FOCUS_SESSION_EVENT`]. Mirrored in
@@ -73,6 +74,8 @@ pub fn notify(app: &AppHandle, workspace_id: &str, event: &TurnSettled) {
 		};
 		#[cfg(all(unix, not(target_os = "macos")))]
 		handle.wait_for_action(|action| {
+			use tauri::Emitter;
+
 			if action != "default" {
 				return;
 			}

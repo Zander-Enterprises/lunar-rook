@@ -12,6 +12,8 @@ pub use moon_gate::canonical;
 
 pub mod app_state;
 pub mod bash;
+#[cfg(windows)]
+pub mod console;
 pub mod editorconfig;
 pub mod forge;
 pub mod format;

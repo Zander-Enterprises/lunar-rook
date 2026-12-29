@@ -537,3 +537,105 @@ async fn a_path_as_the_container_has_it_never_stands_for_a_file_of_the_project()
 	assert_eq!(std::fs::read_to_string(project.join("a.txt")).unwrap(), "theirs");
 	assert!(write("/dev/null", Some("")).await.is_err(), "not a file");
 }
+
+#[tokio::test]
+async fn it_can_call_code_graph_and_is_told_to_use_it_first() {
+	let answers = vec![calls("rook_code_graph", json!({ "name": "a.txt" })), says("Done.")];
+	let Some(mut scene) = Scene::new(answers).await else {
+		return;
+	};
+	let seen = scene.send("Who uses a.txt?", None).await;
+	assert!(is_complete(&seen), "{seen:?}");
+	let called = seen
+		.iter()
+		.any(|event| matches!(event, CoderEvent::ToolCall { name, .. } if name == "rook_code_graph"));
+	assert!(called, "{seen:?}");
+	// The app's own answer, not OpenCode's complaint about a tool it lacks.
+	let answered = seen
+		.iter()
+		.any(|event| matches!(event, CoderEvent::ToolResult { result, is_error: false, .. } if result.to_string().contains("matches")));
+	assert!(answered, "{seen:?}");
+	assert!(scene.last_asked().contains("call `code_graph` first"));
+}
+
+/// The server OpenCode is given, on its own: it needs no OpenCode to test.
+mod graph_server {
+	use super::*;
+	use crate::runner::graph_mcp::GraphServer;
+
+	async fn post(url: &str, key: Option<&str>, body: Value) -> (u16, Value) {
+		let mut request = reqwest::Client::new().post(url).json(&body);
+		if let Some(key) = key {
+			request = request.header("authorization", format!("Bearer {key}"));
+		}
+		let response = request.send().await.unwrap();
+		let status = response.status().as_u16();
+		(status, response.json().await.unwrap_or(Value::Null))
+	}
+
+	async fn started() -> (GraphServer, String, String, tempfile::TempDir) {
+		let place = tempfile::TempDir::new().unwrap();
+		let root = place.path().canonicalize().unwrap();
+		let (project, data) = (root.join("project"), root.join("data"));
+		for made in [&project, &data] {
+			std::fs::create_dir(made).unwrap();
+		}
+		let coder = coder_for(&project, &data, "http://127.0.0.1:1").await;
+		let folder = coder.state.workspaces.active_folder().await.unwrap();
+		let server = GraphServer::start(coder.state.clone(), folder).await.unwrap();
+		let listed = server.listed();
+		let url = listed[0]["url"].as_str().unwrap().to_owned();
+		let key = listed[0]["headers"][0]["value"]
+			.as_str()
+			.unwrap()
+			.trim_start_matches("Bearer ")
+			.to_owned();
+		(server, url, key, place)
+	}
+
+	#[tokio::test]
+	async fn it_offers_only_code_graph_and_only_to_the_holder_of_the_key() {
+		let (server, url, key, _place) = started().await;
+		let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+		assert_eq!(post(&url, None, list.clone()).await.0, 403);
+		assert_eq!(post(&url, Some("wrong"), list.clone()).await.0, 403);
+		let (status, answer) = post(&url, Some(&key), list).await;
+		assert_eq!(status, 200);
+		let names: Vec<&str> = answer["result"]["tools"]
+			.as_array()
+			.unwrap()
+			.iter()
+			.map(|tool| tool["name"].as_str().unwrap())
+			.collect();
+		assert_eq!(names, ["code_graph"]);
+
+		let other =
+			json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "bash", "arguments": {} } });
+		let (_, answer) = post(&url, Some(&key), other).await;
+		assert_eq!(answer["result"]["isError"], json!(true));
+		let unknown = json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" });
+		let (_, answer) = post(&url, Some(&key), unknown).await;
+		assert_eq!(answer["error"]["code"], json!(-32601));
+		let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+		assert_eq!(post(&url, Some(&key), note).await.0, 202);
+
+		// Nothing answers once the turn is over.
+		drop(server);
+		tokio::time::sleep(Duration::from_millis(100)).await;
+		let gone = reqwest::Client::new().post(&url).json(&json!({})).send().await;
+		assert!(gone.is_err());
+	}
+
+	#[tokio::test]
+	async fn a_call_is_answered_from_the_projects_graph() {
+		let (_server, url, key, _place) = started().await;
+		let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "code_graph", "arguments": { "name": "" } } });
+		let (_, answer) = post(&url, Some(&key), call).await;
+		// The tool itself refused an empty name, so it was reached.
+		assert_eq!(answer["result"]["isError"], json!(true));
+		assert!(answer["result"]["content"][0]["text"]
+			.as_str()
+			.unwrap()
+			.contains("`name` is missing"));
+	}
+}

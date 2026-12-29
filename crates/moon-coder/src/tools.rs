@@ -1977,7 +1977,6 @@ impl ToolRegistry {
 				}),
 			),
 		];
-		defs.push(code_graph_definition());
 		if self.web.has_tavily_key() {
 			defs.push(ToolDefinition::function(
 				"web_search",

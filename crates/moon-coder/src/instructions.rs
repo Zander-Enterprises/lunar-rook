@@ -110,6 +110,16 @@ mod tests {
 		assert_ne!(base.prompt_section(Some(&rules)), "");
 	}
 
+	/// Claude Code and OpenCode chats are told what `prompt_section` returns.
+	#[test]
+	fn the_shipped_text_sends_agents_to_the_code_graph_before_files() {
+		let place = tempfile::tempdir().unwrap();
+		let base = Instructions::new(place.path().join("instructions.md"));
+		let told = base.prompt_section(None);
+		assert!(told.contains("call `code_graph` first, then read only the lines it points to"));
+		assert!(told.contains("Fall back to grep when it reports that the index is unavailable"));
+	}
+
 	#[test]
 	fn the_shipped_text_names_nobody() {
 		let text = SHIPPED.to_lowercase();

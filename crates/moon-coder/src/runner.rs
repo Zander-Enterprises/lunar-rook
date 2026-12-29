@@ -66,6 +66,7 @@ use serde_json::json;
 
 mod claude_code;
 mod claude_tools;
+mod graph_mcp;
 mod opencode;
 
 /// Rewinding truncates moon-ide's transcript, which Claude Code's own
@@ -1358,10 +1359,7 @@ impl CoderState {
 	/// for an empty workspace, not a bound folder. Drives the
 	/// folder-level commands that must not materialise it.
 	async fn is_no_folder_root(&self, path: &Utf8Path) -> bool {
-		match no_folder_root().await {
-			Ok(root) => root == path,
-			Err(_) => false,
-		}
+		is_scratch_root(path).await
 	}
 
 	/// Find the mounted runtime — in **any** folder — that's holding
@@ -1412,6 +1410,22 @@ impl CoderState {
 /// synthetic-entry builder and tests can reach it without a state.
 async fn no_folder_root() -> Result<Utf8PathBuf, CoderError> {
 	cloud::home_folder()
+}
+
+pub(crate) async fn is_scratch_root(path: &Utf8Path) -> bool {
+	match no_folder_root().await {
+		Ok(root) => root == path,
+		Err(_) => false,
+	}
+}
+
+/// `code_graph` (ADR 0169) for a session in `path`. A scratch session has no
+/// project to index, so a tool that always fails would only cost context.
+pub(crate) async fn graph_definition_for(path: &Utf8Path) -> Option<crate::inference::ToolDefinition> {
+	match is_scratch_root(path).await {
+		true => None,
+		false => Some(crate::tools::code_graph_definition()),
+	}
 }
 
 /// A synthetic, unregistered [`WorkspaceFolderEntry`] for the
@@ -8235,6 +8249,7 @@ async fn run_turn(
 	// depth cap is enforced: the model never sees the tool.
 	let scratch = state.is_no_folder_root(&routing_path).await;
 	let mut tool_defs = state.tools.definitions();
+	tool_defs.extend(graph_definition_for(&routing_path).await);
 	// MCP meta-tools (ADR 0033): only present when the workspace
 	// has enabled servers, so the model never sees a surface that
 	// is guaranteed to error.
@@ -15081,6 +15096,21 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn the_shipped_base_instructions_send_agents_to_the_code_graph_first() {
+		let place = tempfile::TempDir::new().unwrap();
+		let summaries = Arc::new(FolderSummaryService::new(
+			Utf8PathBuf::from_path_buf(place.path().join("cache")).unwrap(),
+		));
+		let base = crate::instructions::Instructions::new(place.path().join("instructions.md"));
+		let own = Own {
+			base: Some(&base),
+			workspace: "",
+		};
+		let prompt = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, own).await;
+		assert!(prompt.contains("call `code_graph` first"));
+	}
+
+	#[tokio::test]
 	async fn compose_system_prompt_tells_all_but_workers_about_workers() {
 		let cache = tempfile::TempDir::new().unwrap();
 		let summaries = Arc::new(FolderSummaryService::new(
@@ -15192,6 +15222,10 @@ mod tests {
 		let entry = scratch_folder_entry(canonical.as_str()).await.expect("scratch entry");
 		assert_eq!(entry.folder.path, canonical.as_str());
 		assert!(scratch_folder_entry("/definitely/not/the/scratch-root").await.is_none());
+		// Canopy's folder-less chat is not offered `code_graph`; a project is.
+		assert!(graph_definition_for(&canonical).await.is_none());
+		let offered = graph_definition_for(Utf8Path::new("/a/project")).await.unwrap();
+		assert_eq!(offered.function.name, "code_graph");
 		match prev {
 			Some(v) => unsafe { std::env::set_var("HOME", v) },
 			None => unsafe { std::env::remove_var("HOME") },

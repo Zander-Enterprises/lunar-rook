@@ -916,6 +916,7 @@ async fn run_subagent_loop(
 	// fan read-heavy legwork out of their own context; `research`
 	// sub-agents never see the tool, which caps the tree at depth 2.
 	let mut tool_defs = tools.definitions();
+	tool_defs.extend(crate::runner::graph_definition_for(Utf8Path::new(&spec.folder.folder.path)).await);
 	if spec.mode == CoderMode::Agent {
 		tool_defs.push(nested_task_tool_definition());
 	}

@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use super::claude_code::{
 	collect_stderr, earlier_conversation, persist_header, unanswered_user_messages, TurnTranslator,
 };
+use super::graph_mcp::GraphServer;
 use super::{
 	drain_pending_steers, read_agent_rules, read_personal_instructions, session_routing_path, CoderState,
 	FolderEventSink, SessionRuntime,
@@ -25,6 +26,7 @@ use crate::error::CoderError;
 use crate::inference::ImageAttachment;
 use crate::models::SessionModel;
 use crate::runner::host_command::owner_asker;
+use crate::runner::is_scratch_root;
 use crate::sandbox::Extras;
 use crate::sessions::OpenCodeSession;
 use crate::tools::ToolContext;
@@ -265,6 +267,7 @@ pub(super) async fn run_opencode_turn(
 	place
 		.make(&model.config(), &instructions)
 		.map_err(|err| CoderError::Internal(format!("no place for OpenCode's files: {err}")))?;
+	let graph = graph_server(state, &folder, &routing_path).await;
 	let mut child = start(state, &folder, &place).await?;
 	let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
 		return Err(CoderError::Internal("opencode: no pipe to it".into()));
@@ -285,6 +288,7 @@ pub(super) async fn run_opencode_turn(
 		turn,
 		saying: Saying::default(),
 		not_run: Vec::new(),
+		servers: graph.as_ref().map_or_else(|| json!([]), GraphServer::listed),
 		rt,
 		unkept: None,
 	};
@@ -312,6 +316,25 @@ pub(super) async fn run_opencode_turn(
 }
 
 const ENDED: &str = "opencode ended";
+
+/// The server that gives OpenCode `code_graph`; none for a chat without a
+/// project, where the tool could only fail.
+async fn graph_server(
+	state: &Arc<CoderState>,
+	folder: &Arc<WorkspaceFolderEntry>,
+	routing_path: &Utf8Path,
+) -> Option<GraphServer> {
+	if is_scratch_root(routing_path).await {
+		return None;
+	}
+	match GraphServer::start(state.clone(), folder.clone()).await {
+		Ok(server) => Some(server),
+		Err(err) => {
+			tracing::warn!(%err, "OpenCode goes without code_graph: its server did not start");
+			None
+		}
+	}
+}
 
 /// What the model is told of where it works.
 const SANDBOX_NOTE: &str = "You work in the sandbox of the user's app. The project's files and the network are there; the user's other files, sign-ins and SSH keys are not. Agent files such as AGENTS.md, and .git/hooks and .git/config, are read-only for commands. To change one of those, or a file outside the project, use the write or edit tool: the user is asked, and the app then writes the file for you.";
@@ -373,6 +396,8 @@ struct OpenCode<'a> {
 	saying: Saying,
 	/// What the model has to know of calls that OpenCode did not make itself.
 	not_run: Vec<String>,
+	/// The servers of the app that OpenCode may call.
+	servers: Value,
 	rt: &'a Arc<SessionRuntime>,
 	/// The session, until the chat keeps it for its next turn. That is once
 	/// OpenCode answers: before, it may not have what was said so far.
@@ -436,7 +461,7 @@ impl OpenCode<'_> {
 		});
 		self.request("initialize", hello).await?;
 		if let Some(earlier) = earlier {
-			let params = json!({ "sessionId": earlier.session_id, "cwd": cwd, "mcpServers": [] });
+			let params = json!({ "sessionId": earlier.session_id, "cwd": cwd, "mcpServers": self.servers });
 			match self.request("session/resume", params).await {
 				Ok(_) => {
 					self.session_id = earlier.session_id;
@@ -449,7 +474,7 @@ impl OpenCode<'_> {
 			}
 		}
 		let made = self
-			.request("session/new", json!({ "cwd": cwd, "mcpServers": [] }))
+			.request("session/new", json!({ "cwd": cwd, "mcpServers": self.servers }))
 			.await?;
 		self.session_id = made["sessionId"].as_str().unwrap_or_default().to_owned();
 		Ok(false)

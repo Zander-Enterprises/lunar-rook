@@ -21,7 +21,13 @@ const TOOL_PREFIX: &str = "mcp__rook__";
 
 /// What Claude always has in view. It finds the others when it needs them,
 /// so that a chat that never starts a session doesn't pay for all of them.
-const IN_VIEW: [&str; 4] = ["spawn_worker", "list_workers", "observe_worker", "steer_worker"];
+const IN_VIEW: [&str; 5] = [
+	"code_graph",
+	"spawn_worker",
+	"list_workers",
+	"observe_worker",
+	"steer_worker",
+];
 
 /// Arguments that give `claude` the tools.
 pub(super) fn args() -> [String; 2] {
@@ -32,7 +38,7 @@ pub(super) fn args() -> [String; 2] {
 /// What Claude is told about them.
 pub(super) fn prompt() -> String {
 	format!(
-		"You are running inside Rook IDE, a desktop app the user is looking at. Its tools for sessions are named `{TOOL_PREFIX}<name>` here, so `spawn_worker` below is `{TOOL_PREFIX}spawn_worker`; `task` is your own tool for sub-agents. A worker is a full session in the app, shown under this one.\n\n{WORKERS_PROMPT_SECTION}"
+		"You are running inside Rook IDE, a desktop app the user is looking at. Its tools for sessions are named `{TOOL_PREFIX}<name>` here, so `spawn_worker` below is `{TOOL_PREFIX}spawn_worker`, and the `code_graph` of your instructions is `{TOOL_PREFIX}code_graph`; `task` is your own tool for sub-agents. A worker is a full session in the app, shown under this one.\n\n{WORKERS_PROMPT_SECTION}"
 	)
 }
 
@@ -55,33 +61,47 @@ pub(super) async fn answer(
 	}
 	let message = request.get("message")?;
 	let id = message.get("id").cloned().unwrap_or(json!(0));
-	let result = match message.get("method").and_then(Value::as_str).unwrap_or_default() {
-		"initialize" => json!({
-			"protocolVersion": message.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
-			"capabilities": { "tools": {} },
-			"serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
-		}),
+	let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+	let result = match method {
 		"tools/list" => {
 			let mut tools = worker_tool_definitions(&state.models.read().await.offered());
-			tools.push(crate::tools::code_graph_definition());
+			tools.extend(super::graph_definition_for(camino::Utf8Path::new(&sink.folder)).await);
 			json!({ "tools": tools.iter().map(listed).collect::<Vec<_>>() })
 		}
 		"tools/call" => {
 			let params = message.get("params").unwrap_or(&Value::Null);
 			call(state, sink, asker, cancel, params).await
 		}
-		"ping" => json!({}),
-		// Notifications want no answer, but the request they came in does.
-		method if method.starts_with("notifications/") => json!({}),
-		method => {
-			let error = json!({ "code": -32601, "message": format!("`{method}` is not supported") });
-			return Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }));
-		}
+		method => match common_result(method, message) {
+			Some(result) => result,
+			None => return Some(not_supported(&id, method)),
+		},
 	};
 	Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn listed(tool: &crate::inference::ToolDefinition) -> Value {
+/// What every MCP server of ours answers the same way: the handshake, a ping
+/// and notifications. `None` for a method that is not one of those.
+pub(super) fn common_result(method: &str, message: &Value) -> Option<Value> {
+	match method {
+		"initialize" => Some(json!({
+			"protocolVersion": message.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2025-06-18")),
+			"capabilities": { "tools": {} },
+			"serverInfo": { "name": SERVER, "version": env!("CARGO_PKG_VERSION") },
+		})),
+		"ping" => Some(json!({})),
+		// Notifications want no answer, but the request they came in does.
+		method if method.starts_with("notifications/") => Some(json!({})),
+		_ => None,
+	}
+}
+
+pub(super) fn not_supported(id: &Value, method: &str) -> Value {
+	let error = json!({ "code": -32601, "message": format!("`{method}` is not supported") });
+	json!({ "jsonrpc": "2.0", "id": id, "error": error })
+}
+
+pub(super) fn listed(tool: &crate::inference::ToolDefinition) -> Value {
 	json!({
 		"name": tool.function.name,
 		"description": tool.function.description,
@@ -108,6 +128,11 @@ async fn call(
 		"code_graph" => Some(code_graph(state, sink, &args).await),
 		_ => dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await,
 	};
+	tool_result(answer, name)
+}
+
+/// What an MCP server returns for a call that ended as `answer`.
+pub(super) fn tool_result(answer: Option<Result<Value, CoderError>>, name: &str) -> Value {
 	let (text, is_error) = match answer {
 		Some(Ok(value)) => (value.to_string(), false),
 		Some(Err(err)) => (err.to_string(), true),
@@ -135,9 +160,10 @@ mod tests {
 		let config: Value = serde_json::from_str(&config).unwrap();
 		assert_eq!(config.pointer("/mcpServers/rook/type"), Some(&json!("sdk")));
 		assert!(prompt().contains("mcp__rook__spawn_worker") && prompt().contains("`model`"));
+		assert!(prompt().contains("is `mcp__rook__code_graph`"));
 		assert_eq!(own_name("mcp__rook__spawn_worker"), Some("spawn_worker"));
 		assert_eq!(own_name("mcp__other__spawn_worker"), None);
-		for name in IN_VIEW {
+		for name in IN_VIEW.into_iter().filter(|name| *name != "code_graph") {
 			assert!(crate::coordinator::is_worker_tool(name), "{name}");
 		}
 	}

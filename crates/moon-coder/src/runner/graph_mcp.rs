@@ -1,0 +1,147 @@
+//! `code_graph` for an OpenCode chat (ADR 0169). OpenCode can't be handed a
+//! tool of the app's, only a server to call, so this is one on a loopback port
+//! for the length of the turn.
+
+use std::io;
+use std::sync::Arc;
+
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper::header;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use moon_core::WorkspaceFolderEntry;
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+
+use super::claude_tools::{common_result, listed, not_supported, tool_result};
+use super::CoderState;
+use crate::error::CoderError;
+
+/// The name OpenCode shows its tools under.
+const SERVER: &str = "rook";
+
+/// Answers for one project until it is dropped. Only a caller with the key,
+/// which OpenCode alone is given, gets an answer.
+pub(super) struct GraphServer {
+	url: String,
+	key: String,
+	task: JoinHandle<()>,
+}
+
+impl GraphServer {
+	pub(super) async fn start(state: Arc<CoderState>, folder: Arc<WorkspaceFolderEntry>) -> io::Result<GraphServer> {
+		let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+		let url = format!("http://{}/mcp", listener.local_addr()?);
+		let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+		let task = tokio::spawn(serve(listener, state, folder, Arc::from(key.as_str())));
+		Ok(GraphServer { url, key, task })
+	}
+
+	/// What `session/new` is given to start it from OpenCode's side.
+	pub(super) fn listed(&self) -> Value {
+		json!([{
+			"type": "http",
+			"name": SERVER,
+			"url": self.url,
+			"headers": [{ "name": "authorization", "value": format!("Bearer {}", self.key) }],
+		}])
+	}
+}
+
+impl Drop for GraphServer {
+	fn drop(&mut self) {
+		self.task.abort();
+	}
+}
+
+async fn serve(listener: TcpListener, state: Arc<CoderState>, folder: Arc<WorkspaceFolderEntry>, key: Arc<str>) {
+	loop {
+		let stream = match listener.accept().await {
+			Ok((stream, _)) => stream,
+			Err(err) => {
+				tracing::warn!(%err, "graph server: accept failed");
+				tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+				continue;
+			}
+		};
+		let (state, folder, key) = (state.clone(), folder.clone(), key.clone());
+		tokio::spawn(async move {
+			let service = hyper::service::service_fn(move |request| {
+				let (state, folder, key) = (state.clone(), folder.clone(), key.clone());
+				async move { Ok::<_, hyper::Error>(answer(request, &state, &folder, &key).await) }
+			});
+			let served = hyper::server::conn::http1::Builder::new()
+				.serve_connection(TokioIo::new(stream), service)
+				.await;
+			if let Err(err) = served {
+				tracing::debug!(%err, "graph server: connection ended with an error");
+			}
+		});
+	}
+}
+
+fn reply(status: StatusCode, body: &str) -> Response<Full<Bytes>> {
+	let mut response = Response::new(Full::new(Bytes::from(body.to_owned())));
+	*response.status_mut() = status;
+	if !body.is_empty() {
+		response.headers_mut().insert(
+			header::CONTENT_TYPE,
+			header::HeaderValue::from_static("application/json"),
+		);
+	}
+	response
+}
+
+async fn answer(
+	request: Request<Incoming>,
+	state: &Arc<CoderState>,
+	folder: &WorkspaceFolderEntry,
+	key: &str,
+) -> Response<Full<Bytes>> {
+	let given = request
+		.headers()
+		.get(header::AUTHORIZATION)
+		.and_then(|value| value.to_str().ok());
+	if given != Some(format!("Bearer {key}").as_str()) {
+		return reply(StatusCode::FORBIDDEN, "");
+	}
+	if request.method() != Method::POST {
+		return reply(StatusCode::METHOD_NOT_ALLOWED, "");
+	}
+	let Ok(body) = request.into_body().collect().await else {
+		return reply(StatusCode::BAD_REQUEST, "");
+	};
+	let Ok(message) = serde_json::from_slice::<Value>(&body.to_bytes()) else {
+		return reply(StatusCode::BAD_REQUEST, "");
+	};
+	// A notification has no id and wants no answer.
+	let Some(id) = message.get("id") else {
+		return reply(StatusCode::ACCEPTED, "");
+	};
+	reply(StatusCode::OK, &respond(state, folder, id, &message).await.to_string())
+}
+
+async fn respond(state: &Arc<CoderState>, folder: &WorkspaceFolderEntry, id: &Value, message: &Value) -> Value {
+	let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
+	let result = match method {
+		"tools/list" => json!({ "tools": [listed(&crate::tools::code_graph_definition())] }),
+		"tools/call" => call(state, folder, message.get("params").unwrap_or(&Value::Null)).await,
+		method => match common_result(method, message) {
+			Some(result) => result,
+			None => return not_supported(id, method),
+		},
+	};
+	json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+async fn call(state: &Arc<CoderState>, folder: &WorkspaceFolderEntry, params: &Value) -> Value {
+	let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+	let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+	let answer: Option<Result<Value, CoderError>> = match name {
+		"code_graph" => Some(state.tools.code_graph(&args, folder).await),
+		_ => None,
+	};
+	tool_result(answer, name)
+}

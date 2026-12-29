@@ -17,8 +17,6 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  RUST_VERSION: 1.99.1
-  BUN_VERSION: 1.4.5
   # The runner gives a job four cores and 4 GB of memory.
   CARGO_BUILD_JOBS: 4
   CARGO_INCREMENTAL: 0
@@ -46,15 +44,7 @@ jobs:
           git checkout -q FETCH_HEAD
 
       - name: Install what the build needs
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq --no-install-recommends \
-            build-essential cmake clang curl file pkg-config zstd \
-            libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev > /dev/null
-          npm install --global --silent "bun@$BUN_VERSION"
-          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain "$RUST_VERSION"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        run: bash .forgejo/install-tools.sh
 
       - name: Build
         run: |

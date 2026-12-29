@@ -1,6 +1,6 @@
 <script lang="ts">
 	// What every chat is told before the user asks anything: the instructions for
-	// all projects (ADR 0161), and more of the user's own for this workspace.
+	// all projects (ADR 0162), and more of the user's own for this workspace.
 	import { onMount } from 'svelte';
 	import { coder } from '../../coder.svelte';
 	import { ipc } from '../../ipc';

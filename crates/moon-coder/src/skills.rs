@@ -1,5 +1,5 @@
 //! Skills every agent has (ADR 0151). A skill is a folder with a `SKILL.md`
-//! that says how to do one kind of work. Some come with the app (ADR 0160), and
+//! that says how to do one kind of work. Some come with the app (ADR 0161), and
 //! the user adds more from GitHub. They are kept in one folder, laid out as a
 //! Claude Code plugin, so that Claude's chats read the same ones. Those that are
 //! turned off lie in a folder beside it, where no agent finds them.

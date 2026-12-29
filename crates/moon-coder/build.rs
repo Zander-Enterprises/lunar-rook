@@ -1,4 +1,4 @@
-//! Puts the skills that come with the app (ADR 0160) into the program.
+//! Puts the skills that come with the app (ADR 0161) into the program.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;

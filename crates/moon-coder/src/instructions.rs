@@ -1,4 +1,4 @@
-//! The instructions every chat starts from (ADR 0161). They come with the app,
+//! The instructions every chat starts from (ADR 0162). They come with the app,
 //! and the user can change them.
 
 use std::io;

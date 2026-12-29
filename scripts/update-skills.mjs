@@ -1,4 +1,4 @@
-// Copy the skills that come with the app (ADR 0160) out of a checkout of
+// Copy the skills that come with the app (ADR 0161) out of a checkout of
 // https://github.com/Zander-Enterprises/zans-skills.
 //
 // Usage: node scripts/update-skills.mjs <path to the checkout>

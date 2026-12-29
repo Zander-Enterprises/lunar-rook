@@ -17,6 +17,6 @@ source: string | null,
  */
 is_on: boolean, 
 /**
- * It comes with the app (ADR 0160).
+ * It comes with the app (ADR 0161).
  */
 is_shipped: boolean, };

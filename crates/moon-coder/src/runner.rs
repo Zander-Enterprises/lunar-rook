@@ -1950,7 +1950,7 @@ impl CoderHandle {
 		self.state.tools.skills.add(paths)
 	}
 
-	/// Puts the skills that come with the app in place (ADR 0160), on a thread
+	/// Puts the skills that come with the app in place (ADR 0161), on a thread
 	/// of its own since it writes files.
 	pub fn bring_skills(&self) {
 		let skills = self.state.tools.skills.clone();
@@ -1965,7 +1965,7 @@ impl CoderHandle {
 		self.state.tools.skills.set_on(names, is_on)
 	}
 
-	/// The instructions every chat starts from (ADR 0161).
+	/// The instructions every chat starts from (ADR 0162).
 	pub fn base_instructions(&self) -> BaseInstructions {
 		self.state.tools.instructions.read()
 	}

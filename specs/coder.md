@@ -1038,7 +1038,7 @@ Concatenated, in this order:
    session but an attached worker,
    [ADR 0125](decisions/0125-any-session-runs-workers.md)).
 2. **Base instructions** for every project, the app's or the user's own
-   ([ADR 0161](decisions/0161-base-instructions.md)). Left out where the
+   ([ADR 0162](decisions/0162-base-instructions.md)). Left out where the
    project's rules carry the same text.
 3. **`AGENTS.md`** from the active workspace root (case-insensitive,
    `CLAUDE.md` fallback, AGENTS.md wins when both exist). Verbatim up
@@ -1072,7 +1072,7 @@ Concatenated, in this order:
 
 Fifty skills come with the app, more are added from a GitHub link in the
 settings, and each can be turned off
-([ADR 0160](decisions/0160-skills-that-ship.md)).
+([ADR 0161](decisions/0161-skills-that-ship.md)).
 
 **No date in the system prompt**: it would change daily and bust the
 prompt cache. The time rides in the user's prompt instead, as a

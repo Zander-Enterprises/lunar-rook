@@ -14,7 +14,7 @@ pub struct Skill {
 	pub source: Option<String>,
 	/// Agents have it. The user can turn each one off.
 	pub is_on: bool,
-	/// It comes with the app (ADR 0160).
+	/// It comes with the app (ADR 0161).
 	pub is_shipped: bool,
 }
 

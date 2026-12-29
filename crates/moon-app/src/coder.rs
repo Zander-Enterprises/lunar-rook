@@ -1662,7 +1662,7 @@ pub async fn coder_set_skills_on(app: &AppCore, names: Vec<String>, on: bool) ->
 	app.coder.set_skills_on(&names, on).map_err(MoonError::from)
 }
 
-/// The instructions every chat starts from (ADR 0161).
+/// The instructions every chat starts from (ADR 0162).
 pub async fn coder_get_base_instructions(app: &AppCore) -> Result<BaseInstructions, MoonError> {
 	Ok(app.coder.base_instructions())
 }

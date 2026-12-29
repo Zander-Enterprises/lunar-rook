@@ -1,4 +1,4 @@
-//! The skills that come with the app (ADR 0160), out of `skills/` of this
+//! The skills that come with the app (ADR 0161), out of `skills/` of this
 //! crate. `build.rs` lists them.
 
 use std::collections::BTreeSet;

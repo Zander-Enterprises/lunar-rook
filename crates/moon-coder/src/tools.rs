@@ -1297,7 +1297,7 @@ pub struct ToolRegistry {
 	pub(crate) sandbox: WorkspaceSandbox,
 	/// The skills every agent has (ADR 0151).
 	pub(crate) skills: Skills,
-	/// The instructions every chat starts from (ADR 0161).
+	/// The instructions every chat starts from (ADR 0162).
 	pub(crate) instructions: Instructions,
 	/// What uses what in a project, where the user wants that (ADR 0158).
 	pub(crate) graphs: CodeGraphs,

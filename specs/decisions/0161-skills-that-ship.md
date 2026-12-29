@@ -1,4 +1,4 @@
-# ADR 0160: Skills that come with the app
+# ADR 0161: Skills that come with the app
 
 Builds on [ADR 0151](0151-skills-for-every-agent.md).
 

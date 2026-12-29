@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The skills every agent has: those that come with the app (ADR 0160) and
+	// The skills every agent has: those that come with the app (ADR 0161) and
 	// those the user added from GitHub (ADR 0151). Each can be turned off.
 	import { onMount } from 'svelte';
 	import { ipc } from '../../ipc';

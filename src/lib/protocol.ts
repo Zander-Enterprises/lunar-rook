@@ -2323,7 +2323,7 @@ export type Skill = {
 	is_shipped: boolean;
 };
 
-/** The instructions every chat starts from (ADR 0161). Mirrors
+/** The instructions every chat starts from (ADR 0162). Mirrors
  *  `moon_protocol::coder_instructions::BaseInstructions`. */
 export type BaseInstructions = { text: string; is_shipped: boolean };
 

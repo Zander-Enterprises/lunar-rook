@@ -1,4 +1,4 @@
-//! The instructions every chat starts from, as the settings show them (ADR 0161).
+//! The instructions every chat starts from, as the settings show them (ADR 0162).
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;

@@ -4,6 +4,7 @@
 use std::sync::Mutex;
 
 use moon_core::WorkspaceRegistry;
+use moon_protocol::coder_graph::GraphUsage;
 use moon_protocol::coder_models::{CoderProviderConfig, ProviderKind};
 use tokio::io::AsyncReadExt;
 use tokio::sync::broadcast;
@@ -11,6 +12,7 @@ use tokio::sync::broadcast;
 use super::super::{CoderHandle, CoderModels};
 use super::*;
 use crate::event::{CoderEvent, CoderEventEnvelope};
+use crate::graph::ChatFiles;
 use crate::prompts::{PromptResponse, QuestionAnswer};
 
 /// One answer of the model: words, or a call.
@@ -31,10 +33,21 @@ fn calls(name: &str, arguments: Value) -> Value {
 type Asked = Arc<Mutex<Vec<Value>>>;
 
 async fn model_server(answers: Vec<Value>) -> (String, Asked) {
+	routed_model_server(answers, Vec::new()).await
+}
+
+/// What the chat is answered with, and what a sub-agent is, whose first message
+/// starts with [`SUB_TASK`]. They ask at the same time, so no one order will do.
+type Answers = Arc<Mutex<[std::collections::VecDeque<Value>; 2]>>;
+
+const SUB_TASK: &str = "SUB-TASK";
+
+async fn routed_model_server(chat: Vec<Value>, sub_agent: Vec<Value>) -> (String, Asked) {
 	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let address = format!("http://{}/v1", listener.local_addr().unwrap());
 	let asked = Asked::default();
-	let (kept, answers) = (asked.clone(), Arc::new(Mutex::new(answers.into_iter())));
+	let answers: Answers = Arc::new(Mutex::new([chat.into(), sub_agent.into()]));
+	let kept = asked.clone();
 	tokio::spawn(async move {
 		while let Ok((stream, _)) = listener.accept().await {
 			tokio::spawn(answer_one(stream, kept.clone(), answers.clone()));
@@ -43,8 +56,12 @@ async fn model_server(answers: Vec<Value>) -> (String, Asked) {
 	(address, asked)
 }
 
-async fn answer_one(mut stream: tokio::net::TcpStream, asked: Asked, answers: Arc<Mutex<std::vec::IntoIter<Value>>>) {
+async fn answer_one(mut stream: tokio::net::TcpStream, asked: Asked, answers: Answers) {
 	let Some(body) = read_body(&mut stream).await else {
+		// Rook tries gzip on long requests, and sends them plain after a no.
+		let _ = stream
+			.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+			.await;
 		return;
 	};
 	// A request without tools only wants a title.
@@ -53,7 +70,13 @@ async fn answer_one(mut stream: tokio::net::TcpStream, asked: Asked, answers: Ar
 		says("A title")
 	} else {
 		asked.lock().unwrap().push(body["messages"].clone());
-		answers.lock().unwrap().next().unwrap_or_else(|| says("Done."))
+		let messages = body["messages"].as_array().into_iter().flatten();
+		let mut told = messages.filter(|message| message["role"] == "user");
+		let is_sub_agent = told
+			.next()
+			.is_some_and(|first| first["content"].to_string().contains(SUB_TASK));
+		let next = answers.lock().unwrap()[usize::from(is_sub_agent)].pop_front();
+		next.unwrap_or_else(|| says("Done."))
 	};
 	let reason = if delta["tool_calls"].is_null() {
 		"stop"
@@ -88,7 +111,8 @@ async fn read_body(stream: &mut tokio::net::TcpStream) -> Option<Value> {
 			if let Ok(body) = serde_json::from_str(body) {
 				return Some(body);
 			}
-			if !head.to_lowercase().contains("content-length") {
+			let head = head.to_lowercase();
+			if head.contains("content-encoding") || !head.contains("content-length") {
 				return None;
 			}
 		}
@@ -114,7 +138,16 @@ impl Scene {
 			eprintln!("skipped: OpenCode is not installed");
 			return None;
 		}
-		let (address, asked) = model_server(answers).await;
+		let scene = Scene::without_opencode(model_server(answers).await).await;
+		if !sandbox_works(&scene.coder).await {
+			eprintln!("skipped: the sandbox doesn't work here");
+			return None;
+		}
+		Some(scene)
+	}
+
+	/// The project and a new chat in it, whatever this PC has installed.
+	async fn without_opencode((address, asked): (String, Asked)) -> Scene {
 		let folder = tempfile::TempDir::new().unwrap();
 		let root = folder.path().canonicalize().unwrap();
 		let (project, data) = (root.join("project"), root.join("data"));
@@ -124,20 +157,16 @@ impl Scene {
 		std::fs::write(project.join("a.txt"), "one\ntwo\n").unwrap();
 		std::fs::write(project.join("AGENTS.md"), "Be kind.\n").unwrap();
 		let coder = coder_for(&project, &data, &address).await;
-		if !sandbox_works(&coder).await {
-			eprintln!("skipped: the sandbox doesn't work here");
-			return None;
-		}
 		coder.new_session().await.unwrap();
 		let events = coder.subscribe();
-		Some(Scene {
+		Scene {
 			coder,
 			project,
 			data,
 			asked,
 			events,
 			_folder: folder,
-		})
+		}
 	}
 
 	/// Sends a message and gives what the chat showed until the turn ended.
@@ -538,6 +567,241 @@ async fn a_path_as_the_container_has_it_never_stands_for_a_file_of_the_project()
 	assert!(write("/dev/null", Some("")).await.is_err(), "not a file");
 }
 
+/// An index of two files, as if Graphify had made it.
+fn write_index(scene: &Scene) {
+	let slug = crate::sessions::project_slug(Utf8Path::new(scene.project.to_str().unwrap()));
+	let place = scene.data.join("graphs").join(slug).join("graphify-out");
+	std::fs::create_dir_all(&place).unwrap();
+	let node =
+		|file: &str, label: &str| json!({ "id": label, "label": label, "source_file": file, "source_location": "L1" });
+	let graph = json!({
+		"nodes": [node("a.txt", "one()"), node("b.txt", "two()")],
+		"links": [{ "source": "one()", "target": "two()", "relation": "calls" }],
+	});
+	std::fs::write(place.join("graph.json"), graph.to_string()).unwrap();
+	std::fs::write(scene.project.join("b.txt"), "two\n").unwrap();
+}
+
+/// The totals once they are as far as `is_there` waits for.
+async fn counted(scene: &Scene, is_there: impl Fn(&GraphUsage) -> bool) -> GraphUsage {
+	let project = scene.project.to_str().unwrap();
+	for _ in 0..500 {
+		if is_there(&scene.coder.graphs().usage(project)) {
+			break;
+		}
+		tokio::time::sleep(Duration::from_millis(10)).await;
+	}
+	scene.coder.graphs().usage(project)
+}
+
+#[tokio::test]
+async fn an_opencode_chats_searches_and_reads_are_counted() {
+	let answers = vec![
+		calls("read", json!({ "path": "a.txt" })),
+		calls("grep", json!({ "pattern": "two" })),
+		says("Done."),
+	];
+	let Some(mut scene) = Scene::new(answers).await else {
+		return;
+	};
+	let seen = scene.send("Look.", None).await;
+	assert!(is_complete(&seen), "{seen:?}");
+	let usage = counted(&scene, |usage| usage.reads == 1 && usage.searches == 1).await;
+	assert_eq!((usage.reads, usage.searches), (1, 1), "{seen:?}");
+}
+
+/// Rook's own chats. None of this needs OpenCode.
+mod native_counting {
+	use super::*;
+
+	/// A native chat with a mock model, on any PC.
+	async fn native(chat: Vec<Value>, sub_agent: Vec<Value>) -> Scene {
+		let scene = Scene::without_opencode(routed_model_server(chat, sub_agent).await).await;
+		scene.coder.state.models.write().await.providers[0].kind = ProviderKind::Custom;
+		scene
+	}
+
+	/// Tells the open chat of `names`, as a lookup would, and gives its handle.
+	async fn tell(scene: &Scene, names: &[&str]) -> ChatFiles {
+		let (rt, _, _) = scene.coder.state.active_visible_runtime().await.unwrap();
+		let project = scene.project.to_str().unwrap().to_owned();
+		let chat = crate::graph::Chat {
+			project: project.clone(),
+			root: project,
+			files: rt.graph_files(),
+		};
+		let matches: Vec<Value> = names
+			.iter()
+			.map(|name| json!({ "is": name, "used_by": [], "uses": [] }))
+			.collect();
+		let answer = json!({ "found": matches.len(), "matches": matches });
+		let stored = scene.coder.graphs().count_lookup(&chat, Some(&answer)).unwrap();
+		stored.await.unwrap();
+		chat.files
+	}
+
+	fn read_call(path: &str) -> Value {
+		calls("read_file", json!({ "path": path }))
+	}
+
+	#[tokio::test]
+	async fn a_rook_chats_lookups_and_those_of_its_sub_agents_are_counted() {
+		let chat = vec![
+			calls("code_graph", json!({ "name": "two" })),
+			read_call("b.txt"),
+			calls("grep", json!({ "pattern": "two" })),
+			calls(
+				"task",
+				// Only this mode may start a nested one.
+				json!({ "task": format!("{SUB_TASK}: read"), "mode": "agent" }),
+			),
+		];
+		// The sub-agent starts a nested one, which reads before it does. The
+		// last two are for the follow-up the user sends it afterwards.
+		let sub_agent = vec![
+			calls("task", json!({ "task": format!("{SUB_TASK}: nested") })),
+			read_call("a.txt"),
+			says("Read."),
+			read_call("c.txt"),
+			says("Done."),
+			read_call("d.txt"),
+		];
+		let mut scene = native(chat, sub_agent).await;
+		for name in ["c.txt", "d.txt"] {
+			std::fs::write(scene.project.join(name), "three\n").unwrap();
+		}
+		scene.coder.start_sandbox();
+		scene.coder.graphs().wait_for_sandbox().await;
+		write_index(&scene);
+		// Without the sandbox or uv the lookup fails, and is counted as that.
+		let folder = scene.coder.state.workspaces.active_folder().await.unwrap();
+		let is_on = u32::from(scene.coder.graphs().is_on(&folder));
+		// Told before the turn, so that follow-ups don't hang on the lookup.
+		tell(&scene, &["a.txt", "c.txt", "d.txt"]).await;
+
+		let mut events = scene.coder.subscribe();
+		let seen = scene.send("What uses two?", None).await;
+		assert!(is_complete(&seen), "{seen:?}");
+		// The nested one ends first, then the one the chat started.
+		let sub_agent = tokio::time::timeout(Duration::from_secs(60), async {
+			let mut ended = Vec::new();
+			while ended.len() < 2 {
+				if let CoderEvent::SubagentFinished { subagent_id, .. } = events.recv().await.unwrap().event {
+					ended.push(subagent_id);
+				}
+			}
+			ended.remove(1)
+		})
+		.await
+		.unwrap();
+		let usage = counted(&scene, |usage| usage.reads == 3).await;
+		assert_eq!((usage.reads, usage.searches), (3, 1), "{usage:?} {seen:?}");
+		assert_eq!(
+			(usage.answered, usage.failed, usage.followed),
+			(1 + is_on, 1 - is_on, 2 + is_on),
+			"{usage:?} {seen:?}"
+		);
+
+		// Resumed, it is still the same chat's.
+		assert!(scene.coder.continue_subagent(&sub_agent, "More.".into()).await.unwrap());
+		let usage = counted(&scene, |usage| usage.reads == 4).await;
+		assert_eq!((usage.reads, usage.followed), (4, 3 + is_on), "{usage:?}");
+	}
+
+	#[tokio::test]
+	async fn a_rewound_chat_keeps_what_it_was_told_until_it_is_deleted() {
+		let mut scene = native(Vec::new(), Vec::new()).await;
+		scene.send("First.", None).await;
+		let files = tell(&scene, &["a.txt"]).await;
+		let id = scene.coder.state.active_visible_runtime().await.unwrap().1;
+
+		// Both ways to rewind replace the chat's runtime.
+		for from_phone in [false, true] {
+			let before = scene.coder.state.active_visible_runtime().await.unwrap().0;
+			if from_phone {
+				scene.send("Again.", None).await;
+				scene.coder.revert_to_message_in(&id, 0).await.unwrap();
+			} else {
+				scene.coder.revert_to_message(0).await.unwrap();
+			}
+			let after = scene.coder.state.active_visible_runtime().await.unwrap().0;
+			assert!(!Arc::ptr_eq(&before, &after));
+			assert_eq!(after.graph_files().held(), Some(1), "{from_phone}");
+		}
+
+		scene.coder.delete_session(id).await.unwrap();
+		assert_eq!(files.held(), None);
+	}
+
+	/// The files follow-ups are matched by are the ones `read_file` opens.
+	#[tokio::test]
+	async fn a_follow_up_is_the_file_that_was_really_read() {
+		let scene = Scene::without_opencode(model_server(Vec::new()).await).await;
+		let other = scene.project.with_file_name("other");
+		for root in [&scene.project, &other] {
+			std::fs::create_dir_all(root.join("src")).unwrap();
+			std::fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
+		}
+		let other = Utf8PathBuf::from_path_buf(other).unwrap();
+		scene.coder.state.workspaces.add_folder(other).await.unwrap();
+		let folders = scene.coder.state.workspaces.folders().await;
+		let entry = folders.iter().find(|entry| entry.folder.name == "project").unwrap();
+		let project = entry.folder.path.clone();
+		let files = ChatFiles::new();
+		let cx = ToolContext::new(entry.clone(), CoderMode::Agent).with_chat(&project, files.clone());
+		let chat = crate::graph::Chat {
+			project: project.clone(),
+			root: project,
+			files,
+		};
+		let answer = json!({ "found": 1, "matches": [{ "is": "src/main.rs", "used_by": [], "uses": [] }] });
+		scene
+			.coder
+			.graphs()
+			.count_lookup(&chat, Some(&answer))
+			.unwrap()
+			.await
+			.unwrap();
+
+		let cancel = CancellationToken::new();
+		let read = |path: &'static str| {
+			let (tools, cx, cancel) = (&scene.coder.state.tools, &cx, &cancel);
+			async move { tools.dispatch("read_file", &json!({ "path": path }), cx, cancel).await }
+		};
+		// The same name in the folder beside it, by that folder's name.
+		read("other/src/main.rs").await.unwrap();
+		assert!(read("../other/src/main.rs").await.is_err());
+		let usage = counted(&scene, |usage| usage.reads == 1).await;
+		assert_eq!((usage.reads, usage.followed), (1, 0));
+
+		// Read, but where `..` leads is not for the text to say.
+		read("src/../src/main.rs").await.unwrap();
+		let usage = counted(&scene, |usage| usage.reads == 2).await;
+		assert_eq!((usage.reads, usage.followed), (2, 0));
+
+		read("./src/main.rs").await.unwrap();
+		let usage = counted(&scene, |usage| usage.reads == 3).await;
+		assert_eq!((usage.reads, usage.followed), (3, 1));
+	}
+
+	/// An image is read by another way out of `read_file`.
+	#[tokio::test]
+	async fn an_image_read_counts_once() {
+		let scene = native(Vec::new(), Vec::new()).await;
+		std::fs::write(scene.project.join("shot.png"), b"\x89PNG\r\n\x1a\n\0\0\0\0").unwrap();
+		let files = tell(&scene, &["shot.png"]).await;
+		let entry = scene.coder.state.workspaces.active_folder().await.unwrap();
+		let project = entry.folder.path.clone();
+		let cx = ToolContext::new(entry, CoderMode::Agent).with_chat(&project, files);
+		let args = json!({ "path": "shot.png" });
+		let cancel = CancellationToken::new();
+		let tools = &scene.coder.state.tools;
+		tools.dispatch("read_file", &args, &cx, &cancel).await.unwrap();
+		let usage = counted(&scene, |usage| usage.reads == 1).await;
+		assert_eq!((usage.reads, usage.followed), (1, 1));
+	}
+}
+
 #[tokio::test]
 async fn it_can_call_code_graph_and_is_told_to_use_it_first() {
 	let answers = vec![calls("rook_code_graph", json!({ "name": "a.txt" })), says("Done.")];
@@ -556,6 +820,9 @@ async fn it_can_call_code_graph_and_is_told_to_use_it_first() {
 		.any(|event| matches!(event, CoderEvent::ToolResult { result, is_error: false, .. } if result.to_string().contains("matches")));
 	assert!(answered, "{seen:?}");
 	assert!(scene.last_asked().contains("call `code_graph` first"));
+	let lookups = |usage: &GraphUsage| usage.answered + usage.empty + usage.failed;
+	let usage = counted(&scene, |usage| lookups(usage) == 1).await;
+	assert_eq!(lookups(&usage), 1, "{usage:?}");
 }
 
 /// The server OpenCode is given, on its own: it needs no OpenCode to test.
@@ -582,7 +849,12 @@ mod graph_server {
 		}
 		let coder = coder_for(&project, &data, "http://127.0.0.1:1").await;
 		let folder = coder.state.workspaces.active_folder().await.unwrap();
-		let server = GraphServer::start(coder.state.clone(), folder).await.unwrap();
+		let chat = crate::graph::Chat {
+			project: folder.folder.path.clone(),
+			root: folder.folder.path.clone(),
+			files: crate::graph::ChatFiles::new(),
+		};
+		let server = GraphServer::start(coder.state.clone(), folder, chat).await.unwrap();
 		let listed = server.listed();
 		let url = listed[0]["url"].as_str().unwrap().to_owned();
 		let key = listed[0]["headers"][0]["value"]
@@ -628,7 +900,7 @@ mod graph_server {
 
 	#[tokio::test]
 	async fn a_call_is_answered_from_the_projects_graph() {
-		let (_server, url, key, _place) = started().await;
+		let (_server, url, key, place) = started().await;
 		let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "code_graph", "arguments": { "name": "" } } });
 		let (_, answer) = post(&url, Some(&key), call).await;
 		// The tool itself refused an empty name, so it was reached.
@@ -637,5 +909,40 @@ mod graph_server {
 			.as_str()
 			.unwrap()
 			.contains("`name` is missing"));
+		assert_eq!(failed_lookups(&place, 1).await, 1);
+	}
+
+	/// The project's failed lookups, once there are `wanted`.
+	async fn failed_lookups(place: &tempfile::TempDir, wanted: u32) -> u32 {
+		let root = place.path().canonicalize().unwrap();
+		let (project, data) = (root.join("project"), root.join("data"));
+		let coder = coder_for(&project, &data, "http://127.0.0.1:1").await;
+		let project = project.to_str().unwrap();
+		for _ in 0..500 {
+			if coder.graphs().usage(project).failed >= wanted {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+		coder.graphs().usage(project).failed
+	}
+
+	/// The way in of Rook's own chats, its workers and sub-agents.
+	#[tokio::test]
+	async fn a_native_lookup_is_counted_and_one_without_a_chat_is_not() {
+		let (_server, _url, _key, place) = started().await;
+		let root = place.path().canonicalize().unwrap();
+		let (project, data) = (root.join("project"), root.join("data"));
+		let coder = coder_for(&project, &data, "http://127.0.0.1:1").await;
+		let entry = coder.state.workspaces.active_folder().await.unwrap();
+		let outside = ToolContext::new(entry.clone(), CoderMode::Agent);
+		let inside = ToolContext::new(entry, CoderMode::Agent).with_chat(project.to_str().unwrap(), ChatFiles::new());
+		let cancel = CancellationToken::new();
+		for cx in [&outside, &inside] {
+			let args = json!({ "name": "" });
+			let answered = coder.state.tools.dispatch("code_graph", &args, cx, &cancel).await;
+			assert!(answered.is_err());
+		}
+		assert_eq!(failed_lookups(&place, 1).await, 1);
 	}
 }

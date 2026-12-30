@@ -47,6 +47,7 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 
 - `graph_files(path)` gives the project's files and which uses which, whether indexing is available, and why if unavailable.
 - `graph_inside(path, file)` gives the functions and types of one file.
+- `graph_usage(path)` gives the project's `GraphUsage`: counts of lookups by outcome, estimated answer tokens, named files then opened, searches and file reads ([ADR 0173](decisions/0173-graph-usage-counts.md)). Searches and file reads made with shell commands are not counted.
 - The event `graph:updated` tells that an update began or ended, and its error.
 
 ### `pr.*` (ADR 0113)

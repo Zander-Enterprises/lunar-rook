@@ -60,6 +60,13 @@ fires `tool_call` once the call is fully assembled — partial JSON is
 not useful to render. Tool calls in one assistant turn dispatch
 sequentially; parallel dispatch lands when a real workload needs it.
 
+A transcript at its latest row follows it as content grows or the window
+or composer changes size. A resize by itself never starts or stops
+following, so it does not move a reader who scrolled up. If it leaves
+that reader within 24px of the end, the next new content or scroll counts
+them as at the end again. At full scroll the last row sits a small gap
+above the composer.
+
 Tool rows render collapsed by default; expanded bodies mount lazily
 on first expand so a long tool-heavy session doesn't pay a
 grammar-load + highlight pass per row on initial paint (test plan

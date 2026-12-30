@@ -23,6 +23,7 @@ use super::{
 	FolderEventSink, SessionRuntime,
 };
 use crate::error::CoderError;
+use crate::graph::Chat;
 use crate::inference::ImageAttachment;
 use crate::models::SessionModel;
 use crate::runner::host_command::owner_asker;
@@ -267,14 +268,20 @@ pub(super) async fn run_opencode_turn(
 	place
 		.make(&model.config(), &instructions)
 		.map_err(|err| CoderError::Internal(format!("no place for OpenCode's files: {err}")))?;
-	let graph = graph_server(state, &folder, &routing_path).await;
+	let graph = graph_server(state, &folder, &routing_path, sink.chat(&folder, rt.graph_files())).await;
 	let mut child = start(state, &folder, &place).await?;
 	let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
 		return Err(CoderError::Internal("opencode: no pipe to it".into()));
 	};
 	let said = collect_stderr(child.stderr.take());
 
-	let mut turn = TurnTranslator::new(state.clone(), rt.clone(), sink.clone(), provider_id.to_owned());
+	let mut turn = TurnTranslator::new(
+		state.clone(),
+		rt.clone(),
+		sink.clone(),
+		folder.clone(),
+		provider_id.to_owned(),
+	);
 	turn.model.clone_from(&model.name);
 	let cx = ToolContext::new(folder.clone(), CoderMode::Agent).with_host_asker(owner_asker(state, rt, sink));
 	let mut open_code = OpenCode {
@@ -323,11 +330,12 @@ async fn graph_server(
 	state: &Arc<CoderState>,
 	folder: &Arc<WorkspaceFolderEntry>,
 	routing_path: &Utf8Path,
+	chat: Chat,
 ) -> Option<GraphServer> {
 	if is_scratch_root(routing_path).await {
 		return None;
 	}
-	match GraphServer::start(state.clone(), folder.clone()).await {
+	match GraphServer::start(state.clone(), folder.clone(), chat).await {
 		Ok(server) => Some(server),
 		Err(err) => {
 			tracing::warn!(%err, "OpenCode goes without code_graph: its server did not start");

@@ -74,6 +74,26 @@ impl Node {
 	}
 }
 
+/// The files an answer of `Index::describe` names, undoing `Node::place`.
+pub(super) fn files_named(answer: &Value) -> BTreeSet<String> {
+	let matches = answer["matches"].as_array().into_iter().flatten();
+	let places = matches.flat_map(|found| {
+		let others = ["used_by", "uses"].iter().filter_map(|list| found[list].as_array());
+		std::iter::once(&found["is"]).chain(others.flatten())
+	});
+	places.filter_map(Value::as_str).filter_map(file_of).collect()
+}
+
+fn file_of(place: &str) -> Option<String> {
+	// `limited` ends a long list with how many it left out.
+	if place.starts_with("and ") && place.ends_with(" more") {
+		return None;
+	}
+	let at_line = place.rsplit_once(':').filter(|(_, line)| line.parse::<u32>().is_ok());
+	let inside = at_line.and_then(|(before, _)| before.rsplit_once(" at "));
+	Some(inside.map_or(place, |(_, file)| file).to_owned())
+}
+
 /// Being inside something is no use of it.
 fn is_use(relation: &str) -> bool {
 	!matches!(relation, "contains" | "method" | "case_of" | "declares")

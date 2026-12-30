@@ -5,6 +5,7 @@
 
 mod godot;
 mod index;
+mod usage;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -19,6 +20,7 @@ use serde_json::Value;
 use crate::error::CoderError;
 use crate::sandbox::{Extras, WorkspaceSandbox};
 use index::Index;
+pub(crate) use usage::{Chat, ChatFiles};
 
 /// Weeks old when it was chosen, so that a bad release would have been found.
 const VERSION: &str = "0.9.128";
@@ -248,3 +250,5 @@ fn failed(why: impl Into<String>) -> CoderError {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod usage_tests;

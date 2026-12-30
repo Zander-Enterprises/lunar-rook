@@ -222,6 +222,8 @@ The editor strip toggles the file and chat panels independently and opens the pa
 
 A `graph://project` pseudo-tab (`GraphView.svelte`) draws the files of the project as linked dots on a canvas. `graph/layout.ts` moves them, `graph/folders.ts` picks the folders that color them. The tab shows indexing progress or the reason Graphify is unavailable ([ADR 0160](decisions/0160-automatic-graph.md)).
 
+The tab also lists the project's **Agent use**: lookups answered, with no `used_by`, with no match and failed, answer tokens (an estimate), named files then opened, and searches and file reads. It says when nothing is counted yet and that searches and file reads made with shell commands are not counted, is read again every few seconds, and claims no savings ([ADR 0173](decisions/0173-graph-usage-counts.md)).
+
 ## Project bars
 
 The sidebar's project bars keep the workspace's folder order, which is saved with it. Drag a project's bar onto another to move it there (above or below, by which half it's dropped on), or right-click it for **Move up** / **Move down**. A project's worktree rows stay under it and don't move on their own. A session whose worktree no longer has a row (merged and removed) shows its running / waiting / finished glyph on its project's row instead. The same menu's **Close all worktrees** discards every worktree of the project at once, keeping their branches: one confirm, and a second listing the worktrees whose uncommitted changes would be lost. A worktree row's right-click offers **Close worktree** and the same **Close all worktrees**.

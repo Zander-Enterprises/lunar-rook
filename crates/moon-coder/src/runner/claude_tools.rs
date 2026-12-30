@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::{dispatch_worker_tool, new_message_id, CoderState, FolderEventSink};
 use crate::coordinator::{worker_tool_definitions, WORKERS_PROMPT_SECTION};
 use crate::error::CoderError;
+use crate::graph::Chat;
 use crate::tools::HostAsker;
 
 /// The server's name; Claude sees its tools as `mcp__rook__<name>`.
@@ -52,6 +53,7 @@ pub(super) fn own_name(name: &str) -> Option<&str> {
 pub(super) async fn answer(
 	state: &Arc<CoderState>,
 	sink: &FolderEventSink,
+	chat: &Chat,
 	asker: &HostAsker,
 	cancel: &CancellationToken,
 	request: &Value,
@@ -70,7 +72,7 @@ pub(super) async fn answer(
 		}
 		"tools/call" => {
 			let params = message.get("params").unwrap_or(&Value::Null);
-			call(state, sink, asker, cancel, params).await
+			call(state, sink, chat, asker, cancel, params).await
 		}
 		method => match common_result(method, message) {
 			Some(result) => result,
@@ -113,6 +115,7 @@ pub(super) fn listed(tool: &crate::inference::ToolDefinition) -> Value {
 async fn call(
 	state: &Arc<CoderState>,
 	sink: &FolderEventSink,
+	chat: &Chat,
 	asker: &HostAsker,
 	cancel: &CancellationToken,
 	params: &Value,
@@ -125,7 +128,7 @@ async fn call(
 		.and_then(Value::as_str)
 		.map_or_else(new_message_id, str::to_owned);
 	let answer = match name {
-		"code_graph" => Some(code_graph(state, sink, &args).await),
+		"code_graph" => Some(code_graph(state, sink, chat, &args).await),
 		_ => dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await,
 	};
 	tool_result(answer, name)
@@ -141,12 +144,17 @@ pub(super) fn tool_result(answer: Option<Result<Value, CoderError>>, name: &str)
 	json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-async fn code_graph(state: &Arc<CoderState>, sink: &FolderEventSink, args: &Value) -> Result<Value, CoderError> {
-	let folder = state.folder_entry_for(&sink.folder).await;
-	state
-		.tools
-		.code_graph(args, &*folder.ok_or(CoderError::NoActiveFolder)?)
-		.await
+async fn code_graph(
+	state: &Arc<CoderState>,
+	sink: &FolderEventSink,
+	chat: &Chat,
+	args: &Value,
+) -> Result<Value, CoderError> {
+	let Some(folder) = state.folder_entry_for(&sink.folder).await else {
+		state.tools.graphs.count_lookup(chat, None);
+		return Err(CoderError::NoActiveFolder);
+	};
+	state.tools.code_graph(args, &folder, Some(chat)).await
 }
 
 #[cfg(test)]

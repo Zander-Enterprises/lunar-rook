@@ -40,6 +40,27 @@ pub struct GraphSymbol {
 	pub line: u32,
 }
 
+/// How often chats used a project's graph, and what came of it. Numbers only:
+/// this is also what is stored.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct GraphUsage {
+	/// Lookups that found a match.
+	pub answered: u32,
+	/// Lookups that found none.
+	pub empty: u32,
+	pub failed: u32,
+	/// Answered ones where no match had a `used_by`. Those can be wrong today.
+	pub without_used_by: u32,
+	/// All answers together, estimated from their length.
+	pub answer_tokens: u32,
+	/// Files named in an answer that the same chat then opened.
+	pub followed: u32,
+	/// Searches and file reads by chats, with or without the graph.
+	pub searches: u32,
+	pub reads: u32,
+}
+
 /// The index of a project is being made, is new, or couldn't be made.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[ts(export)]

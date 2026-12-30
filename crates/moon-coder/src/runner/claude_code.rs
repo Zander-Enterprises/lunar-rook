@@ -11,6 +11,7 @@
 //! turn) is the shared one in `spawn_turn_loop`.
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -380,7 +381,13 @@ pub(super) async fn run_claude_code_turn(
 		sent += 1;
 	}
 
-	let mut turn = TurnTranslator::new(state.clone(), rt.clone(), sink.clone(), provider_id.to_owned());
+	let mut turn = TurnTranslator::new(
+		state.clone(),
+		rt.clone(),
+		sink.clone(),
+		folder_entry.clone(),
+		provider_id.to_owned(),
+	);
 	let mut lines = BufReader::new(stdout).lines();
 	let mut steer_poll = tokio::time::interval(STEER_POLL);
 	steer_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -616,7 +623,16 @@ async fn answer_control_request(
 	let request_id = message.get("request_id").cloned().unwrap_or(Value::Null);
 	let request = message.get("request").cloned().unwrap_or(Value::Null);
 	if request.get("subtype").and_then(Value::as_str) == Some("mcp_message") {
-		if let Some(reply) = claude_tools::answer(state, sink, &owner_asker(state, rt, sink), cancel, &request).await {
+		if let Some(reply) = claude_tools::answer(
+			state,
+			sink,
+			&sink.chat(folder, rt.graph_files()),
+			&owner_asker(state, rt, sink),
+			cancel,
+			&request,
+		)
+		.await
+		{
 			return json!({
 				"type": "control_response",
 				"response": { "subtype": "success", "request_id": request_id, "response": { "mcp_response": reply } },
@@ -921,6 +937,8 @@ pub(super) struct TurnTranslator {
 	state: Arc<CoderState>,
 	rt: Arc<SessionRuntime>,
 	sink: FolderEventSink,
+	/// Where the chat's files are.
+	folder: Arc<WorkspaceFolderEntry>,
 	provider_id: String,
 	results: usize,
 	/// Claude Code announced its session (`system/init`).
@@ -931,8 +949,8 @@ pub(super) struct TurnTranslator {
 	current: Option<AssistantRow>,
 	/// When each tool call started, for its duration.
 	tool_started: HashMap<String, Instant>,
-	/// Claude's tool names, by call id, for the tool records.
-	tool_names: HashMap<String, String>,
+	/// Claude's tool names and inputs, by call id, until the result is in.
+	tool_calls: HashMap<String, (String, Value)>,
 }
 
 struct AssistantRow {
@@ -952,19 +970,21 @@ impl TurnTranslator {
 		state: Arc<CoderState>,
 		rt: Arc<SessionRuntime>,
 		sink: FolderEventSink,
+		folder: Arc<WorkspaceFolderEntry>,
 		provider_id: String,
 	) -> Self {
 		Self {
 			state,
 			rt,
 			sink,
+			folder,
 			provider_id,
 			results: 0,
 			started_session: false,
 			model: String::new(),
 			current: None,
 			tool_started: HashMap::new(),
-			tool_names: HashMap::new(),
+			tool_calls: HashMap::new(),
 		}
 	}
 
@@ -973,6 +993,7 @@ impl TurnTranslator {
 		// Sub-agents' own traffic (Claude Code's `Task`) shows as the
 		// tool call that started them, not inline.
 		if message.get("parent_tool_use_id").is_some_and(|p| !p.is_null()) {
+			self.count_hidden(&message["message"]);
 			return None;
 		}
 		match message.get("type").and_then(Value::as_str)? {
@@ -1129,14 +1150,14 @@ impl TurnTranslator {
 						},
 						extra_content: None,
 					});
-					new_calls.push((id, name, moon_name, args));
+					new_calls.push((id, name, input, moon_name, args));
 				}
 				_ => {}
 			}
 		}
-		for (id, claude_name, moon_name, args) in new_calls {
+		for (id, claude_name, input, moon_name, args) in new_calls {
 			self.tool_started.insert(id.clone(), Instant::now());
-			self.tool_names.insert(id.clone(), claude_name);
+			self.tool_calls.insert(id.clone(), (claude_name, input));
 			self.sink.send(CoderEvent::ToolCall {
 				id,
 				name: moon_name,
@@ -1212,8 +1233,7 @@ impl TurnTranslator {
 			let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
 			let text = tool_result_text(block.get("content"));
 			let duration_ms = self.tool_started.remove(&id).map(|t| t.elapsed().as_millis() as u64);
-			let claude_name = self.tool_names.remove(&id).unwrap_or_default();
-			let (moon_name, _) = moon_tool(&claude_name, &Value::Null);
+			let moon_name = self.count_call(&id, is_error);
 			self.sink.send(CoderEvent::ToolResult {
 				id: id.clone(),
 				result: Value::String(text.clone()),
@@ -1228,6 +1248,44 @@ impl TurnTranslator {
 				images: Vec::new(),
 			});
 		}
+	}
+
+	/// A sub-agent's calls aren't shown, but its searches and reads count.
+	fn count_hidden(&mut self, message: &Value) {
+		let blocks = message.get("content").and_then(Value::as_array);
+		for block in blocks.into_iter().flatten() {
+			match block["type"].as_str() {
+				Some("tool_use") => {
+					let id = block["id"].as_str().unwrap_or_default().to_owned();
+					let name = block["name"].as_str().unwrap_or_default().to_owned();
+					self.tool_calls.insert(id, (name, block["input"].clone()));
+				}
+				Some("tool_result") => {
+					let id = block["tool_use_id"].as_str().unwrap_or_default();
+					self.count_call(id, block["is_error"] == true);
+				}
+				_ => {}
+			}
+		}
+	}
+
+	/// Counts a call that ended, and gives the tool's name in this app.
+	fn count_call(&mut self, id: &str, is_error: bool) -> String {
+		let (name, input) = self.tool_calls.remove(id).unwrap_or_default();
+		let (name, args) = moon_tool(&name, &input);
+		if !is_error {
+			// Claude Code reads a relative path from the folder it runs in.
+			let read = args["path"]
+				.as_str()
+				.map(|path| Path::new(&self.folder.folder.path).join(path));
+			let graphs = &self.state.tools.graphs;
+			graphs.count_tool(
+				&self.sink.chat(&self.folder, self.rt.graph_files()),
+				&name,
+				read.as_deref(),
+			);
+		}
+		name
 	}
 
 	async fn result(&mut self, message: &Value) -> Result<(), CoderError> {
@@ -1672,6 +1730,71 @@ cat > /dev/null
 		assert!(
 			args.contains("--model haiku") && args.contains("--effort high"),
 			"{args}"
+		);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn a_claude_chats_lookups_searches_and_reads_are_counted() {
+		// Asks the graph, then opens a file it was told of, as does a
+		// sub-agent with another one; a read that fails counts for nothing.
+		let script = r#"#!/bin/sh
+case "$*" in *mcp-config*) ;; *) cat > /dev/null; exit 0;; esac
+read -r line
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+echo '{"type":"control_request","request_id":"r","request":{"subtype":"mcp_message","server_name":"rook","message":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"code_graph","arguments":{"name":"two"}}}}}'
+read -r reply
+call() {
+	echo '{"type":"assistant","message":{"id":"m'"$1"'","content":[{"type":"tool_use","id":"'"$1"'","name":"'"$2"'","input":'"$3"'}]},"parent_tool_use_id":'"$4"'}'
+	echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"'"$1"'","content":"x","is_error":'"$5"'}]},"parent_tool_use_id":'"$4"'}'
+}
+call t1 Read '{"file_path":"'"$PWD"'/b.py"}' null false
+call t2 Read '{"file_path":"'"$PWD"'/a.py"}' '"task"' false
+call t3 Read '{"file_path":"'"$PWD"'/gone.py"}' null true
+call t4 Grep '{"pattern":"two"}' null false
+call t5 Glob '{"pattern":"*.py"}' '"task"' false
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+cat > /dev/null
+"#;
+		let (coder, claude_home, dirs, _) = claude_workspace(script).await;
+		coder.start_sandbox();
+		coder.graphs().wait_for_sandbox().await;
+		if !coder
+			.graphs()
+			.is_on(&coder.state.workspaces.active_folder().await.unwrap())
+		{
+			eprintln!("skipped: the built-in sandbox or uv isn't there");
+			return;
+		}
+		let path = dirs[0].path().canonicalize().unwrap();
+		let path = path.to_str().unwrap();
+		let slug = crate::sessions::project_slug(path.into());
+		let index = claude_home.with_file_name("graphs").join(slug).join("graphify-out");
+		std::fs::create_dir_all(&index).unwrap();
+		let node =
+			|file: &str, label: &str| json!({ "id": label, "label": label, "source_file": file, "source_location": "L1" });
+		let graph = json!({
+			"nodes": [node("a.py", "one()"), node("b.py", "two()")],
+			"links": [{ "source": "one()", "target": "two()", "relation": "calls" }],
+		});
+		std::fs::write(index.join("graph.json"), graph.to_string()).unwrap();
+
+		let mut events = coder.subscribe();
+		coder.send("what uses two?".into(), Vec::new()).await.unwrap();
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+
+		let mut usage = coder.graphs().usage(path);
+		for _ in 0..200 {
+			if usage.searches == 2 && usage.reads == 2 && usage.answered == 1 {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+			usage = coder.graphs().usage(path);
+		}
+		assert_eq!(
+			(usage.answered, usage.followed, usage.reads, usage.searches),
+			(1, 2, 2, 2),
+			"{usage:?}"
 		);
 	}
 

@@ -7,6 +7,7 @@ import type { RookWorkspace } from '../../crates/moon-protocol/bindings/RookWork
 import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
 import type { GitReviewText } from '../../crates/moon-protocol/bindings/GitReviewText';
 import type { FileGraph } from '../../crates/moon-protocol/bindings/FileGraph';
+import type { GraphUsage } from '../../crates/moon-protocol/bindings/GraphUsage';
 import type { ProjectGraph } from '../../crates/moon-protocol/bindings/ProjectGraph';
 import { call, local } from './transport';
 
@@ -196,6 +197,7 @@ export const ipc = {
 	graph: {
 		files: (path: string) => call<ProjectGraph>('graph_files', { path }),
 		inside: (path: string, file: string) => call<FileGraph>('graph_inside', { path, file }),
+		usage: (path: string) => call<GraphUsage>('graph_usage', { path }),
 	},
 	fs: {
 		readDir: (path: string) => call<DirEntry[]>('fs_read_dir', { path }),

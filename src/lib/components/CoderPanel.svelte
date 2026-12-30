@@ -13,6 +13,7 @@
 		type SubagentSummary,
 	} from '../coder.svelte';
 	import { groupToolRows, testSummary, type TranscriptItem } from '../toolGroups';
+	import { keepTail, STICKY_BOTTOM_THRESHOLD_PX, TailPosition } from '../transcriptFollow';
 	import {
 		goToSessionBranch,
 		openSessionTrace,
@@ -800,8 +801,7 @@
 	// time the user drags the scrollbar.
 	let stickyBottom = true;
 	let lastRowCount = 0;
-	let lastScrollTop = 0;
-	const STICKY_BOTTOM_THRESHOLD_PX = 24;
+	const tailPosition = new TailPosition();
 
 	// Windowed (tail) transcript rendering. We only mount the last
 	// `visibleCount` rows of `coder.rows`; older rows live in the
@@ -873,22 +873,11 @@
 			return;
 		}
 		const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-		const movedUp = scrollEl.scrollTop < lastScrollTop;
-		lastScrollTop = scrollEl.scrollTop;
-		// Only treat the bottom as "sticky" when the window is
-		// actually anchored to the live tail; a detached window
-		// scrolled to its own bottom edge is not at the latest row.
-		// Leaving it takes a move up: the page growing under our own
+		// Leaving the tail takes a move up: the page growing under our own
 		// scroll-to-bottom (a reply rendering a frame after its text
 		// arrived) reads as "far from the bottom" by the time that
-		// scroll's event lands, and used to let go of the tail.
-		if (bottomClip !== 0) {
-			stickyBottom = false;
-		} else if (distance <= STICKY_BOTTOM_THRESHOLD_PX) {
-			stickyBottom = true;
-		} else if (movedUp) {
-			stickyBottom = false;
-		}
+		// scroll's event lands.
+		stickyBottom = tailPosition.scrolled(scrollEl, stickyBottom, bottomClip !== 0);
 		if (applyingAnchor) {
 			// This scroll event is our own anchor-compensation write,
 			// not a user gesture — don't let it trigger another grow.
@@ -1284,25 +1273,7 @@
 		if (!el) {
 			return;
 		}
-		const follow = new ResizeObserver(() => {
-			if (stickyBottom && bottomClip === 0 && !applyingAnchor) {
-				el.scrollTop = el.scrollHeight;
-			}
-		});
-		const watch = () => {
-			follow.disconnect();
-			follow.observe(el);
-			for (const child of el.children) {
-				follow.observe(child);
-			}
-		};
-		watch();
-		const rows = new MutationObserver(watch);
-		rows.observe(el, { childList: true });
-		return () => {
-			rows.disconnect();
-			follow.disconnect();
-		};
+		return keepTail(el, () => stickyBottom && bottomClip === 0 && !applyingAnchor, tailPosition);
 	});
 
 	// `@`-mention autocomplete state. `mention` is non-null while
@@ -5049,7 +5020,9 @@
 	.transcript {
 		min-height: 0;
 		overflow-y: auto;
-		padding: var(--m-space-2) var(--m-space-4) var(--m-space-4);
+		/* The bottom clears the last reply's meta line, which hangs below
+		   it, and the fade above the composer. */
+		padding: var(--m-space-2) var(--m-space-4) calc(var(--m-space-4) * 2 + var(--m-space-3));
 		/* Past the reading width the gutters take the slack, so the
 		   column stays centred and the scrollbar stays at the panel
 		   edge. The right gutter gives 10px back to that scrollbar

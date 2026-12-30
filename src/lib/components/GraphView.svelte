@@ -12,6 +12,7 @@
 	import { formatError } from '../protocol';
 	import { workspace } from '../state.svelte';
 	import { subscribe } from '../transport';
+	import GraphUsagePanel from './GraphUsagePanel.svelte';
 	import CloseIcon from './icons/CloseIcon.svelte';
 
 	let { folder }: { folder: string } = $props();
@@ -385,6 +386,7 @@
 				<p role="alert">{project.obstacle}</p>
 			{/if}
 			{#if error !== null}<p role="alert">{error}</p>{/if}
+			<GraphUsagePanel {folder} />
 		</div>
 	{:else}
 		<canvas
@@ -427,6 +429,7 @@
 					</button>
 				{/each}
 			{/if}
+			<GraphUsagePanel {folder} />
 		</div>
 
 		{#if card !== null}

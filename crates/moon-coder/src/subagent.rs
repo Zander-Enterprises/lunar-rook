@@ -310,6 +310,8 @@ fn has_queued_subagent_steers(subagent_id: &str) -> bool {
 /// parent's `task` tool dispatch from validated args.
 #[derive(Debug, Clone)]
 pub struct Subagent {
+	/// The parent chat's, for what the code graph told it.
+	pub(crate) graph_files: crate::graph::ChatFiles,
 	pub id: String,
 	pub parent_session_id: String,
 	pub parent_tool_call_id: String,
@@ -932,7 +934,9 @@ async fn run_subagent_loop(
 	let cx = ToolContext::with_format_queue(spec.folder.clone(), spec.mode, format_queue)
 		.with_force_host_bash(spec.force_host_bash.clone())
 		.with_host_asker(spec.host_asker.clone())
-		.with_background(background);
+		.with_background(background)
+		// Counted for the chat that started it.
+		.with_chat(spec.parent_folder.as_str(), spec.graph_files.clone());
 	// Terminals of the sub-agent's *own* target folder (ADR 0048) —
 	// the same folder its `bash` and `grep` run against.
 	tool_defs.extend(tools.terminal_definitions(&cx).await);
@@ -1500,6 +1504,7 @@ async fn handle_nested_task(
 	// spec builder's `agent` default must be overridden here.
 	nested.mode = CoderMode::Research;
 	nested.host_asker = outer.host_asker.clone();
+	nested.graph_files = outer.graph_files.clone();
 	let nested_id = nested.id.clone();
 	persist_subagent(
 		session_dir,
@@ -2044,6 +2049,8 @@ pub fn build_subagent_spec(
 		force_host_bash,
 		shown: Default::default(),
 		host_asker: crate::tools::HostAsker::default(),
+		// The caller hands over the parent chat's.
+		graph_files: crate::graph::ChatFiles::closed(),
 	})
 }
 

@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 use super::claude_tools::{common_result, listed, not_supported, tool_result};
 use super::CoderState;
 use crate::error::CoderError;
+use crate::graph::Chat;
 
 /// The name OpenCode shows its tools under.
 const SERVER: &str = "rook";
@@ -31,11 +32,15 @@ pub(super) struct GraphServer {
 }
 
 impl GraphServer {
-	pub(super) async fn start(state: Arc<CoderState>, folder: Arc<WorkspaceFolderEntry>) -> io::Result<GraphServer> {
+	pub(super) async fn start(
+		state: Arc<CoderState>,
+		folder: Arc<WorkspaceFolderEntry>,
+		chat: Chat,
+	) -> io::Result<GraphServer> {
 		let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
 		let url = format!("http://{}/mcp", listener.local_addr()?);
 		let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
-		let task = tokio::spawn(serve(listener, state, folder, Arc::from(key.as_str())));
+		let task = tokio::spawn(serve(listener, state, folder, Arc::new(chat), Arc::from(key.as_str())));
 		Ok(GraphServer { url, key, task })
 	}
 
@@ -56,7 +61,13 @@ impl Drop for GraphServer {
 	}
 }
 
-async fn serve(listener: TcpListener, state: Arc<CoderState>, folder: Arc<WorkspaceFolderEntry>, key: Arc<str>) {
+async fn serve(
+	listener: TcpListener,
+	state: Arc<CoderState>,
+	folder: Arc<WorkspaceFolderEntry>,
+	chat: Arc<Chat>,
+	key: Arc<str>,
+) {
 	loop {
 		let stream = match listener.accept().await {
 			Ok((stream, _)) => stream,
@@ -66,11 +77,11 @@ async fn serve(listener: TcpListener, state: Arc<CoderState>, folder: Arc<Worksp
 				continue;
 			}
 		};
-		let (state, folder, key) = (state.clone(), folder.clone(), key.clone());
+		let (state, folder, chat, key) = (state.clone(), folder.clone(), chat.clone(), key.clone());
 		tokio::spawn(async move {
 			let service = hyper::service::service_fn(move |request| {
-				let (state, folder, key) = (state.clone(), folder.clone(), key.clone());
-				async move { Ok::<_, hyper::Error>(answer(request, &state, &folder, &key).await) }
+				let (state, folder, chat, key) = (state.clone(), folder.clone(), chat.clone(), key.clone());
+				async move { Ok::<_, hyper::Error>(answer(request, &state, &folder, &chat, &key).await) }
 			});
 			let served = hyper::server::conn::http1::Builder::new()
 				.serve_connection(TokioIo::new(stream), service)
@@ -98,6 +109,7 @@ async fn answer(
 	request: Request<Incoming>,
 	state: &Arc<CoderState>,
 	folder: &WorkspaceFolderEntry,
+	chat: &Chat,
 	key: &str,
 ) -> Response<Full<Bytes>> {
 	let given = request
@@ -120,14 +132,23 @@ async fn answer(
 	let Some(id) = message.get("id") else {
 		return reply(StatusCode::ACCEPTED, "");
 	};
-	reply(StatusCode::OK, &respond(state, folder, id, &message).await.to_string())
+	reply(
+		StatusCode::OK,
+		&respond(state, folder, chat, id, &message).await.to_string(),
+	)
 }
 
-async fn respond(state: &Arc<CoderState>, folder: &WorkspaceFolderEntry, id: &Value, message: &Value) -> Value {
+async fn respond(
+	state: &Arc<CoderState>,
+	folder: &WorkspaceFolderEntry,
+	chat: &Chat,
+	id: &Value,
+	message: &Value,
+) -> Value {
 	let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
 	let result = match method {
 		"tools/list" => json!({ "tools": [listed(&crate::tools::code_graph_definition())] }),
-		"tools/call" => call(state, folder, message.get("params").unwrap_or(&Value::Null)).await,
+		"tools/call" => call(state, folder, chat, message.get("params").unwrap_or(&Value::Null)).await,
 		method => match common_result(method, message) {
 			Some(result) => result,
 			None => return not_supported(id, method),
@@ -136,11 +157,11 @@ async fn respond(state: &Arc<CoderState>, folder: &WorkspaceFolderEntry, id: &Va
 	json!({ "jsonrpc": "2.0", "id": id, "result": result })
 }
 
-async fn call(state: &Arc<CoderState>, folder: &WorkspaceFolderEntry, params: &Value) -> Value {
+async fn call(state: &Arc<CoderState>, folder: &WorkspaceFolderEntry, chat: &Chat, params: &Value) -> Value {
 	let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
 	let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 	let answer: Option<Result<Value, CoderError>> = match name {
-		"code_graph" => Some(state.tools.code_graph(&args, folder).await),
+		"code_graph" => Some(state.tools.code_graph(&args, folder, Some(chat)).await),
 		_ => None,
 	};
 	tool_result(answer, name)

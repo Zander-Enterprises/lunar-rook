@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::browser_tabs::BrowserTabRegistry;
 use crate::error::CoderError;
-use crate::graph::CodeGraphs;
+use crate::graph::{Chat, ChatFiles, CodeGraphs};
 use crate::inference::ToolDefinition;
 use crate::instructions::Instructions;
 use crate::mcp::{McpManager, McpMount, McpRoot, McpSpawnKind, McpSpawnTarget};
@@ -397,6 +397,9 @@ pub struct ToolContext {
 	/// Who to ask before a command runs on the host (ADR 0142). Empty
 	/// where nobody can be asked, and a host command is refused then.
 	host_asker: HostAsker,
+	/// The chat whose use of the code graph is counted. None for a call that
+	/// no agent made.
+	chat: Option<Chat>,
 }
 
 impl ToolContext {
@@ -409,6 +412,7 @@ impl ToolContext {
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(false)),
 			manages_workers: false,
 			host_asker: HostAsker::default(),
+			chat: None,
 		}
 	}
 
@@ -425,6 +429,7 @@ impl ToolContext {
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(false)),
 			manages_workers: false,
 			host_asker: HostAsker::default(),
+			chat: None,
 		}
 	}
 
@@ -435,6 +440,16 @@ impl ToolContext {
 	/// have to thread it.
 	pub fn with_force_host_bash(mut self, force_host: Arc<std::sync::atomic::AtomicBool>) -> Self {
 		self.force_host_bash = force_host;
+		self
+	}
+
+	/// Builder-style setter for the chat that the calls are counted for.
+	pub(crate) fn with_chat(mut self, project: &str, files: ChatFiles) -> Self {
+		self.chat = Some(Chat {
+			files,
+			project: project.to_owned(),
+			root: self.folder.folder.path.clone(),
+		});
 		self
 	}
 
@@ -2845,11 +2860,11 @@ impl ToolRegistry {
 		cancel: &CancellationToken,
 		tool_call_id: &str,
 	) -> Result<Value, CoderError> {
-		match name {
+		let outcome = match name {
 			"read_file" => self.read_file(args, cx).await,
 			"list_dir" => self.list_dir(args, cx).await,
 			"grep" => self.grep(args, cx).await,
-			"code_graph" => self.code_graph(args, &cx.folder).await,
+			"code_graph" => self.code_graph(args, &cx.folder, cx.chat.as_ref()).await,
 			// `bash` deliberately is *not* mode-gated: a Research
 			// sub-agent gets to run inspection commands (`git log`,
 			// `cargo check`, `pytest --collect-only`, …). The
@@ -2917,10 +2932,24 @@ impl ToolRegistry {
 			"mcp_list_tools" => self.mcp_list_tools(args, cx, cancel).await,
 			"mcp_call" => self.mcp_call(args, cx, cancel).await,
 			other => Err(CoderError::UnknownTool(other.to_string())),
+		};
+		// `read_file` counts its own, knowing which file it opened.
+		if let (Some(chat), Ok(_), false) = (&cx.chat, &outcome, name == "read_file") {
+			self.graphs.count_tool(chat, name, None);
 		}
+		outcome
 	}
 
 	async fn read_file(&self, args: &Value, cx: &ToolContext) -> Result<Value, CoderError> {
+		let (result, opened) = self.open_and_show(args, cx).await?;
+		if let Some(chat) = &cx.chat {
+			self.graphs.count_tool(chat, "read_file", Some(&opened));
+		}
+		Ok(result)
+	}
+
+	/// What `read_file` answers, and the file it opened for that.
+	async fn open_and_show(&self, args: &Value, cx: &ToolContext) -> Result<(Value, PathBuf), CoderError> {
 		#[derive(Deserialize)]
 		struct ReadFileArgs {
 			#[serde(alias = "file_path", alias = "file")]
@@ -2944,6 +2973,10 @@ impl ToolRegistry {
 			return Err(CoderError::invalid_args("read_file", "line numbers are 1-based"));
 		}
 		let resolved = self.resolve_target(&parsed.path, cx, "read_file").await?;
+		let place: PathBuf = match &resolved {
+			ResolvedTarget::InWorkspace { folder, relative } => Path::new(&folder.folder.path).join(relative),
+			ResolvedTarget::OutOfWorkspace { abs_path } => abs_path.into(),
+		};
 		let result = match &resolved {
 			ResolvedTarget::InWorkspace { folder, relative } => folder.host.read_file(Utf8Path::new(relative)).await?,
 			ResolvedTarget::OutOfWorkspace { abs_path } => self.oow_read_file(abs_path, cx).await?,
@@ -2965,7 +2998,8 @@ impl ToolRegistry {
 						"image file, but the active model does not accept image input — work from text sources instead",
 					));
 				}
-				return self.read_image_result(&resolved, &parsed.path, mime, cx).await;
+				let image = self.read_image_result(&resolved, &parsed.path, mime, cx).await?;
+				return Ok((image, place));
 			}
 			return Err(CoderError::tool_failed("read_file", "binary file"));
 		}
@@ -2977,7 +3011,7 @@ impl ToolRegistry {
 		let start_line = parsed.start_line.unwrap_or(1);
 		let end_line = parsed.end_line.unwrap_or(u32::MAX);
 		let (rendered, byte_truncated) = format_numbered_lines(&result.text, start_line, end_line);
-		Ok(json!({
+		let result = json!({
 			"path": parsed.path,
 			"content": rendered,
 			"start_line": start_line,
@@ -2988,7 +3022,8 @@ impl ToolRegistry {
 			"total_lines": total_lines,
 			"truncated": byte_truncated,
 			"mtime_ms": result.mtime_ms,
-		}))
+		});
+		Ok((result, place))
 	}
 
 	async fn list_dir(&self, args: &Value, cx: &ToolContext) -> Result<Value, CoderError> {
@@ -3026,8 +3061,22 @@ impl ToolRegistry {
 		}))
 	}
 
-	/// Answers from the index of the chat's project (ADR 0158).
-	pub(crate) async fn code_graph(&self, args: &Value, folder: &WorkspaceFolderEntry) -> Result<Value, CoderError> {
+	/// Answers from the index of the chat's project (ADR 0158), and counts the
+	/// lookup: every agent's comes through here.
+	pub(crate) async fn code_graph(
+		&self,
+		args: &Value,
+		folder: &WorkspaceFolderEntry,
+		chat: Option<&Chat>,
+	) -> Result<Value, CoderError> {
+		let answer = self.look_up(args, folder).await;
+		if let Some(chat) = chat {
+			self.graphs.count_lookup(chat, answer.as_ref().ok());
+		}
+		answer
+	}
+
+	async fn look_up(&self, args: &Value, folder: &WorkspaceFolderEntry) -> Result<Value, CoderError> {
 		let name = args.get("name").and_then(Value::as_str).unwrap_or_default();
 		if name.trim().is_empty() {
 			return Err(CoderError::invalid_args("code_graph", "`name` is missing"));

@@ -1,0 +1,128 @@
+# Checks a `check/**` branch on the server: format, lint, types and tests.
+name: Check
+
+on:
+  push:
+    branches: ['check/**']
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The runner gives a job four cores and 4 GB of memory.
+  CARGO_BUILD_JOBS: 4
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+  # No debug symbols: smaller links, to stay within that memory.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  # Outside root's home, so that the unprivileged user can use them.
+  CARGO_HOME: /opt/cargo
+  RUSTUP_HOME: /opt/rustup
+
+jobs:
+  check:
+    runs-on: server
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The token stays in this step and is not saved in the checkout.
+      - name: Get the code
+        env:
+          SERVER: ${{ vars.HUB_URL }}
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          sign_in=$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)
+          echo "::add-mask::$sign_in"
+          git -c "http.extraHeader=Authorization: Basic $sign_in" \
+            fetch -q --depth 1 "$SERVER/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+          echo "CHECKING COMMIT $GITHUB_SHA"
+
+      # Tests run as `ci`: root ignores the file permissions some of them set.
+      - name: Set up
+        id: setup
+        run: |
+          bash .forgejo/install-tools.sh
+          apt-get install -y -qq --no-install-recommends bubblewrap > /dev/null
+          "$CARGO_HOME/bin/rustup" component add rustfmt clippy
+          useradd --create-home --shell /bin/bash ci
+          chown -R ci:ci . "$CARGO_HOME" "$RUSTUP_HOME"
+          # A clean environment, so no runner token reaches the code under test.
+          cat > /usr/local/bin/as-ci <<SCRIPT
+          #!/bin/sh
+          exec setpriv --reuid=ci --regid=ci --init-groups env -i \\
+            HOME=/home/ci PATH="$CARGO_HOME/bin:$PATH" LANG=C.UTF-8 CI=true \\
+            CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \\
+            CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \\
+            CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \\
+            RUST_TEST_NOCAPTURE=1 "\$@"
+          SCRIPT
+          chmod 755 /usr/local/bin/as-ci
+          as-ci bun install --frozen-lockfile
+          as-ci bun --version
+          as-ci cargo --version
+          as-ci git --version
+          as-ci bwrap --version
+          if as-ci bwrap --ro-bind / / true; then echo "BWRAP: works here"; else echo "BWRAP: blocked here"; fi
+
+      # Each check runs even if an earlier one failed. A script stops at its
+      # first failing part, so a part with no `$` line in the log did not run.
+      - name: Format
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          echo "COMMIT $GITHUB_SHA"
+          as-ci bun run fmt:check
+
+      - name: Lint
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          echo "COMMIT $GITHUB_SHA"
+          as-ci bun run lint
+
+      - name: Type check
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          echo "COMMIT $GITHUB_SHA"
+          as-ci bun run check
+
+      # `--no-fail-fast` lands on the last command, `cargo test`.
+      - name: Test
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          echo "COMMIT $GITHUB_SHA"
+          failed=0
+          as-ci bun run test --no-fail-fast 2>&1 | tee /tmp/test.log || failed=1
+          grep -q 'Running unittests' /tmp/test.log || echo "NO RUST TEST RAN"
+          exit $failed
+
+      # A test that returns early counts as passed, so this fails on any.
+      - name: Coverage
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          echo "COMMIT $GITHUB_SHA"
+          echo "NOT COVERED by the scripts: lint, types and tests of moon-desktop (src-tauri)."
+          complete=0
+          if ! grep -q 'Running unittests' /tmp/test.log; then
+            echo "INCOMPLETE: no Rust test ran."
+            complete=1
+          fi
+          version=$(as-ci git --version | awk '{print $3}')
+          if ! printf '2.48\n%s\n' "$version" | sort -V -C; then
+            echo "INCOMPLETE: git $version is older than 2.48, so worktree tests return untested."
+            complete=1
+          fi
+          if grep -nE 'skipped: |skipping: |— skipping ' /tmp/test.log; then
+            echo "INCOMPLETE: the tests above skipped."
+            complete=1
+          fi
+          echo "Ignored in source:"
+          grep -E '\.\.\. ignored' /tmp/test.log || echo "none reported"
+          exit $complete

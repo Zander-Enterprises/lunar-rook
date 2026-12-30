@@ -595,6 +595,9 @@ impl DetachedTaskRegistry {
 /// — each one is independently runnable, with its own cancel
 /// token. See [ADR 0016](../../specs/decisions/0016-coder-concurrent-sessions.md).
 struct SessionRuntime {
+	/// What the code graph told this chat of. A rewound chat's new runtime
+	/// gets the old one's.
+	graph_files: std::sync::Mutex<crate::graph::ChatFiles>,
 	session: Mutex<Session>,
 	turn: Mutex<TurnState>,
 	/// In-flight `ask_user` prompts parked on a `oneshot`, awaiting
@@ -642,6 +645,7 @@ impl SessionRuntime {
 	fn new(session: Session) -> Self {
 		let force_host = session.header.bash_target_override == Some(BashTargetOverride::ForceHost);
 		Self {
+			graph_files: std::sync::Mutex::new(crate::graph::ChatFiles::new()),
 			session: Mutex::new(session),
 			turn: Mutex::new(TurnState::default()),
 			prompts: crate::prompts::PromptRegistry::default(),
@@ -651,6 +655,10 @@ impl SessionRuntime {
 			shown: Default::default(),
 			open_cards: Default::default(),
 		}
+	}
+
+	fn graph_files(&self) -> crate::graph::ChatFiles {
+		self.graph_files.lock().unwrap_or_else(|err| err.into_inner()).clone()
 	}
 
 	/// Shows a card, until [`Self::close_card`].
@@ -970,6 +978,15 @@ impl FolderEventSink {
 		&self.folder
 	}
 
+	/// The session, as its use of the code graph is counted.
+	pub(crate) fn chat(&self, works_in: &WorkspaceFolderEntry, files: crate::graph::ChatFiles) -> crate::graph::Chat {
+		crate::graph::Chat {
+			files,
+			project: self.folder.clone(),
+			root: works_in.folder.path.clone(),
+		}
+	}
+
 	/// A sibling sink for **folder-scoped** events: same folder,
 	/// empty `session_id`. `SessionListChanged` must ride this —
 	/// the frontend routes session-tagged envelopes into the one
@@ -1285,10 +1302,12 @@ impl CoderState {
 		}
 	}
 
-	/// Tells a chat's new runtime which other projects the `old` one had read.
-	async fn carry_over_shown(&self, old: &SessionRuntime, session_id: &str) {
+	/// Tells a chat's new runtime which other projects the `old` one had read,
+	/// and gives it what the code graph told the old one.
+	async fn carry_over(&self, old: &SessionRuntime, session_id: &str) {
 		if let Some((new, _)) = self.runtime_for_session(session_id).await {
 			old.shown.list().iter().for_each(|project| new.shown.add(project));
+			*new.graph_files.lock().unwrap_or_else(|err| err.into_inner()) = old.graph_files();
 		}
 	}
 
@@ -3709,7 +3728,7 @@ impl CoderHandle {
 			fs.runtimes.write().await.remove(&session_id);
 		}
 		self.open_session(session_id.clone()).await?;
-		self.state.carry_over_shown(&rt, &session_id).await;
+		self.state.carry_over(&rt, &session_id).await;
 
 		Ok(RevertedMessage {
 			text: reverted.dropped_text,
@@ -3761,7 +3780,7 @@ impl CoderHandle {
 		self
 			.open_session_impl(Some(folder_path.as_str()), session_id.to_owned(), false, None)
 			.await?;
-		self.state.carry_over_shown(&rt, session_id).await;
+		self.state.carry_over(&rt, session_id).await;
 
 		Ok(RevertedMessage {
 			text: reverted.dropped_text,
@@ -4428,7 +4447,7 @@ impl CoderHandle {
 		self
 			.state
 			.tools
-			.code_graph(&serde_json::json!({ "name": name }), &entry)
+			.code_graph(&serde_json::json!({ "name": name }), &entry, None)
 			.await
 	}
 
@@ -5409,6 +5428,7 @@ impl CoderHandle {
 		// if any). Other sessions in the same folder keep running.
 		let removed = fs.runtimes.write().await.remove(&id);
 		if let Some(rt) = removed {
+			rt.graph_files().close();
 			if let Some(token) = rt.turn.lock().await.cancel.as_ref() {
 				token.cancel();
 			}
@@ -6007,6 +6027,8 @@ impl CoderHandle {
 			force_host_bash,
 			shown: Default::default(),
 			host_asker: crate::tools::HostAsker::default(),
+			// With the parent gone, its names are unknown.
+			graph_files: crate::graph::ChatFiles::closed(),
 		};
 		// Events land in the parent session's UI bucket, same as
 		// the original run.
@@ -6020,6 +6042,7 @@ impl CoderHandle {
 		let mut spec = spec;
 		if let Some((parent_rt, _)) = self.state.runtime_for_session(&parent_session_id).await {
 			spec.host_asker = owner_asker(&self.state, &parent_rt, &sink);
+			spec.graph_files = parent_rt.graph_files();
 		}
 		let Some(cancel) = crate::subagent::claim_subagent_for_resume(subagent_id, &text, &sink) else {
 			// Raced with a live run — the text went in as an
@@ -8294,7 +8317,8 @@ async fn run_turn(
 		.with_force_host_bash(rt.force_host_bash.clone())
 		.with_background(background)
 		.with_workers(manages_workers)
-		.with_host_asker(owner_asker(state, rt, sink));
+		.with_host_asker(owner_asker(state, rt, sink))
+		.with_chat(&sink.folder, rt.graph_files());
 	// On top of the registry's tools, a top-level session gets `task`
 	// and `ask_user`, and the worker tools unless it is a worker.
 	// Sub-agents pick from the registry alone, which is how their
@@ -9249,6 +9273,7 @@ async fn handle_task(
 	// Its report comes back into this chat.
 	cloud::ask_to_show(cloud::project_of(&spec.folder.folder))?;
 	spec.shown = rt.shown.clone();
+	spec.graph_files = rt.graph_files();
 	spec.host_asker = cx.host_asker();
 	let mut worktree = crate::worktree_tool::parse_optional_worktree_target("task", args.get("worktree"))?;
 	let mut worktree_note = None;

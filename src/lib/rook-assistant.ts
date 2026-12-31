@@ -53,6 +53,41 @@ export function findSessions(machines: Machine[], search: string, runningOnly: b
 	);
 }
 
+/** Loads the hosts that changed, one load at a time. `load(null)` means all of them.
+ *  A change that arrives while a load runs or is blocked is kept for the next one. */
+export function hostReloader(load: (hosts: Set<string | null> | null) => Promise<void>, blocked: () => boolean) {
+	const pending = new Set<string | null>();
+	let everything = false;
+	let loading = false;
+	async function flush(): Promise<void> {
+		if (loading) {
+			return;
+		}
+		loading = true;
+		try {
+			while ((everything || pending.size > 0) && !blocked()) {
+				const hosts = everything ? null : new Set(pending);
+				everything = false;
+				pending.clear();
+				await load(hosts);
+			}
+		} finally {
+			loading = false;
+		}
+	}
+	return {
+		flush,
+		all() {
+			everything = true;
+			return flush();
+		},
+		changed(host: string | null) {
+			pending.add(host);
+			return flush();
+		},
+	};
+}
+
 export type SessionRequest = { query: string; running: boolean; message?: string };
 
 /** Resolve these locally before anything reaches a model. Sending a follow-up

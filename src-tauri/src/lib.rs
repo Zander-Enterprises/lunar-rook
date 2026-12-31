@@ -205,6 +205,10 @@ pub fn run() {
 			#[cfg(unix)]
 			commands::rook_assistant::rook_assistant,
 			commands::rook_assistant::rook_assistant_requested,
+			#[cfg(unix)]
+			commands::rook_assistant::rook_watch,
+			#[cfg(unix)]
+			commands::rook_assistant::rook_unwatch,
 			commands::rook_assistant::canopy_drag,
 			#[cfg(unix)]
 			commands::rook_assistant::canopy_permissions,
@@ -411,6 +415,8 @@ pub fn run() {
 				coder.start_sandbox();
 			}
 			#[cfg(unix)]
+			app.manage(commands::rook_assistant::RookWatch::default());
+			#[cfg(unix)]
 			if popup {
 				coder.set_overseer(std::sync::Arc::new(commands::rook_assistant::LocalOverseer {
 					config_dir: config_dir.clone(),
@@ -550,6 +556,12 @@ pub fn run() {
 					tauri::async_runtime::spawn(async move {
 						if let Err(err) = listener.await {
 							tracing::warn!(%err, "Canopy permissions unavailable");
+						}
+					});
+					let changes = rook_assistant::listen_changes(workspaces_dir.clone(), core.coder.clone());
+					tauri::async_runtime::spawn(async move {
+						if let Err(err) = changes.await {
+							tracing::warn!(%err, "Canopy change notices unavailable");
 						}
 					});
 				}

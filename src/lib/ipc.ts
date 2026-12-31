@@ -388,6 +388,9 @@ export const ipc = {
 		resize: (height: number) => local<void>('rook_popup_resize', { height }),
 		model: () => local<CoderModelSettings>('rook_popup_model'),
 		run: (host: string | null, action: RookAction) => local<RookWorkspace[]>('rook_assistant', { host, action }),
+		/** Starts `rook-sessions-changed` events; the number ends them. */
+		watch: () => local<number>('rook_watch'),
+		unwatch: (view: number) => local<void>('rook_unwatch', { view }),
 	},
 	/** Microphone capture for the composer's voice input; desktop-
 	 *  local (the mic is on this machine, the workspace may not be). */

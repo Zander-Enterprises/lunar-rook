@@ -4,10 +4,12 @@
 	import { coder } from '../coder.svelte';
 	import { ipc } from '../ipc';
 	import { formatError } from '../protocol';
+	import { subscribe } from '../transport';
 	import { workspace } from '../state.svelte';
 	import {
 		callLabel,
 		findSessions,
+		hostReloader,
 		status,
 		targetKey,
 		type Machine,
@@ -62,7 +64,7 @@
 			startText = '';
 			starting = false;
 			workspace.flash('Session started');
-			await refresh();
+			await reloader.all();
 		} catch (err) {
 			workspace.flash(formatError(err));
 		} finally {
@@ -98,38 +100,42 @@
 	let drafts = $state<Record<string, string>>({});
 	let busy = $state(false);
 	let recording = $state(false);
-	let polling = false;
 	let disposed = false;
 	const matches = $derived(findSessions(machines, search, runningOnly));
 	const running = $derived(findSessions(machines, '', true).length);
 
-	async function refresh() {
-		if (polling || document.hidden || recording) {
-			return;
-		}
-		polling = true;
+	// Loads the named hosts, plus any not listed yet.
+	async function load(changed: Set<string | null> | null) {
 		refreshing = true;
 		try {
 			const catalog = await ipc.workspaces.catalog();
 			const hosts = [...new Set([null, ...catalog.flatMap((m) => (m.remote ? [m.remote.host] : []))])];
+			const stale = hosts.filter((host) => !changed || changed.has(host) || !machines.some((m) => m.host === host));
 			machines = hosts.map((host) => machines.find((m) => m.host === host) ?? { host, spaces: [] });
-			await Promise.all(
-				hosts.map(async (host, index) => {
-					try {
-						const spaces = await ipc.assistant.run(host, { kind: 'list' });
-						machines[index] = { host, spaces };
-					} catch (err) {
-						machines[index] = { host, spaces: [], error: formatError(err) };
-					}
-				}),
-			);
+			await Promise.all(stale.map((host) => loadHost(host, hosts.indexOf(host))));
 		} catch (err) {
 			workspace.flash(formatError(err));
 		} finally {
-			polling = false;
 			refreshing = false;
 		}
 	}
+
+	async function loadHost(host: string | null, index: number) {
+		try {
+			const spaces = await ipc.assistant.run(host, { kind: 'list' });
+			machines[index] = { host, spaces };
+		} catch (err) {
+			machines[index] = { host, spaces: [], error: formatError(err) };
+		}
+	}
+
+	// The list reloads on change notices, never on a timer. Not while hidden or recording.
+	const reloader = hostReloader(load, () => disposed || document.hidden || recording);
+	$effect(() => {
+		if (!recording) {
+			void reloader.flush();
+		}
+	});
 
 	function route(command: SessionRequest) {
 		if (busy || recording) {
@@ -166,20 +172,35 @@
 		coder.draft = '';
 	}
 
+	// Listen first, then subscribe, so no notice is lost. Returns what ends both.
+	async function watchSessions() {
+		const off = await subscribe('rook-sessions-changed', (host: string | null) => void reloader.changed(host));
+		try {
+			const view = await ipc.assistant.watch();
+			return () => {
+				off();
+				void ipc.assistant.unwatch(view);
+			};
+		} catch (err) {
+			off();
+			workspace.flash(formatError(err));
+			return () => {};
+		}
+	}
+
 	onMount(() => {
-		void refresh().then(() => {
+		const watching = watchSessions();
+		void reloader.all().then(() => {
 			if (request && !disposed) {
 				route(request);
 			}
 		});
-		const timer = window.setInterval(() => {
-			if (!recording && !busy) {
-				void refresh();
-			}
-		}, 15000);
+		const shown = () => void reloader.flush();
+		document.addEventListener('visibilitychange', shown);
 		return () => {
 			disposed = true;
-			window.clearInterval(timer);
+			document.removeEventListener('visibilitychange', shown);
+			void watching.then((stop) => stop());
 			if (recording) {
 				void ipc.voice.cancel();
 			}
@@ -235,7 +256,7 @@
 				drafts[key] = '';
 			}
 			workspace.flash(kind === 'send' ? 'Message sent' : 'Stop requested');
-			await refresh();
+			await reloader.all();
 		} catch (err) {
 			workspace.flash(formatError(err));
 		} finally {
@@ -265,7 +286,7 @@
 			title="Refresh sessions"
 			aria-label="Refresh sessions"
 			disabled={refreshing || recording}
-			onclick={() => void refresh()}><RefreshIcon /></button
+			onclick={() => void reloader.all()}><RefreshIcon /></button
 		>
 	</header>
 	<input

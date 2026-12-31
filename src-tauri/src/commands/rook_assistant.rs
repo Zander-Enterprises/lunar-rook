@@ -150,6 +150,128 @@ async fn remote(ssh: crate::remote_workspace::Ssh, action: RookAction) -> anyhow
 	Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+/// The one change subscription of the popup's session view.
+#[cfg(unix)]
+#[derive(Default)]
+pub struct RookWatch(std::sync::Mutex<WatchSlot>);
+
+#[cfg(unix)]
+#[derive(Default)]
+struct WatchSlot {
+	view: u32,
+	task: Option<tauri::async_runtime::JoinHandle<()>>,
+}
+
+#[cfg(unix)]
+impl WatchSlot {
+	fn stop(&mut self) {
+		if let Some(task) = self.task.take() {
+			task.abort();
+		}
+	}
+}
+
+/// Subscribes the session view to change notices (ADR 0179), replacing any earlier
+/// subscription. Returns the number that ends it.
+#[cfg(unix)]
+#[tauri::command]
+pub async fn rook_watch(
+	app: tauri::AppHandle,
+	state: State<'_, AppState>,
+	watch: State<'_, RookWatch>,
+) -> Result<u32, MoonError> {
+	if !rook_assistant_requested() {
+		return Err(MoonError::invalid("Session controls require the assistant popup"));
+	}
+	let dir = crate::resolve_workspaces_dir().map_err(MoonError::internal)?;
+	let config_dir = state.config_dir.clone();
+	let hosts = moon_core::app_state::load(&config_dir)
+		.await?
+		.workspaces
+		.into_iter()
+		.filter_map(|meta| meta.remote)
+		.map(|target| (target.host.clone(), target))
+		.collect::<std::collections::BTreeMap<_, _>>();
+	let mut slot = watch.0.lock().map_err(|_| MoonError::internal("Watch lock poisoned"))?;
+	slot.stop();
+	slot.view += 1;
+	slot.task = Some(tauri::async_runtime::spawn(forward_changes(
+		app,
+		dir,
+		config_dir,
+		hosts.into_values().collect(),
+	)));
+	Ok(slot.view)
+}
+
+/// Ends the subscription of a closed view. A newer one is left alone.
+#[cfg(unix)]
+#[tauri::command]
+pub fn rook_unwatch(watch: State<'_, RookWatch>, view: u32) -> Result<(), MoonError> {
+	let mut slot = watch.0.lock().map_err(|_| MoonError::internal("Watch lock poisoned"))?;
+	if slot.view == view {
+		slot.stop();
+	}
+	Ok(())
+}
+
+// Aborting this task drops the followers, their sockets and their SSH processes.
+#[cfg(unix)]
+async fn forward_changes(
+	app: tauri::AppHandle,
+	dir: camino::Utf8PathBuf,
+	config_dir: camino::Utf8PathBuf,
+	remotes: Vec<moon_protocol::workspace::RemoteTarget>,
+) {
+	use rook_assistant::changes;
+	use tauri::Emitter;
+	let (changed, mut notices) = tokio::sync::mpsc::channel(64);
+	let mut jobs = tokio::task::JoinSet::new();
+	let catalog = move || {
+		let config_dir = config_dir.clone();
+		async move { Ok::<_, anyhow::Error>(moon_core::app_state::load(&config_dir).await?.workspaces) }
+	};
+	jobs.spawn(changes::watch_local(dir, catalog, changed.clone()));
+	for target in remotes {
+		let Ok(ssh) = crate::remote_workspace::Ssh::for_target(&target) else {
+			continue;
+		};
+		let host = Some(target.host);
+		let connect = move || remote_notices(ssh.clone());
+		jobs.spawn(changes::follow(connect, REMOTE_RETRY, host, changed.clone()));
+	}
+	while let Some(hosts) = changes::next_changes(&mut notices).await {
+		for host in hosts {
+			if let Err(err) = app.emit("rook-sessions-changed", host) {
+				tracing::warn!(%err, "Could not tell Canopy about a change");
+			}
+		}
+	}
+}
+
+#[cfg(unix)]
+const REMOTE_RETRY: Duration = Duration::from_secs(30);
+
+// The child is returned with its output: dropping it ends the SSH session.
+#[cfg(unix)]
+async fn remote_notices(
+	ssh: crate::remote_workspace::Ssh,
+) -> anyhow::Result<(tokio::process::ChildStdout, tokio::process::Child)> {
+	use std::process::Stdio;
+	let mut child = ssh
+		.command()
+		.arg("sh -lc 'exec moon-remote assistant --watch'")
+		.stdin(Stdio::piped())
+		.stdout(Stdio::piped())
+		.stderr(Stdio::null())
+		.spawn()?;
+	let output = child
+		.stdout
+		.take()
+		.ok_or_else(|| anyhow::anyhow!("Missing SSH output"))?;
+	Ok((output, child))
+}
+
 /// The popup outlives the IDE settings window. Re-read the global route before
 /// the next turn, without saving any popup state back into the IDE.
 #[tauri::command]

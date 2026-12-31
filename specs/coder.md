@@ -243,6 +243,12 @@ consent, Claude Code permissions and agents' questions. Each card has the
 options and text field the IDE gives it, and an answer is the same as one given
 in the IDE. See [ADR 0171](decisions/0171-canopy-answers-every-request.md).
 
+Canopy's session view loads the list when it opens, on the refresh button and
+after its own actions. Otherwise it reloads a machine only when that machine
+reports a change: a turn starting or ending, a session added, removed, renamed
+or archived, projects or workspaces changing, or a connection lost or restored.
+It never reloads on a timer. See [ADR 0179](decisions/0179-canopy-change-notices.md).
+
 Canopy's own chat has no file, shell or edit tools. It lists sessions, reads a
 short digest of one, sends it a message, stops it (after the owner's yes), starts
 a new one in a project, and asks a project's code graph where things are. It

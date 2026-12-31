@@ -3,8 +3,10 @@
 #![cfg(unix)]
 
 mod canopy;
+pub mod changes;
 pub mod digest;
 pub use canopy::{canopy, listen_canopy};
+pub use changes::listen_changes;
 
 use anyhow::{bail, ensure, Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { callLabel, sessionRequest, findSessions, status, targetKey, type Machine } from './rook-assistant';
+import {
+	callLabel,
+	sessionRequest,
+	findSessions,
+	hostReloader,
+	status,
+	targetKey,
+	type Machine,
+} from './rook-assistant';
 
 function machine(host: string | null, running: boolean): Machine {
 	return {
@@ -69,5 +77,48 @@ describe('typed and dictated session commands', () => {
 			'read_file ×3 src/a.rs',
 		);
 		expect(callLabel({ id: '2', name: 'bash', target: '', count: 1, failed: true })).toBe('bash (failed)');
+	});
+});
+
+describe('hostReloader', () => {
+	function recorder(blocked = () => false) {
+		const loads: (Set<string | null> | null)[] = [];
+		const finish: (() => void)[] = [];
+		const reloader = hostReloader(
+			(hosts) =>
+				new Promise<void>((resolve) => {
+					loads.push(hosts);
+					finish.push(resolve);
+				}),
+			blocked,
+		);
+		return { loads, finish, reloader };
+	}
+
+	it('keeps changes that arrive during a load and runs them once', async () => {
+		const { loads, finish, reloader } = recorder();
+		const first = reloader.all();
+		void reloader.changed(null);
+		void reloader.changed('server');
+		void reloader.changed(null);
+		expect(loads).toEqual([null]);
+		finish[0]?.();
+		await Promise.resolve();
+		expect(loads).toEqual([null, new Set([null, 'server'])]);
+		finish[1]?.();
+		await first;
+		expect(loads).toHaveLength(2);
+	});
+
+	it('holds changes while blocked and loads them when flushed', async () => {
+		let blocked = true;
+		const { loads, finish, reloader } = recorder(() => blocked);
+		await reloader.changed('server');
+		expect(loads).toEqual([]);
+		blocked = false;
+		const flushed = reloader.flush();
+		expect(loads).toEqual([new Set(['server'])]);
+		finish[0]?.();
+		await flushed;
 	});
 });

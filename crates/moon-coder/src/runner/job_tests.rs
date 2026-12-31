@@ -61,6 +61,36 @@ impl Stage {
 		}
 	}
 
+	/// A second Rook on the same files, with no chat loaded.
+	pub async fn another_rook(&self) -> CoderHandle {
+		let folder = moon_gate::canonical(self._dirs[0].path()).unwrap();
+		let data = self.home.parent().unwrap();
+		let registry = Arc::new(WorkspaceRegistry::new("test-workspace".into()));
+		registry
+			.add_folder(Utf8PathBuf::from_path_buf(folder).unwrap())
+			.await
+			.unwrap();
+		let models = self.coder.state.models.read().await.clone();
+		CoderHandle::new(
+			registry,
+			data.join("workspaces"),
+			data.join("coder-sessions"),
+			data.join("folder-summaries"),
+			models,
+			Arc::new(moon_terminal::TerminalRegistry::default()),
+		)
+		.unwrap()
+	}
+
+	/// Closes Rook and starts it again.
+	pub async fn restart(&mut self) {
+		self.coder.kill_all_background_processes().await;
+		self.is_idle().await;
+		let coder = self.another_rook().await;
+		self.events = coder.subscribe();
+		self.coder = coder;
+	}
+
 	pub fn read(&self, name: &str) -> String {
 		std::fs::read_to_string(self.home.join(name)).unwrap_or_default()
 	}

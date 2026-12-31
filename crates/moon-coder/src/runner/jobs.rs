@@ -166,7 +166,12 @@ pub(super) async fn wake(state: &Arc<CoderState>, session_id: &str, text: String
 
 /// Gives `text` to the running turn, or starts one with it. Where that fails the
 /// chat says so: left silent, it would look finished. True when it went out.
-async fn send_and_go_on(state: &Arc<CoderState>, session_id: &str, text: String, origin: MessageOrigin) -> bool {
+pub(super) async fn send_and_go_on(
+	state: &Arc<CoderState>,
+	session_id: &str,
+	text: String,
+	origin: MessageOrigin,
+) -> bool {
 	let handle = CoderHandle { state: state.clone() };
 	let sent = handle.send_to_inner(session_id, text.clone(), Vec::new(), origin).await;
 	let Err(err) = sent else {

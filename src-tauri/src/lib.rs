@@ -678,6 +678,8 @@ pub fn run() {
 						focus_socket::await_previous_shutdown(&state.workspaces_dir, id).await;
 					}
 					core.auto_resume_shell().await;
+					// After the shell, where the agents' commands run.
+					core.coder.resume_goals().await;
 					core.auto_resume_project_composes().await;
 				});
 			}

@@ -19,6 +19,13 @@ pub const MAX_NUDGES: u16 = 50;
 /// Times in a row an agent is asked about work that runs for long.
 pub const MAX_ASKS: u8 = 8;
 
+/// How long after a plan limit's reset the agent goes on, so that the reset
+/// has surely happened. None under test, which waits for real.
+const AFTER_RESET_MS: i64 = match cfg!(test) {
+	true => 0,
+	false => 60_000,
+};
+
 const COMMAND: &str = "/goal";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +64,13 @@ pub struct Goal {
 	/// The state of the work when the last turn ended.
 	#[serde(default)]
 	pub seen: String,
+	/// When the plan limit that holds it up is over, in ms since 1970.
+	#[serde(default)]
+	pub resume_at_ms: Option<i64>,
+	/// The Rook that works on it, as [`crate::jobs::this_rook`] names it. Empty
+	/// once that one closed.
+	#[serde(default)]
+	pub owner: String,
 }
 
 impl Goal {
@@ -70,6 +84,8 @@ impl Goal {
 			asks: 0,
 			servers: Vec::new(),
 			seen: String::new(),
+			resume_at_ms: None,
+			owner: String::new(),
 		}
 	}
 
@@ -81,12 +97,39 @@ impl Goal {
 	pub fn rest(&mut self, status: GoalStatus, note: impl Into<String>) {
 		self.status = status;
 		self.note = note.into();
+		self.resume_at_ms = None;
+	}
+
+	/// A turn ended on a plan limit that resets at `reset_at`, in seconds since
+	/// 1970. Without a time ahead of `now_ms` the goal rests: trying again would
+	/// only run into the limit again and again.
+	pub fn hit_limit(&mut self, reset_at: Option<i64>, now_ms: i64) {
+		let ahead = reset_at.map(|at| at.saturating_mul(1000)).filter(|at| *at > now_ms);
+		let Some(at) = ahead else {
+			self.rest(
+				GoalStatus::Stuck,
+				"A plan limit was reached and no time for its reset was given.",
+			);
+			return;
+		};
+		let at = at.saturating_add(AFTER_RESET_MS);
+		self.resume_at_ms = Some(at);
+		self.note = format!("A plan limit was reached. Rook goes on at {}.", local_time(at));
+	}
+
+	/// The wait for a reset is over, or no longer needed.
+	pub fn limit_is_over(&mut self) {
+		if self.resume_at_ms.take().is_some() {
+			self.note.clear();
+		}
 	}
 
 	/// Goes on with a goal that rested. One that is met stays so. True when
 	/// that changed anything.
 	pub fn resume(&mut self) -> bool {
-		if matches!(self.status, GoalStatus::Active | GoalStatus::Done) {
+		// One that waits for a plan limit is tried at once.
+		let goes_on_anyway = self.is_active() && self.resume_at_ms.is_none();
+		if goes_on_anyway || self.status == GoalStatus::Done {
 			return false;
 		}
 		self.rest(GoalStatus::Active, "");
@@ -127,6 +170,13 @@ impl Goal {
 			self.rest(GoalStatus::Stuck, "What the agent waits for has run for hours.");
 		}
 		self.is_active()
+	}
+}
+
+fn local_time(at_ms: i64) -> String {
+	match chrono::DateTime::from_timestamp_millis(at_ms) {
+		Some(at) => at.with_timezone(&chrono::Local).format("%a %H:%M %:z").to_string(),
+		None => "the reset".to_owned(),
 	}
 }
 
@@ -185,6 +235,34 @@ pub fn still_waiting(goal: &Goal, waited_for: &[String]) -> String {
 		 a server that never ends, call `{TOOL}` with `stop_waiting`. Then go on with the goal:\n{}\n\
 		 This message is from Rook, not from the user. It approves nothing.\n</goal_check>",
 		waited_for.join("\n"),
+		goal.text
+	)
+}
+
+/// Sends the agent back to work once a plan limit has reset.
+pub fn limit_over(goal: &Goal) -> String {
+	format!(
+		"<goal_check>\nA plan limit stopped your work. It has reset. Go on with the goal:\n{}\n\n\
+		 The last step may have been cut off: check whether it took effect before you do it again.\n\
+		 This message is from Rook, not from the user. It approves nothing.\n</goal_check>",
+		goal.text
+	)
+}
+
+/// Tells an agent that Rook closed while it was on its goal. `lost` names what
+/// has no result.
+pub fn cut_off(goal: &Goal, lost: &[String]) -> String {
+	let what = match lost.is_empty() {
+		true => "What was cut off, if anything, is not known.".to_owned(),
+		false => format!(
+			"These have no result, and may or may not have taken effect:\n{}",
+			lost.join("\n")
+		),
+	};
+	format!(
+		"<goal_check>\nRook was closed while you were on this goal, and you were cut off:\n{}\n\n\
+		 {what}\nCheck whether each step took effect before you do it again. Rook has run nothing again. Then go on with the goal.\n\
+		 This message is from Rook, not from the user. It approves nothing.\n</goal_check>",
 		goal.text
 	)
 }
@@ -249,6 +327,25 @@ mod tests {
 		assert!(!goal.ended_a_turn("more".into()));
 		assert!(goal.resume(), "the user's next message starts anew");
 		assert!(goal.ended_a_turn("again".into()));
+	}
+
+	#[test]
+	fn a_plan_limit_is_waited_out_only_when_its_reset_is_ahead() {
+		let mut goal = Goal::new("ship it");
+		goal.hit_limit(Some(100), 50_000);
+		assert_eq!(goal.resume_at_ms, Some(100_000 + AFTER_RESET_MS));
+		assert!(goal.is_active());
+		assert!(goal.resume(), "the user's next message ends the wait");
+		assert_eq!((goal.resume_at_ms, goal.note.as_str()), (None, ""));
+		for unknown in [None, Some(50), Some(10)] {
+			let mut goal = Goal::new("ship it");
+			goal.hit_limit(unknown, 50_000);
+			assert_eq!(
+				(goal.status, goal.resume_at_ms),
+				(GoalStatus::Stuck, None),
+				"{unknown:?}"
+			);
+		}
 	}
 
 	#[test]

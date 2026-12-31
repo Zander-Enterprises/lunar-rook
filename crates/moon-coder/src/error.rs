@@ -103,6 +103,11 @@ pub enum CoderError {
 	#[error("{project} can't be read here: a cloud model gets a project only while it is in this workspace, and this one is not. They can add it to the workspace, or choose a model on a computer of their own")]
 	OtherProjectNotAllowed { project: String },
 
+	/// The plan of the model's provider is used up. `resets_at` is in seconds
+	/// since 1970, when the provider gave it.
+	#[error("{message}")]
+	PlanLimit { message: String, resets_at: Option<i64> },
+
 	/// User aborted the turn via the panel's stop button / Esc. The
 	/// loop returns this as the `Err(_)` of the `prompt` future so
 	/// the caller can emit `CoderEvent::Aborted` with no further

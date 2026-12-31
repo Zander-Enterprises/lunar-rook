@@ -136,7 +136,8 @@ where
 			continue;
 		}
 		if let Some(message) = plan_limit_message(status, &text) {
-			return Err(CoderError::http(endpoint, status.as_u16(), message, request_id));
+			let resets_at = reset_time_of(&text);
+			return Err(CoderError::PlanLimit { message, resets_at });
 		}
 		if !is_retryable(status) || attempt >= RATE_LIMIT_MAX_RETRIES {
 			return Err(CoderError::http(endpoint, status.as_u16(), text, request_id));
@@ -411,6 +412,12 @@ async fn abortable<T>(
 
 fn is_retryable(status: reqwest::StatusCode) -> bool {
 	status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
+}
+
+/// When a plan-quota error says the plan is free again, in seconds since 1970.
+fn reset_time_of(body: &str) -> Option<i64> {
+	let parsed: Value = serde_json::from_str(body).ok()?;
+	parsed.pointer("/error/resets_at")?.as_i64()
 }
 
 /// A human message for a plan-quota error (not worth retrying), or
@@ -1044,7 +1051,9 @@ mod tests {
 		let body = r#"{"error":{"type":"usage_limit_reached","plan_type":"PRO","resets_at":0}}"#;
 		let msg = plan_limit_message(reqwest::StatusCode::TOO_MANY_REQUESTS, body).unwrap();
 		assert!(msg.starts_with("ChatGPT usage limit reached (pro plan)."));
+		assert_eq!(reset_time_of(body), Some(0));
 		let busy = r#"{"error":{"type":"rate_limit_exceeded"}}"#;
+		assert_eq!(reset_time_of(busy), None);
 		assert!(plan_limit_message(reqwest::StatusCode::TOO_MANY_REQUESTS, busy).is_none());
 	}
 }

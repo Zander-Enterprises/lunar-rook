@@ -2192,6 +2192,10 @@ agent calls `report_goal(status: done|blocked|stop_waiting, note, left?)`.
   needs the user), `stuck` (three turns changed nothing, one failed, or it took too long) and
   `done`. The user's next message goes on with any but `done`; `/goal stop`
   removes it.
+- When a workspace opens, each chat with an `active` goal is told that it was
+  cut off; nothing is run again. A plan limit with a reset time keeps the goal
+  waiting until then, one without makes it `stuck`
+  ([ADR 0186](decisions/0186-goals-after-a-restart.md)).
 - The tool is offered only to a chat with a goal, except in Claude Code,
   whose process can outlive the turn.
 

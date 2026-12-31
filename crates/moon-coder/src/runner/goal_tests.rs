@@ -1,6 +1,7 @@
 //! A chat works until its goal is met (ADR 0178), with the stand-in `claude` of
 //! the job tests.
 
+use super::claude_code::tests::wait_for;
 use super::job_tests::{answers, goes_on_after, real_provider, starts, state_of, Stage};
 use super::*;
 use crate::goal::{Goal, GoalStatus, MAX_EMPTY_TURNS};
@@ -435,6 +436,251 @@ async fn taking_back_the_message_that_set_a_goal_takes_the_goal_back() {
 	};
 	sessions::truncate_before_user_record(&dir, &header, 1).await.unwrap();
 	assert_eq!(stage.kept_goal().await.unwrap().text, "ship it");
+}
+
+// ── After a restart (ADR 0186) ──────────────────────────────────
+
+const CUT_OFF: &str = "you were cut off";
+
+impl Stage {
+	/// A chat with a goal that waits for the job `b1`.
+	async fn with_a_goal_and_a_job() -> Stage {
+		let mut stage = Stage::with_a_goal().await;
+		stage.say(&starts("b1"));
+		stage.say(&answers("The tests run."));
+		stage.turn_ends().await;
+		// Until the end of the turn is on record.
+		stage.is_left_alone(0).await;
+		stage
+	}
+
+	fn runs(&self) -> usize {
+		self.read("runs.log").lines().count()
+	}
+
+	/// Where the chat's file is.
+	async fn file(&self) -> (Utf8PathBuf, String) {
+		let rt = self.rt().await;
+		let session = rt.session.lock().await;
+		(session.session_dir.clone().unwrap(), session.header.id.clone())
+	}
+}
+
+async fn goal_in_file(dir: &Utf8Path, id: &str) -> Goal {
+	let records = sessions::load(dir, id).await.unwrap().records;
+	let kept = records.into_iter().rev().find_map(|record| match record {
+		SessionRecord::Goal(goal) => Some(goal),
+		_ => None,
+	});
+	kept.flatten().expect("a goal")
+}
+
+async fn pause_for(millis: u64) {
+	tokio::time::sleep(std::time::Duration::from_millis(millis)).await;
+}
+
+#[tokio::test]
+async fn a_chat_cut_off_mid_turn_goes_on_without_a_click() {
+	let mut stage = Stage::with_a_goal().await;
+	stage.say(&[json!({ "type": "assistant", "message": { "id": "m-1", "content": [{
+		"type": "tool_use", "id": "call-1", "name": "Bash", "input": { "command": "make deploy" },
+	}] } })]);
+	wait_for(&mut stage.events, |event| matches!(event, CoderEvent::ToolCall { .. })).await;
+	stage.restart().await;
+	let other = stage.coder.new_session().await.unwrap();
+
+	stage.coder.resume_goals().await;
+	let heard = stage.hears(CUT_OFF).await.to_string();
+	assert!(
+		heard.contains("make deploy") && heard.contains("run nothing again"),
+		"{heard}"
+	);
+	let (folder, _) = stage.coder.state.active_folder_session().await.unwrap();
+	assert_eq!(folder.visible_session_id().await, Some(other.id));
+	assert_eq!((stage.nudges(), stage.status().await), (1, GoalStatus::Active));
+}
+
+#[tokio::test]
+async fn a_lost_job_is_named_in_the_one_message() {
+	let mut stage = Stage::with_a_goal_and_a_job().await;
+	stage.restart().await;
+	stage.coder.resume_goals().await;
+	stage.take_up(CUT_OFF).await;
+	pause_for(600).await;
+	let heard = stage.read("stdin.log");
+	let after = heard.lines().skip_while(|line| !line.contains(CUT_OFF));
+	assert_eq!(after.count(), 1, "{heard}");
+	assert!(stage.hears(CUT_OFF).await.to_string().contains("make b1"), "{heard}");
+	let job = stage.rt().await.jobs.get("b1").unwrap();
+	assert_eq!((job.status, job.reported), (JobStatus::Lost, true));
+}
+
+#[tokio::test]
+async fn a_goal_that_rests_stays_as_it_was() {
+	for status in [GoalStatus::Paused, GoalStatus::Blocked, GoalStatus::Done] {
+		let mut stage = Stage::with_a_goal().await;
+		match status {
+			GoalStatus::Paused => stage.coder.abort().await,
+			GoalStatus::Blocked => {
+				stage
+					.reports(json!({ "status": "blocked", "note": "x" }))
+					.await
+					.unwrap();
+			}
+			_ => {
+				stage.reports(json!({ "status": "done", "note": "x" })).await.unwrap();
+			}
+		}
+		stage.say(&answers("Hm."));
+		stage.turn_ends().await;
+		stage.is_left_alone(0).await;
+		let (dir, id) = stage.file().await;
+		let before = goal_in_file(&dir, &id).await;
+		stage.restart().await;
+		stage.coder.resume_goals().await;
+		pause_for(600).await;
+		assert_eq!((stage.runs(), stage.nudges()), (1, 0), "{status:?}");
+		assert_eq!(goal_in_file(&dir, &id).await, before);
+	}
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_chat_of_a_rook_that_still_runs_is_left_to_it() {
+	let stage = Stage::with_a_goal_and_a_job().await;
+	stage.another_rook().await.resume_goals().await;
+	pause_for(600).await;
+	assert_eq!((stage.runs(), stage.nudges()), (1, 0));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn starting_twice_sends_the_message_once() {
+	let mut stage = Stage::with_a_goal_and_a_job().await;
+	stage.restart().await;
+	let other = stage.another_rook().await;
+	tokio::join!(
+		stage.coder.resume_goals(),
+		other.resume_goals(),
+		stage.coder.resume_goals()
+	);
+	pause_for(1000).await;
+	assert_eq!((stage.runs(), stage.nudges()), (2, 1));
+}
+
+#[tokio::test]
+async fn a_damaged_chat_file_does_not_stop_the_others() {
+	let mut stage = Stage::with_a_goal_and_a_job().await;
+	let (dir, _) = stage.file().await;
+	std::fs::write(dir.join("broken.jsonl"), "moon_goal, but no header\n").unwrap();
+	stage.restart().await;
+	stage.coder.resume_goals().await;
+	stage.hears(CUT_OFF).await;
+}
+
+#[tokio::test]
+async fn a_chat_whose_worktree_is_gone_is_not_started() {
+	let mut stage = Stage::with_a_goal_and_a_job().await;
+	let (dir, id) = stage.file().await;
+	let rt = stage.rt().await;
+	rt.session.lock().await.header.worktree_root = Some(dir.join("gone").into_string());
+	claude_code::persist_header(&rt).await;
+	stage.restart().await;
+	stage.coder.resume_goals().await;
+	pause_for(600).await;
+	assert_eq!(stage.runs(), 1);
+	let goal = goal_in_file(&dir, &id).await;
+	assert_eq!(goal.status, GoalStatus::Stuck);
+	assert!(goal.note.contains("worktree"), "{}", goal.note);
+}
+
+// ── Plan limits (ADR 0186) ──────────────────────────────────────
+
+/// A turn that the plan refuses, with the reset this many seconds from now.
+fn limited(reset_in: Option<i64>) -> Vec<Value> {
+	let mut info = json!({ "status": "rejected", "rateLimitType": "five_hour" });
+	if let Some(seconds) = reset_in {
+		info["resetsAt"] = json!(sessions::current_time_ms() / 1000 + seconds);
+	}
+	vec![
+		json!({ "type": "rate_limit_event", "rate_limit_info": info }),
+		json!({ "type": "result", "subtype": "success", "is_error": true, "result": "You've hit your limit" }),
+		state_of("idle"),
+	]
+}
+
+impl Stage {
+	async fn hits_a_limit(reset_in: Option<i64>) -> Stage {
+		let mut stage = Stage::with_a_goal().await;
+		stage.say(&limited(reset_in));
+		stage.turn_ends().await;
+		// Until the end of the turn is on record.
+		stage.is_left_alone(0).await;
+		stage
+	}
+
+	/// Past the reset of [`limited`], with nothing sent.
+	async fn stays_stopped(&self) {
+		pause_for(4500).await;
+		assert_eq!((self.runs(), self.nudges()), (1, 0), "{}", self.read("stdin.log"));
+	}
+}
+
+#[tokio::test]
+async fn a_chat_that_hit_its_plan_limit_goes_on_after_the_reset() {
+	let stage = Stage::hits_a_limit(Some(3)).await;
+	let goal = stage.goal().await;
+	assert_eq!(goal.status, GoalStatus::Active);
+	assert!(
+		goal.resume_at_ms.is_some() && goal.note.contains("plan limit"),
+		"{goal:?}"
+	);
+	assert_eq!(stage.kept_goal().await, Some(goal));
+	stage.is_sent_back(1).await;
+	assert_eq!(stage.goal().await.resume_at_ms, None);
+}
+
+#[tokio::test]
+async fn a_limit_without_a_reset_time_stops_the_goal() {
+	let stage = Stage::hits_a_limit(None).await;
+	let goal = stage.goal().await;
+	assert_eq!(goal.status, GoalStatus::Stuck);
+	assert!(goal.note.contains("no time for its reset"), "{}", goal.note);
+}
+
+#[tokio::test]
+async fn stop_during_the_wait_ends_it() {
+	let stage = Stage::hits_a_limit(Some(3)).await;
+	stage.coder.abort().await;
+	stage.stays_stopped().await;
+	assert_eq!(stage.status().await, GoalStatus::Paused);
+}
+
+#[tokio::test]
+async fn removing_the_goal_ends_the_wait() {
+	let stage = Stage::hits_a_limit(Some(3)).await;
+	stage.coder.send("/goal stop".into(), Vec::new()).await.unwrap();
+	stage.stays_stopped().await;
+}
+
+#[tokio::test]
+async fn deleting_the_chat_ends_the_wait() {
+	let stage = Stage::hits_a_limit(Some(3)).await;
+	let (dir, id) = stage.file().await;
+	stage.coder.delete_session(id.clone()).await.unwrap();
+	pause_for(4500).await;
+	assert_eq!(stage.runs(), 1);
+	assert!(!dir.join(format!("{id}.jsonl")).exists());
+}
+
+#[tokio::test]
+async fn the_wait_survives_a_restart() {
+	let mut stage = Stage::hits_a_limit(Some(4)).await;
+	stage.restart().await;
+	stage.coder.resume_goals().await;
+	stage.is_left_alone(0).await;
+	stage.is_sent_back(1).await;
+	assert!(!stage.read("stdin.log").contains(CUT_OFF));
 }
 
 // ── With real agents ────────────────────────────────────────────

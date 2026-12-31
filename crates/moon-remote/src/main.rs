@@ -696,6 +696,7 @@ async fn serve(slug: String) -> anyhow::Result<()> {
 		tokio::spawn(async move {
 			// Shell first: per-folder composes attach to its network.
 			core.auto_resume_shell().await;
+			core.coder.resume_goals().await;
 			core.auto_resume_project_composes().await;
 		});
 	}

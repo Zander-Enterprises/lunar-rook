@@ -25,4 +25,4 @@ An agent that ends its turn looks finished, whether it is or not. On 30 and 31 D
 
 ## Not yet
 
-After a restart or a plan limit the goal is kept but the agent is not woken (#76). A worker does not get its task as a goal, and a coordinator that stops a worker pauses its goal until the owner writes to it (#77).
+What happens after a restart or a plan limit is [ADR 0186](0186-goals-after-a-restart.md). A worker does not get its task as a goal, and a coordinator that stops a worker pauses its goal until the owner writes to it (#77).

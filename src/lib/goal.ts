@@ -22,14 +22,15 @@ export type GoalLine = { label: string; tone: 'accent' | 'success' | 'warning' |
 export function goalLine(goal: CoderGoal): GoalLine {
 	switch (goal.status) {
 		case 'active':
-			return { label: 'Goal', tone: 'accent', detail: goal.text };
+			// The note of an active goal says what it waits for.
+			return { label: 'Goal', tone: 'accent', detail: goal.note || goal.text };
 		case 'paused':
 			return { label: 'Goal paused', tone: 'neutral', detail: `${goal.note} Send a message to go on.` };
 		case 'blocked':
 			return { label: 'Goal needs you', tone: 'warning', detail: goal.note };
 		case 'stuck':
 			return { label: 'Goal stopped', tone: 'warning', detail: `${goal.note} Send a message to try again.` };
-		case 'done':
+		default:
 			return { label: 'Goal met', tone: 'success', detail: goal.note };
 	}
 }

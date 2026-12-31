@@ -26,6 +26,7 @@ mod canopy;
 pub use canopy::Refusal as CanopyRefusal;
 mod host_command;
 mod overseer;
+mod resume_goals;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -310,6 +311,10 @@ struct CoderState {
 	/// a session lock, and it's in-memory because a restart loses
 	/// the live runs anyway.
 	detached_tasks: Arc<RwLock<DetachedTaskRegistry>>,
+	/// Chats with a goal that are being taken up again (ADR 0186).
+	resuming: std::sync::Mutex<HashSet<String>>,
+	/// Set once the goals of the workspace were taken up.
+	goals_resumed: std::sync::atomic::AtomicBool,
 }
 
 /// In-memory orchestrator → worker links (ADR 0030). Not persisted:
@@ -775,6 +780,17 @@ impl FolderSession {
 	async fn insert_runtime(&self, session_id: String, runtime: Arc<SessionRuntime>) -> Arc<SessionRuntime> {
 		self.runtimes.write().await.insert(session_id, runtime.clone());
 		runtime
+	}
+
+	/// Inserts `runtime` unless the chat was mounted in the meantime, which two
+	/// opens at once would otherwise do twice. True when it went in.
+	async fn insert_new_runtime(&self, session_id: String, runtime: Arc<SessionRuntime>) -> bool {
+		let mut runtimes = self.runtimes.write().await;
+		if runtimes.contains_key(&session_id) {
+			return false;
+		}
+		runtimes.insert(session_id, runtime);
+		true
 	}
 
 	/// Make `session_id` the visible session. Does not touch any
@@ -1612,6 +1628,8 @@ impl CoderHandle {
 				hub_sync,
 				coordinator_workers: Arc::new(RwLock::new(CoordinatorRegistry::default())),
 				detached_tasks: Arc::new(RwLock::new(DetachedTaskRegistry::default())),
+				resuming: Default::default(),
+				goals_resumed: Default::default(),
 			}),
 		})
 	}
@@ -5132,8 +5150,9 @@ impl CoderHandle {
 				}
 			}
 			let unwatched = jobs::unwatched(&rt);
-			fs.insert_runtime(id.clone(), rt.clone()).await;
-			recovered = Some((rt, unwatched));
+			if fs.insert_new_runtime(id.clone(), rt.clone()).await {
+				recovered = Some((rt, unwatched));
+			}
 		}
 		if focus {
 			fs.set_visible(id.clone()).await;
@@ -5458,7 +5477,8 @@ impl CoderHandle {
 			}
 		}
 		// Last, so that a question taken up again has the turn, and news waits for it.
-		if let Some((rt, unwatched)) = recovered {
+		// A chat that is taken up again hears of its jobs in that message.
+		if let Some((rt, unwatched)) = recovered.filter(|_| !self.is_resuming(&summary.id)) {
 			let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), summary.id.clone());
 			tokio::spawn(jobs::recover(self.state.clone(), rt, sink, unwatched));
 		}
@@ -7068,6 +7088,7 @@ impl CoderHandle {
 				let folder = rt.session.lock().await.header.cwd.clone();
 				let sink = FolderEventSink::new(self.state.events.clone(), folder, session_id);
 				jobs::leave_all(&self.state, rt, &sink).await;
+				goals::release(rt).await;
 			});
 			futures_util::future::join_all(endings).await;
 		}
@@ -10447,10 +10468,15 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 					CoderEvent::Error { message } => {
 						let label = worker_label(&state, &worker_id).await;
 						let message = truncate_for_notice(message, WORKER_PROMPT_NOTICE_MAX);
-						let notice = format!(
-							"Worker {label} stopped with an error and is not working on: {message}\n\
-							 Tell the user, or carry on another way."
-						);
+						let worker = state.runtime_for_session(&worker_id).await.map(|(worker, _)| worker);
+						let waits = worker
+							.and_then(|worker| goals::of(&worker))
+							.is_some_and(|goal| goal.resume_at_ms.is_some());
+						let next = match waits {
+							true => "It goes on with its goal by itself when its plan limit has reset.",
+							false => "Tell the user, or carry on another way.",
+						};
+						let notice = format!("Worker {label} stopped with an error and is not working on: {message}\n{next}");
 						jobs::wake(&state, &orchestrator_id, notice).await;
 					}
 					CoderEvent::ToolCall { name, args, .. } if name == "ask_user" => {

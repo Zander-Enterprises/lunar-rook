@@ -1042,6 +1042,9 @@ pub(super) struct TurnTranslator {
 	folder: Arc<WorkspaceFolderEntry>,
 	provider_id: String,
 	results: usize,
+	/// The plan refused a request of this turn, with the time of its reset when
+	/// Claude Code gave one.
+	limit: Option<Option<i64>>,
 	/// Claude Code announced its session (`system/init`).
 	started_session: bool,
 	pub(super) model: String,
@@ -1081,6 +1084,7 @@ impl TurnTranslator {
 			folder,
 			provider_id,
 			results: 0,
+			limit: None,
 			started_session: false,
 			model: String::new(),
 			current: None,
@@ -1122,6 +1126,8 @@ impl TurnTranslator {
 			"rate_limit_event" => {
 				if let Some(info) = message.get("rate_limit_info") {
 					self.state.record_claude_rate_limit(&self.provider_id, info);
+					let is_refused = info.get("status").and_then(Value::as_str) == Some("rejected");
+					self.limit = is_refused.then(|| info.get("resetsAt").and_then(Value::as_i64));
 				}
 				None
 			}
@@ -1425,7 +1431,13 @@ impl TurnTranslator {
 						.unwrap_or("error")
 				)
 			});
-		Err(CoderError::Internal(text))
+		match self.limit {
+			Some(resets_at) => Err(CoderError::PlanLimit {
+				message: text,
+				resets_at,
+			}),
+			None => Err(CoderError::Internal(text)),
+		}
 	}
 
 	pub(super) async fn usage(&mut self, usage: &Value, model_usage: Option<&Value>) {

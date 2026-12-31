@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::goal::{self, Command, Goal, GoalStatus};
-use crate::jobs::Job;
+use crate::jobs::{this_rook, Job};
 use moon_protocol::git::{GitFileStatus, GitStatusEntry};
 
 /// How often a chat that waits is looked at. No model is asked for this.
@@ -55,6 +55,16 @@ pub(super) fn restore(rt: &SessionRuntime, goal: Option<Goal>) {
 /// Writes the goal to the chat's file. A chat without one yet gets it with its
 /// first message.
 pub(super) async fn keep(rt: &SessionRuntime) {
+	// The record says which Rook works on it, so that no other one takes it up.
+	let owner = match jobs::is_closing(rt) {
+		true => String::new(),
+		false => this_rook(),
+	};
+	change(rt, |goal| {
+		if let Some(goal) = goal {
+			goal.owner = owner;
+		}
+	});
 	let (dir, header) = {
 		let session = rt.session.lock().await;
 		(session.session_dir.clone(), session.header.clone())
@@ -64,6 +74,14 @@ pub(super) async fn keep(rt: &SessionRuntime) {
 	};
 	if let Err(err) = sessions::append_record(&dir, &header, &SessionRecord::Goal(of(rt))).await {
 		tracing::warn!(error = %err, "could not record a chat's goal");
+	}
+}
+
+/// Gives up this Rook's claim on a goal as it closes, for the next start. One of
+/// another Rook stays.
+pub(super) async fn release(rt: &SessionRuntime) {
+	if of(rt).is_some_and(|goal| goal.is_active() && goal.owner == this_rook()) {
+		keep(rt).await;
 	}
 }
 
@@ -111,14 +129,15 @@ pub(super) fn settle(rt: &SessionRuntime, result: &Result<(), CoderError>, was_s
 	if jobs::is_closing(rt) {
 		return;
 	}
-	let (status, note) = match result {
-		Ok(()) if !was_stopped => return,
-		Ok(()) | Err(CoderError::Aborted) => (GoalStatus::Paused, STOPPED.to_owned()),
-		Err(err) => (GoalStatus::Stuck, format!("A turn failed: {err}")),
-	};
 	change(rt, |goal| {
-		if let Some(goal) = goal.as_mut().filter(|goal| goal.is_active()) {
-			goal.rest(status, note);
+		let Some(goal) = goal.as_mut().filter(|goal| goal.is_active()) else {
+			return;
+		};
+		match result {
+			Ok(()) if !was_stopped => goal.limit_is_over(),
+			Ok(()) | Err(CoderError::Aborted) => goal.rest(GoalStatus::Paused, STOPPED),
+			Err(CoderError::PlanLimit { resets_at, .. }) => goal.hit_limit(*resets_at, current_time_ms()),
+			Err(err) => goal.rest(GoalStatus::Stuck, format!("A turn failed: {err}")),
 		}
 	});
 }
@@ -129,6 +148,8 @@ pub(super) enum Next {
 	Rest,
 	/// The chat is woken when its background work ends.
 	Wait,
+	/// A plan limit holds it up until then, in ms since 1970.
+	AwaitReset(i64),
 	/// Send this to the agent.
 	GoOn(String),
 }
@@ -149,7 +170,13 @@ pub(super) async fn after_turn(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>
 	if !goal.is_active() || is_at_work(rt).await {
 		return Next::Rest;
 	}
+	if let Some(at) = goal.resume_at_ms {
+		changed(rt, sink).await;
+		return Next::AwaitReset(at);
+	}
 	if !waited_for(state, rt, sink.session_id()).await.is_empty() {
+		// A turn that went through may have ended a wait for a reset.
+		keep(rt).await;
 		return Next::Wait;
 	}
 	let work = state_of_the_work(state, rt, sink).await;
@@ -178,6 +205,10 @@ pub(super) fn follow(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &F
 			let watch = rt.goal_watch.fetch_add(1, Ordering::Relaxed) + 1;
 			// Weak: a chat that is closed is not kept for this.
 			tokio::spawn(watch_over(state, Arc::downgrade(rt), sink, watch));
+		}
+		Next::AwaitReset(at) => {
+			let watch = rt.goal_watch.fetch_add(1, Ordering::Relaxed) + 1;
+			tokio::spawn(await_reset(state, Arc::downgrade(rt), sink, watch, at));
 		}
 	}
 }
@@ -219,6 +250,45 @@ async fn watch_over(state: Arc<CoderState>, rt: Weak<SessionRuntime>, sink: Fold
 	}
 }
 
+/// Sends the agent back to work when a plan limit has reset, unless the wait
+/// ended before. The clock is looked at in steps, since a sleeping PC stops
+/// tokio's timers.
+async fn await_reset(state: Arc<CoderState>, rt: Weak<SessionRuntime>, sink: FolderEventSink, watch: u64, at: i64) {
+	loop {
+		let Some(rt) = rt.upgrade() else {
+			return;
+		};
+		let still_waits = of(&rt).is_some_and(|goal| goal.resume_at_ms == Some(at));
+		if !still_waits || rt.goal_watch.load(Ordering::Relaxed) != watch || !may_go_on(&rt).await {
+			return;
+		}
+		// A deleted chat is gone from its folder.
+		let mounted = state.runtime_for_session(sink.session_id()).await;
+		if !mounted.is_some_and(|(mounted, _)| Arc::ptr_eq(&mounted, &rt)) {
+			return;
+		}
+		let left = u64::try_from(at - current_time_ms()).unwrap_or(0);
+		if left == 0 && !is_at_work(&rt).await {
+			change(&rt, |goal| {
+				if let Some(goal) = goal {
+					goal.limit_is_over();
+				}
+			});
+			changed(&rt, &sink).await;
+			if let Some(goal) = of(&rt) {
+				say(&state, &rt, &sink, goal::limit_over(&goal)).await;
+			}
+			return;
+		}
+		drop(rt);
+		let step = match left {
+			0 => CHECK,
+			left => CHECK.min(Duration::from_millis(left)),
+		};
+		tokio::time::sleep(step).await;
+	}
+}
+
 /// Asks the agent whether what it has long waited for gets on.
 async fn ask_about(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &FolderEventSink, waited_for: &[String]) {
 	let asks = change(rt, |goal| goal.as_mut().is_some_and(Goal::asks_again));
@@ -232,7 +302,7 @@ async fn ask_about(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &Fol
 	say(state, rt, sink, goal::still_waiting(&goal, waited_for)).await;
 }
 
-async fn is_at_work(rt: &SessionRuntime) -> bool {
+pub(super) async fn is_at_work(rt: &SessionRuntime) -> bool {
 	rt.turn.lock().await.cancel.is_some()
 }
 

@@ -1853,6 +1853,14 @@ export type CoderStatus = {
 /** A message parked for later. Mirrors `moon_coder::sessions::SessionNote`. */
 export type SessionNote = { id: string; text: string };
 
+/** What a chat works towards (ADR 0178). `note` says what shows that it is
+ *  met, or why it rests. */
+export type CoderGoal = {
+	text: string;
+	status: 'active' | 'paused' | 'blocked' | 'stuck' | 'done';
+	note: string;
+};
+
 /**
  * Tagged-union of agent-loop events emitted on the `coder:event`
  * Tauri channel. Mirrors `moon_coder::CoderEvent`. The frontend
@@ -1981,6 +1989,8 @@ export type CoderEvent =
 	| { kind: 'workspace_folders_changed' }
 	| { kind: 'folder_summary_ready'; folder: string; description: string }
 	| { kind: 'remembered'; saved: string | null; refused: string | null }
+	/** The chat's goal as it is now; `null` when it has none (ADR 0178). */
+	| { kind: 'goal_changed'; goal: CoderGoal | null }
 	| {
 			kind: 'subagent_spawned';
 			tool_call_id: string;

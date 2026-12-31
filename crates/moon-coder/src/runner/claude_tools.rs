@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{dispatch_worker_tool, new_message_id, CoderState, FolderEventSink};
+use super::{dispatch_worker_tool, goals, new_message_id, CoderState, FolderEventSink, SessionRuntime};
 use crate::coordinator::{worker_tool_definitions, WORKERS_PROMPT_SECTION};
 use crate::error::CoderError;
 use crate::graph::Chat;
@@ -22,8 +22,9 @@ const TOOL_PREFIX: &str = "mcp__rook__";
 
 /// What Claude always has in view. It finds the others when it needs them,
 /// so that a chat that never starts a session doesn't pay for all of them.
-const IN_VIEW: [&str; 5] = [
+const IN_VIEW: [&str; 6] = [
 	"code_graph",
+	crate::goal::TOOL,
 	"spawn_worker",
 	"list_workers",
 	"observe_worker",
@@ -56,6 +57,7 @@ pub(super) fn own_name(name: &str) -> Option<&str> {
 /// for another server.
 pub(super) async fn answer(
 	state: &Arc<CoderState>,
+	rt: &SessionRuntime,
 	sink: &FolderEventSink,
 	chat: &Chat,
 	asker: &HostAsker,
@@ -72,11 +74,14 @@ pub(super) async fn answer(
 		"tools/list" => {
 			let mut tools = worker_tool_definitions(&state.models.read().await.offered());
 			tools.extend(super::graph_definition_for(camino::Utf8Path::new(&sink.folder)).await);
+			// Always there: `claude` may outlive the turn, and a goal can come
+			// at any time.
+			tools.push(crate::goal::tool_definition());
 			json!({ "tools": tools.iter().map(listed).collect::<Vec<_>>() })
 		}
 		"tools/call" => {
 			let params = message.get("params").unwrap_or(&Value::Null);
-			call(state, sink, chat, asker, cancel, params).await
+			call(state, rt, sink, chat, asker, cancel, params).await
 		}
 		method => match common_result(method, message) {
 			Some(result) => result,
@@ -118,6 +123,7 @@ pub(super) fn listed(tool: &crate::inference::ToolDefinition) -> Value {
 
 async fn call(
 	state: &Arc<CoderState>,
+	rt: &SessionRuntime,
 	sink: &FolderEventSink,
 	chat: &Chat,
 	asker: &HostAsker,
@@ -133,6 +139,7 @@ async fn call(
 		.map_or_else(new_message_id, str::to_owned);
 	let answer = match name {
 		"code_graph" => Some(code_graph(state, sink, chat, &args).await),
+		crate::goal::TOOL => Some(goals::report(state, rt, sink, &args).await),
 		_ => dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await,
 	};
 	tool_result(answer, name)
@@ -178,7 +185,10 @@ mod tests {
 		assert_eq!(graph["_meta"]["anthropic/alwaysLoad"], true);
 		assert_eq!(own_name("mcp__rook__spawn_worker"), Some("spawn_worker"));
 		assert_eq!(own_name("mcp__other__spawn_worker"), None);
-		for name in IN_VIEW.into_iter().filter(|name| *name != "code_graph") {
+		for name in IN_VIEW
+			.into_iter()
+			.filter(|name| !["code_graph", crate::goal::TOOL].contains(name))
+		{
 			assert!(crate::coordinator::is_worker_tool(name), "{name}");
 		}
 	}

@@ -878,7 +878,8 @@ async fn it_can_call_code_graph_and_is_told_to_use_it_first() {
 /// The server OpenCode is given, on its own: it needs no OpenCode to test.
 mod graph_server {
 	use super::*;
-	use crate::runner::graph_mcp::GraphServer;
+	use crate::runner::goals;
+	use crate::runner::graph_mcp::{GraphServer, Served};
 
 	async fn post(url: &str, key: Option<&str>, body: Value) -> (u16, Value) {
 		let mut request = reqwest::Client::new().post(url).json(&body);
@@ -890,7 +891,7 @@ mod graph_server {
 		(status, response.json().await.unwrap_or(Value::Null))
 	}
 
-	async fn started() -> (GraphServer, String, String, tempfile::TempDir) {
+	async fn started(goal: Option<&str>) -> (GraphServer, String, String, tempfile::TempDir) {
 		let place = tempfile::TempDir::new().unwrap();
 		let root = place.path().canonicalize().unwrap();
 		let (project, data) = (root.join("project"), root.join("data"));
@@ -904,7 +905,19 @@ mod graph_server {
 			root: folder.folder.path.clone(),
 			files: crate::graph::ChatFiles::new(),
 		};
-		let server = GraphServer::start(coder.state.clone(), folder, chat).await.unwrap();
+		let id = coder.new_session().await.unwrap().id;
+		let (rt, _) = coder.state.runtime_for_session(&id).await.unwrap();
+		goals::restore(&rt, goal.map(crate::goal::Goal::new));
+		let sink = FolderEventSink::new(coder.state.events.clone(), folder.folder.path.clone(), id);
+		let served = Served {
+			state: coder.state.clone(),
+			rt: rt.clone(),
+			sink,
+			folder,
+			chat,
+			has_project: true,
+		};
+		let server = GraphServer::start(served).await.unwrap();
 		let listed = server.listed();
 		let url = listed[0]["url"].as_str().unwrap().to_owned();
 		let key = listed[0]["headers"][0]["value"]
@@ -917,7 +930,7 @@ mod graph_server {
 
 	#[tokio::test]
 	async fn it_offers_only_code_graph_and_only_to_the_holder_of_the_key() {
-		let (server, url, key, _place) = started().await;
+		let (server, url, key, _place) = started(None).await;
 		let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
 		assert_eq!(post(&url, None, list.clone()).await.0, 403);
 		assert_eq!(post(&url, Some("wrong"), list.clone()).await.0, 403);
@@ -949,8 +962,21 @@ mod graph_server {
 	}
 
 	#[tokio::test]
+	async fn a_chat_with_a_goal_can_report_it() {
+		let (_server, url, key, _place) = started(Some("ship it")).await;
+		let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+		let (_, answer) = post(&url, Some(&key), list.clone()).await;
+		assert_eq!(answer["result"]["tools"][1]["name"], json!("report_goal"));
+		let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "report_goal", "arguments": { "status": "done", "note": "It is out." } } });
+		let (_, answer) = post(&url, Some(&key), call).await;
+		assert_eq!(answer["result"]["isError"], json!(false), "{answer}");
+		let (_, answer) = post(&url, Some(&key), list).await;
+		assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 1);
+	}
+
+	#[tokio::test]
 	async fn a_call_is_answered_from_the_projects_graph() {
-		let (_server, url, key, place) = started().await;
+		let (_server, url, key, place) = started(None).await;
 		let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "code_graph", "arguments": { "name": "" } } });
 		let (_, answer) = post(&url, Some(&key), call).await;
 		// The tool itself refused an empty name, so it was reached.
@@ -980,7 +1006,7 @@ mod graph_server {
 	/// The way in of Rook's own chats, its workers and sub-agents.
 	#[tokio::test]
 	async fn a_native_lookup_is_counted_and_one_without_a_chat_is_not() {
-		let (_server, _url, _key, place) = started().await;
+		let (_server, _url, _key, place) = started(None).await;
 		let root = place.path().canonicalize().unwrap();
 		let (project, data) = (root.join("project"), root.join("data"));
 		let coder = coder_for(&project, &data, "http://127.0.0.1:1").await;

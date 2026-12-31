@@ -2147,6 +2147,25 @@ returned as a fragment — see § Truncated answers. There is no
 wall-clock timeout: a sub-agent is bounded by iterations and by
 cancellation, not by a clock.
 
+### Goals ([ADR 0178](decisions/0178-goals.md))
+
+`/goal <what done means>` from the user keeps a chat at work until the
+agent calls `report_goal(status: done|blocked|stop_waiting, note, left?)`.
+
+- A turn that ends without it is followed by a `<goal_check>` message of
+  Rook's, unless the chat waits for a job, a sub-agent or a worker. Such a
+  chat is looked at every minute, and its agent is asked about long waits.
+- `stop_waiting` says that the jobs running now are servers that never end.
+- `done` is refused while a job runs, or while the chat's own worktree has
+  uncommitted files or unpushed commits, until the agent explains them in
+  `left`.
+- States: `active`, `paused` (the user stopped it), `blocked` (the agent
+  needs the user), `stuck` (three turns changed nothing, one failed, or it took too long) and
+  `done`. The user's next message goes on with any but `done`; `/goal stop`
+  removes it.
+- The tool is offered only to a chat with a goal, except in Claude Code,
+  whose process can outlive the turn.
+
 ### Background work ([ADR 0053](decisions/0053-detached-task-subagents.md), [ADR 0091](decisions/0091-background-only-subagents.md), [ADR 0102](decisions/0102-background-work.md))
 
 Two kinds of work outlive the call that started them: every parent

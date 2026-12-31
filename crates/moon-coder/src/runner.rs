@@ -71,6 +71,9 @@ use serde_json::json;
 mod claude_code;
 mod claude_process;
 mod claude_tools;
+#[cfg(all(test, unix))]
+mod goal_tests;
+mod goals;
 mod graph_mcp;
 #[cfg(all(test, unix))]
 mod job_tests;
@@ -628,6 +631,10 @@ struct SessionRuntime {
 	background: Arc<crate::tools::BackgroundProcessRegistry>,
 	/// All background jobs of this chat, whoever runs them (ADR 0177).
 	jobs: JobLedger,
+	/// What the chat works towards (ADR 0178).
+	goal: std::sync::Mutex<Option<crate::goal::Goal>>,
+	/// Counts the watches over a chat that waits; only the last one acts.
+	goal_watch: std::sync::atomic::AtomicU64,
 	/// The `claude` kept between turns for the jobs it runs.
 	claude: claude_process::ClaudeSlot,
 	/// Rook closes: nothing starts a turn any more.
@@ -664,6 +671,8 @@ impl SessionRuntime {
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(force_host)),
 			background: Arc::new(crate::tools::BackgroundProcessRegistry::default()),
 			jobs: JobLedger::default(),
+			goal: Default::default(),
+			goal_watch: Default::default(),
 			claude: claude_process::ClaudeSlot::default(),
 			is_closing: Default::default(),
 			host_grants: Default::default(),
@@ -4007,6 +4016,7 @@ impl CoderHandle {
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
 		let resumed = sessions::truncate_before_assistant_record(&dir, &header, assistant_ordinal).await?;
 		jobs::keep_all(&rt).await;
+		goals::keep(&rt).await;
 
 		// Load the surviving records from disk (the JSONL was just
 		// rewritten by the truncation) and rebuild `messages` from
@@ -4465,7 +4475,7 @@ impl CoderHandle {
 				// chat history sent to the model. The diff is a review
 				// artifact, not a message.
 				SessionRecord::TurnDiff { .. } => {}
-				SessionRecord::Job(_) => {}
+				SessionRecord::Job(_) | SessionRecord::Goal(_) => {}
 				// SummaryState indexes the sessions list — never chat
 				// history.
 				SessionRecord::SummaryState { .. } => {}
@@ -4723,12 +4733,15 @@ impl CoderHandle {
 				header
 			}
 		};
+		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), id.clone());
+		if let Some(rt) = mounted.as_ref().filter(|_| archived) {
+			goals::put_away(rt, &sink).await;
+		}
 		sessions::append_header(&dir, &header).await?;
 		if let Err(err) = sessions::append_summary_state(&dir, &header).await {
 			tracing::warn!(error = %err, "could not append session summary state after archive toggle");
 		}
 
-		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), id.clone());
 		sink.folder_scoped().send(CoderEvent::SessionListChanged);
 
 		Ok(SessionSummary {
@@ -5118,6 +5131,9 @@ impl CoderHandle {
 				if let SessionRecord::Job(job) = record {
 					rt.jobs.add(job.clone());
 				}
+				if let SessionRecord::Goal(goal) = record {
+					goals::restore(&rt, goal.clone());
+				}
 			}
 			let unwatched = jobs::unwatched(&rt);
 			fs.insert_runtime(id.clone(), rt.clone()).await;
@@ -5365,6 +5381,7 @@ impl CoderHandle {
 		if let Some(rt) = fs.runtime(&id).await {
 			let open = rt.open_cards.lock().map(|open| open.clone()).unwrap_or_default();
 			replay_events.extend(OpenCard::replay(&open));
+			replay_events.push(CoderEvent::GoalChanged { goal: goals::of(&rt) });
 			// Not those of a chat just read from disk: they may be lost.
 			if already_mounted {
 				replay_events.extend(
@@ -5563,6 +5580,10 @@ impl CoderHandle {
 			session_id: session_id.clone(),
 		};
 		self.remember(&folder_path, &session_id, &text).await;
+		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), session_id.clone());
+		let goals::Heard::Send(text) = goals::hear(&self.state, &rt, &sink, text).await else {
+			return Ok(target);
+		};
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
 
 		// A direct user message into a coordinator-spawned worker
@@ -5746,6 +5767,10 @@ impl CoderHandle {
 				let mut session = rt.session.lock().await;
 				session.persisted_records = session.persisted_records.saturating_add(1);
 			}
+			// A new chat has its file only now.
+			if goals::is_active(&rt) {
+				goals::keep(&rt).await;
+			}
 		}
 
 		let user_id = new_message_id();
@@ -5794,10 +5819,7 @@ impl CoderHandle {
 		// The turn only: background sub-agents and `notify`
 		// processes keep running and still report (ADR 0102). A
 		// second Esc stops them via `stop_background`.
-		let turn = rt.turn.lock().await;
-		if let Some(token) = turn.cancel.as_ref() {
-			token.cancel();
-		}
+		self.stop_turn(&rt, &id).await;
 	}
 
 	/// Stop a session's background work that would wake it: running
@@ -5827,6 +5849,7 @@ impl CoderHandle {
 			for job in rt.jobs.running(JobRunner::Claude) {
 				jobs::stop_claudes(&self.state, &rt, &sink, &job).await;
 			}
+			goals::pause(&rt, &sink).await;
 		}
 	}
 
@@ -6457,6 +6480,19 @@ impl CoderHandle {
 			worktree_root: rt.session.lock().await.header.worktree_root.clone(),
 			session_id: session_id.to_string(),
 		};
+		let text = if origin == MessageOrigin::User {
+			let sink = FolderEventSink::new(
+				self.state.events.clone(),
+				folder_path.to_string(),
+				session_id.to_string(),
+			);
+			let goals::Heard::Send(text) = goals::hear(&self.state, &rt, &sink, text).await else {
+				return Ok(target);
+			};
+			text
+		} else {
+			text
+		};
 		// Steer-vs-spawn branch mirrors `send`. A worker whose turn
 		// is in flight gets the message queued as a steer.
 		let cancel = CancellationToken::new();
@@ -6579,6 +6615,9 @@ impl CoderHandle {
 				session.persisted_records = session.persisted_records.saturating_add(1);
 			}
 			jobs::told(&rt, origin.job().as_slice()).await;
+			if goals::is_active(&rt) {
+				goals::keep(&rt).await;
+			}
 		}
 		if let Some(summary) = &summary_to_announce {
 			sink.send(CoderEvent::SessionLoaded {
@@ -6629,10 +6668,19 @@ impl CoderHandle {
 			return;
 		};
 		// The turn only, like `abort` (ADR 0102).
-		let turn = rt.turn.lock().await;
-		if let Some(token) = turn.cancel.as_ref() {
+		self.stop_turn(&rt, session_id).await;
+	}
+
+	/// Stops the running turn. Between two turns, it stops the goal from
+	/// starting the next one.
+	async fn stop_turn(&self, rt: &SessionRuntime, session_id: &str) {
+		if let Some(token) = rt.turn.lock().await.cancel.as_ref() {
 			token.cancel();
+			return;
 		}
+		let folder = rt.session.lock().await.header.cwd.clone();
+		let sink = FolderEventSink::new(self.state.events.clone(), folder, session_id.to_owned());
+		goals::pause(rt, &sink).await;
 	}
 
 	/// Fetch a compact snapshot of a session's current state by id
@@ -8107,12 +8155,15 @@ fn spawn_turn_loop(
 						continue;
 					}
 					if !matches!(result, Ok(())) {
-						rt_for_turn.turn.lock().await.cancel = None;
+						let mut turn = rt_for_turn.turn.lock().await;
+						goals::settle(&rt_for_turn, &result, true);
+						turn.cancel = None;
 						break result;
 					}
 					let mut turn = rt_for_turn.turn.lock().await;
 					let has_steers = !rt_for_turn.session.lock().await.pending_steers.is_empty();
 					if !has_steers && !rt_for_turn.claude.goes_on() {
+						goals::settle(&rt_for_turn, &result, cancel_outer.is_cancelled());
 						turn.cancel = None;
 						break result;
 					}
@@ -8157,6 +8208,7 @@ fn spawn_turn_loop(
 				if !pruned.is_empty() || adopted {
 					sink_for_turn.send(CoderEvent::WorkspaceFoldersChanged);
 				}
+				let next = goals::after_turn(&state, &rt_for_turn, &sink_for_turn).await;
 				// Settle the sessions-list index: append the
 				// `SummaryState` trailer so the next list-load reads the
 				// tail instead of re-parsing the transcript. On a
@@ -8174,6 +8226,7 @@ fn spawn_turn_loop(
 						}
 					}
 				}
+				goals::follow(&state, &rt_for_turn, &sink_for_turn, next);
 				// A job that ended while this turn failed or was stopped.
 				if result.is_err() {
 					let next = sink_for_turn.session_id().to_owned();
@@ -8261,6 +8314,10 @@ async fn publish_turn_settled(state: &CoderState, rt: &SessionRuntime, result: &
 	// Still waiting on background work: the agent isn't done — its
 	// results start another turn, and that one notifies.
 	if has_background_work(state, rt, &header.id).await {
+		return;
+	}
+	// Nor is one that goes on with its goal.
+	if result.is_ok() && goals::is_active(rt) {
 		return;
 	}
 	let outcome = match result {
@@ -8467,6 +8524,9 @@ async fn run_turn(
 	// `check` / `stop` (ADR 0102); steering is theirs alone.
 	tool_defs.push(crate::subagent::task_steer_tool_definition());
 	tool_defs.push(ask_user_tool_definition());
+	if goals::is_active(rt) {
+		tool_defs.push(crate::goal::tool_definition());
+	}
 	if !scratch {
 		tool_defs.push(crate::worktree_tool::enter_worktree_tool_definition());
 	}
@@ -9288,6 +9348,8 @@ async fn dispatch_tool_calls(
 			// `task`, before falling through to the
 			// generic registry dispatch.
 			handle_todo_write(rt, &args).await
+		} else if call.function.name == crate::goal::TOOL {
+			goals::report(state, rt, sink, &args).await
 		} else if call.function.name == crate::worktree_tool::ENTER_WORKTREE {
 			// Re-point the rest of the turn — later calls in this batch
 			// and every following round-trip — at the worktree, and
@@ -10360,10 +10422,14 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 						let label = worker_label(&state, &worker_id).await;
 						let remaining = state.coordinator_workers.read().await.attached_count(&orchestrator_id);
 						// One that waits is not done, and must not be read so.
-						let waiting = match state.runtime_for_session(&worker_id).await {
-							Some((worker, _)) => jobs::waiting_line(&worker.jobs.waited_for()),
-							None => None,
-						};
+						let worker = state.runtime_for_session(&worker_id).await.map(|(worker, _)| worker);
+						let waiting = worker
+							.as_ref()
+							.and_then(|worker| jobs::waiting_line(&worker.jobs.waited_for()));
+						// Its goal sends it back to work, and says so where it can't.
+						if waiting.is_none() && worker.is_some_and(|worker| goals::is_active(&worker)) {
+							continue;
+						}
 						let notice = match waiting {
 							Some(waiting) => format!(
 								"Worker {label} ended a turn while it has {waiting}. It goes on by itself when they end, \
@@ -11546,6 +11612,7 @@ async fn retire_one_worker(
 		if ownership.is_none_or(|(_, attached)| attached) {
 			let worker_sink = FolderEventSink::new(state.events.clone(), folder.to_string(), worker_id.to_owned());
 			jobs::cancel_all(state, &rt, &worker_sink).await;
+			goals::put_away(&rt, &worker_sink).await;
 		}
 	}
 	state
@@ -12835,6 +12902,10 @@ async fn drain_pending_steers(rt: &Arc<SessionRuntime>, sink: &FolderEventSink) 
 		let mut session = rt.session.lock().await;
 		session.persisted_records = session.persisted_records.saturating_add(1);
 	}
+	// One of them may have set it.
+	if goals::is_active(rt) {
+		goals::keep(rt).await;
+	}
 }
 
 /// Append an `Assistant` record to the JSONL of the given
@@ -13613,6 +13684,8 @@ fn emit_replay_events(out: &mut Vec<CoderEvent>, record: SessionRecord, created_
 		}
 		// The panel asks for the running jobs itself.
 		SessionRecord::Job(_) => {}
+		// Opening the chat shows the goal once.
+		SessionRecord::Goal(_) => {}
 		// Sessions-list index record — the replay doesn't render a
 		// row for it and it doesn't shape `messages`.
 		SessionRecord::SummaryState { .. } => {}
@@ -13884,6 +13957,7 @@ fn subagent_replay_inners(record: SessionRecord, created_at_ms: i64) -> Vec<Code
 		| SessionRecord::SubagentFinished { .. }
 		| SessionRecord::TurnDiff { .. }
 		| SessionRecord::Job(_)
+		| SessionRecord::Goal(_)
 		| SessionRecord::SummaryState { .. } => Vec::new(),
 	}
 }

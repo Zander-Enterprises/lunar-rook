@@ -324,6 +324,6 @@ pub(super) fn waiting_line(waited_for: &[Job]) -> Option<String> {
 	))
 }
 
-fn is_closing(rt: &SessionRuntime) -> bool {
+pub(super) fn is_closing(rt: &SessionRuntime) -> bool {
 	rt.is_closing.load(std::sync::atomic::Ordering::Relaxed)
 }

@@ -23,17 +23,17 @@ echo closed >> "$here/ends.log"
 kill $speaker
 "#;
 
-struct Stage {
-	coder: CoderHandle,
+pub(super) struct Stage {
+	pub coder: CoderHandle,
 	home: Utf8PathBuf,
-	session_id: String,
-	events: broadcast::Receiver<CoderEventEnvelope>,
+	pub session_id: String,
+	pub events: broadcast::Receiver<CoderEventEnvelope>,
 	_dirs: Vec<tempfile::TempDir>,
 }
 
 impl Stage {
 	/// A chat whose `claude` took up its first message and is at work.
-	async fn with_a_running_turn() -> Stage {
+	pub async fn with_a_running_turn() -> Stage {
 		let stage = Stage::new().await;
 		stage.coder.send("run the tests".into(), Vec::new()).await.unwrap();
 		stage.take_up("run the tests").await;
@@ -50,7 +50,7 @@ impl Stage {
 		stage
 	}
 
-	async fn new() -> Stage {
+	pub async fn new() -> Stage {
 		let (coder, home, dirs, session) = claude_workspace(PUPPET).await;
 		Stage {
 			events: coder.subscribe(),
@@ -61,12 +61,12 @@ impl Stage {
 		}
 	}
 
-	fn read(&self, name: &str) -> String {
+	pub fn read(&self, name: &str) -> String {
 		std::fs::read_to_string(self.home.join(name)).unwrap_or_default()
 	}
 
 	/// Claude's words, all at once.
-	fn say(&self, messages: &[Value]) {
+	pub fn say(&self, messages: &[Value]) {
 		let lines: String = messages.iter().map(|message| format!("{message}\n")).collect();
 		let mut pipe = std::fs::OpenOptions::new()
 			.write(true)
@@ -76,7 +76,7 @@ impl Stage {
 	}
 
 	/// Waits until `claude` was sent a line with `text` in it.
-	async fn hears(&self, text: &str) -> Value {
+	pub async fn hears(&self, text: &str) -> Value {
 		for _ in 0..200 {
 			let log = self.read("stdin.log");
 			if let Some(line) = log.lines().rev().find(|line| line.contains(text)) {
@@ -88,13 +88,13 @@ impl Stage {
 	}
 
 	/// Has it say that it took up the message with `text` in it.
-	async fn take_up(&self, text: &str) {
+	pub async fn take_up(&self, text: &str) {
 		let mut message = self.hears(text).await;
 		message["isReplay"] = json!(true);
 		self.say(&[message]);
 	}
 
-	async fn turn_ends(&mut self) -> Vec<CoderEvent> {
+	pub async fn turn_ends(&mut self) -> Vec<CoderEvent> {
 		let seen = wait_for(&mut self.events, |event| {
 			matches!(
 				event,
@@ -117,7 +117,7 @@ impl Stage {
 		panic!("the turn never ended");
 	}
 
-	async fn rt(&self) -> Arc<SessionRuntime> {
+	pub async fn rt(&self) -> Arc<SessionRuntime> {
 		self
 			.coder
 			.state
@@ -164,7 +164,7 @@ impl Stage {
 	}
 }
 
-fn state_of(state: &str) -> Value {
+pub(super) fn state_of(state: &str) -> Value {
 	json!({ "type": "system", "subtype": "session_state_changed", "state": state })
 }
 
@@ -174,7 +174,7 @@ fn background(ids: &[&str]) -> Value {
 }
 
 /// The messages with which a background command starts.
-fn starts(id: &str) -> Vec<Value> {
+pub(super) fn starts(id: &str) -> Vec<Value> {
 	let call = format!("call-{id}");
 	vec![
 		json!({ "type": "assistant", "message": { "id": format!("m-{id}"), "content": [{
@@ -191,7 +191,7 @@ fn starts(id: &str) -> Vec<Value> {
 }
 
 /// An answer, and the end of its turn.
-fn answers(text: &str) -> Vec<Value> {
+pub(super) fn answers(text: &str) -> Vec<Value> {
 	let id = format!("m-{text}");
 	vec![
 		json!({ "type": "assistant", "message": { "id": id, "content": [{ "type": "text", "text": text }] } }),
@@ -205,7 +205,7 @@ fn ends(id: &str, status: &str, summary: &str) -> Value {
 }
 
 /// What Claude says when its only job is done and it goes on by itself.
-fn goes_on_after(id: &str, status: &str, summary: &str, text: &str) -> Vec<Value> {
+pub(super) fn goes_on_after(id: &str, status: &str, summary: &str, text: &str) -> Vec<Value> {
 	let mut messages = vec![ends(id, status, summary), background(&[]), state_of("running")];
 	messages.extend(answers(text));
 	messages
@@ -874,7 +874,7 @@ async fn a_real_agent_comes_back(
 	eprintln!("kept: {:?}", jobs[0]);
 }
 
-fn real_provider(
+pub(super) fn real_provider(
 	kind: moon_protocol::coder_models::ProviderKind,
 	base_url: &str,
 	model: &str,

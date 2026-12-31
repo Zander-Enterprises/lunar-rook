@@ -60,6 +60,7 @@
 	import CoderLaterNotes from './CoderLaterNotes.svelte';
 	import GraphUseMeter from './GraphUseMeter.svelte';
 	import PlanUsageMeter from './PlanUsageMeter.svelte';
+	import CoderGoalStrip from './CoderGoalStrip.svelte';
 	import CoderPlanStrip from './CoderPlanStrip.svelte';
 	import SessionRenameInput from './SessionRenameInput.svelte';
 	import ContextMenu from './ContextMenu.svelte';
@@ -1435,7 +1436,10 @@
 	// needs no input-handler bookkeeping. A draft whose leading `/`
 	// resolves to no known command falls through to a normal send —
 	// prose that happens to start with `/` still goes to the model.
-	type SlashCommand = { name: 'attach' | 'detach'; hint: string };
+	type SlashCommand = { name: 'attach' | 'detach' | 'goal'; hint: string };
+	// `/goal <text>` is sent as it is: the core reads it, so that it works
+	// from every place a message can come from (ADR 0178).
+	const GOAL_COMMAND: SlashCommand = { name: 'goal', hint: 'Keep the agent at work until this is met' };
 	// A session that is someone's worker has no workers of its own
 	// (ADR 0125): there `/attach` isn't offered and `/detach` drops
 	// the session itself. Anywhere else `/attach` takes a session as
@@ -1443,9 +1447,9 @@
 	const visibleIsWorker = $derived(workerLink === 'attached');
 	const slashCommands = $derived.by((): SlashCommand[] => {
 		if (visibleIsWorker) {
-			return [{ name: 'detach', hint: 'Disconnect this session from its coordinator' }];
+			return [GOAL_COMMAND, { name: 'detach', hint: 'Disconnect this session from its coordinator' }];
 		}
-		const cmds: SlashCommand[] = [{ name: 'attach', hint: 'Attach a session to this one as a worker' }];
+		const cmds: SlashCommand[] = [GOAL_COMMAND, { name: 'attach', hint: 'Attach a session to this one as a worker' }];
 		if ((fleet?.length ?? 0) > 0) {
 			cmds.push({ name: 'detach', hint: 'Disconnect one of your workers' });
 		}
@@ -3269,6 +3273,7 @@
 		<div class="composer">
 			<ActivityLine />
 			<WorkerPermissions />
+			<CoderGoalStrip />
 			<CoderPlanStrip />
 			<CoderLaterNotes />
 			{#if coder.hasBackgroundWork || coder.runningWorkers.length > 0}

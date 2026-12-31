@@ -372,6 +372,9 @@ pub enum CoderEvent {
 	/// match without recomputing slugs.
 	FolderSummaryReady { folder: String, description: String },
 
+	/// The chat's goal as it is now, `None` when it has none (ADR 0178).
+	GoalChanged { goal: Option<crate::goal::Goal> },
+
 	/// The user's message asked to remember something (ADR 0155): the note
 	/// saved, or why it wasn't, which doesn't repeat the text.
 	Remembered {

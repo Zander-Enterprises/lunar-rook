@@ -32,6 +32,7 @@ import { subscribe, type Unsubscribe } from './transport';
 import { SvelteMap } from 'svelte/reactivity';
 import { endedBackground, type BackgroundStatus } from './backgroundResult';
 import { ipc } from './ipc';
+import { asTyped, REMOVE_GOAL, removesGoal } from './goal';
 import {
 	formatError,
 	type CoderEvent,
@@ -59,6 +60,7 @@ import {
 	type ProviderProbeResult,
 	type RouterModel,
 	type SubagentMode,
+	type CoderGoal,
 } from './protocol';
 import { frontendLog } from './logs.svelte';
 
@@ -490,6 +492,8 @@ class SessionViewState {
 	 *  replay because `tool_result` events are re-emitted as part
 	 *  of the replay stream. */
 	todos = $state<TodoItem[]>([]);
+	/** What the chat works towards (ADR 0178). A replay carries it. */
+	goal = $state<CoderGoal | null>(null);
 	/** True while the runner is replaying a reopened session
 	 *  (`session_loaded` → ... → `turn_complete`). Used to gate
 	 *  the sessions-list re-sort on `user_message`: a live `send`
@@ -1897,6 +1901,10 @@ export class CoderPanelState {
 		return this.currentSession.todos;
 	}
 
+	get goal(): CoderGoal | null {
+		return this.currentSession.goal;
+	}
+
 	/** Counter the panel `$effect`s on to refocus the composer
 	 *  after we mutate it programmatically (e.g. attaching a
 	 *  selection from the editor via Ctrl+L). Increment to
@@ -2562,6 +2570,7 @@ export class CoderPanelState {
 		session.tokenUsage = null;
 		session.compaction = null;
 		session.todos = [];
+		session.goal = null;
 		// Keep the created summary as the bucket's active summary. The
 		// on-disk session list won't include this session until its
 		// first turn persists it (ADR 0028), so this is the only
@@ -3290,6 +3299,12 @@ export class CoderPanelState {
 		if (text.length === 0 && attachments.length === 0) {
 			return;
 		}
+		// It starts no turn, so it must not look like one.
+		if (removesGoal(text)) {
+			this.draft = '';
+			await this.removeGoal();
+			return;
+		}
 		// Consume a prepared edit-and-resend: the destructive
 		// truncation happens here, at the moment the user commits,
 		// not when they clicked "edit". A failure leaves the
@@ -3366,6 +3381,15 @@ export class CoderPanelState {
 		}
 	}
 
+	/** Takes the visible chat's goal away. Its running turn goes on. */
+	async removeGoal(): Promise<void> {
+		try {
+			await ipc.coder.send(REMOVE_GOAL, [], this.current.visibleSessionId);
+		} catch (err) {
+			this.#onNotice?.(formatError(err));
+		}
+	}
+
 	/** Map a user row's stable id to its 0-based ordinal among
 	 *  the transcript's user messages — the anchor the backend's
 	 *  `coder_revert_to_message` expects. Counts only non-queued
@@ -3434,7 +3458,7 @@ export class CoderPanelState {
 			if (!row || row.kind !== 'user') {
 				return;
 			}
-			this.draft = stripBackendContext(row.text);
+			this.draft = asTyped(stripBackendContext(row.text));
 			this.attachments = [
 				...this.attachments,
 				...row.images.map(
@@ -3834,7 +3858,7 @@ export class CoderPanelState {
 			return null;
 		}
 		this.rows = this.rows.filter((row) => !(row.kind === 'user' && row.id === id));
-		return popped;
+		return { ...popped, text: asTyped(popped.text) };
 	}
 
 	/** Put a queued message back into the composer. `false` when it had
@@ -4320,6 +4344,9 @@ export class CoderPanelState {
 				this.backgroundVersion += 1;
 				return;
 			}
+			case 'goal_changed':
+				session.goal = event.goal;
+				return;
 			case 'background_process_exited': {
 				// Live-only settlement notice for a detached `bash`
 				// process (ADR 0034): natural exit, `stop`

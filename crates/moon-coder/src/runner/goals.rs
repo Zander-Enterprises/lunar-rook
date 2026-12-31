@@ -1,0 +1,498 @@
+//! Keeps a chat at work until its goal is met
+//! ([ADR 0178](../../../../specs/decisions/0178-goals.md)).
+
+use std::sync::atomic::Ordering;
+use std::sync::Weak;
+use std::time::Duration;
+
+use super::*;
+use crate::goal::{self, Command, Goal, GoalStatus};
+use crate::jobs::Job;
+use moon_protocol::git::{GitFileStatus, GitStatusEntry};
+
+/// How often a chat that waits is looked at. No model is asked for this.
+const CHECK: Duration = match cfg!(test) {
+	true => Duration::from_millis(50),
+	false => Duration::from_secs(60),
+};
+
+/// How long a chat waits before its agent is asked to look at what it waits for.
+const LONG_WAIT: Duration = match cfg!(test) {
+	true => Duration::from_secs(2),
+	false => Duration::from_secs(30 * 60),
+};
+
+const STOPPED: &str = "The agent was stopped.";
+
+/// Untracked files whose changes are looked at. There may be very many.
+const MAX_UNTRACKED: usize = 200;
+
+/// What became of a user's message that may be about a goal.
+pub(super) enum Heard {
+	/// The message to send, reworded when it sets a goal.
+	Send(String),
+	/// It took the goal away. There is nothing for the agent to do.
+	Removed,
+}
+
+fn change<T>(rt: &SessionRuntime, act: impl FnOnce(&mut Option<Goal>) -> T) -> T {
+	act(&mut rt.goal.lock().unwrap_or_else(|err| err.into_inner()))
+}
+
+pub(super) fn of(rt: &SessionRuntime) -> Option<Goal> {
+	change(rt, |goal| goal.clone())
+}
+
+pub(super) fn is_active(rt: &SessionRuntime) -> bool {
+	change(rt, |goal| goal.as_ref().is_some_and(Goal::is_active))
+}
+
+/// Puts back the goal read from the chat's file.
+pub(super) fn restore(rt: &SessionRuntime, goal: Option<Goal>) {
+	change(rt, |known| *known = goal);
+}
+
+/// Writes the goal to the chat's file. A chat without one yet gets it with its
+/// first message.
+pub(super) async fn keep(rt: &SessionRuntime) {
+	let (dir, header) = {
+		let session = rt.session.lock().await;
+		(session.session_dir.clone(), session.header.clone())
+	};
+	let Some(dir) = dir else {
+		return;
+	};
+	if let Err(err) = sessions::append_record(&dir, &header, &SessionRecord::Goal(of(rt))).await {
+		tracing::warn!(error = %err, "could not record a chat's goal");
+	}
+}
+
+/// Records the goal as it is now and shows it in the panel.
+async fn changed(rt: &SessionRuntime, sink: &FolderEventSink) {
+	keep(rt).await;
+	sink.send(CoderEvent::GoalChanged { goal: of(rt) });
+}
+
+/// Takes in a message of the user's: `/goal` sets or removes a goal, and any
+/// other message goes on with one that rested. The caller records the goal after
+/// the message, so that rewinding to before the message takes it back too.
+pub(super) async fn hear(state: &CoderState, rt: &SessionRuntime, sink: &FolderEventSink, message: String) -> Heard {
+	// Canopy's chat only oversees others; it has no work of its own.
+	if state.overseer.get().is_some() {
+		return Heard::Send(message);
+	}
+	let message = match goal::command(&message) {
+		Some(Command::Set(text)) => {
+			change(rt, |goal| *goal = Some(Goal::new(&text)));
+			goal::opening(&text)
+		}
+		Some(Command::Remove) => {
+			if change(rt, Option::take).is_some() {
+				changed(rt, sink).await;
+			}
+			return Heard::Removed;
+		}
+		None => {
+			if !change(rt, |goal| goal.as_mut().is_some_and(Goal::resume)) {
+				return Heard::Send(message);
+			}
+			message
+		}
+	};
+	sink.send(CoderEvent::GoalChanged { goal: of(rt) });
+	Heard::Send(message)
+}
+
+/// Rests the goal when the turn that ends was stopped or failed. The caller
+/// holds the turn's lock and clears the turn next, so that a message the user
+/// sends right after finds the goal at rest and goes on with it.
+pub(super) fn settle(rt: &SessionRuntime, result: &Result<(), CoderError>, was_stopped: bool) {
+	// Rook ends the turn when it closes. The goal is still the user's wish.
+	if jobs::is_closing(rt) {
+		return;
+	}
+	let (status, note) = match result {
+		Ok(()) if !was_stopped => return,
+		Ok(()) | Err(CoderError::Aborted) => (GoalStatus::Paused, STOPPED.to_owned()),
+		Err(err) => (GoalStatus::Stuck, format!("A turn failed: {err}")),
+	};
+	change(rt, |goal| {
+		if let Some(goal) = goal.as_mut().filter(|goal| goal.is_active()) {
+			goal.rest(status, note);
+		}
+	});
+}
+
+/// What the end of a turn means for the goal.
+pub(super) enum Next {
+	/// Nothing to do: no goal, or it rests.
+	Rest,
+	/// The chat is woken when its background work ends.
+	Wait,
+	/// Send this to the agent.
+	GoOn(String),
+}
+
+/// Decides how a chat with a goal goes on after a turn, which [`settle`] has
+/// seen before.
+pub(super) async fn after_turn(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &FolderEventSink) -> Next {
+	if jobs::is_closing(rt) {
+		return Next::Rest;
+	}
+	let Some(goal) = of(rt) else {
+		return Next::Rest;
+	};
+	if matches!(goal.status, GoalStatus::Paused | GoalStatus::Stuck) {
+		changed(rt, sink).await;
+	}
+	// The end of a newer turn decides for itself.
+	if !goal.is_active() || is_at_work(rt).await {
+		return Next::Rest;
+	}
+	if !waited_for(state, rt, sink.session_id()).await.is_empty() {
+		return Next::Wait;
+	}
+	let work = state_of_the_work(state, rt, sink).await;
+	let goes_on = change(rt, |goal| goal.as_mut().is_some_and(|goal| goal.ended_a_turn(work)));
+	let Some(goal) = of(rt) else {
+		return Next::Rest;
+	};
+	if goes_on {
+		changed(rt, sink).await;
+		return Next::GoOn(goal::reminder(&goal));
+	}
+	give_up(state, rt, sink).await;
+	Next::Rest
+}
+
+/// Carries out what [`after_turn`] decided, once the turn is settled.
+pub(super) fn follow(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &FolderEventSink, next: Next) {
+	let (state, sink) = (state.clone(), sink.clone());
+	match next {
+		Next::Rest => {}
+		Next::GoOn(text) => {
+			let rt = rt.clone();
+			tokio::spawn(async move { say(&state, &rt, &sink, text).await });
+		}
+		Next::Wait => {
+			let watch = rt.goal_watch.fetch_add(1, Ordering::Relaxed) + 1;
+			// Weak: a chat that is closed is not kept for this.
+			tokio::spawn(watch_over(state, Arc::downgrade(rt), sink, watch));
+		}
+	}
+}
+
+/// Looks after a chat that waits. What it waits for wakes it, but not all of it
+/// does: a worker or a sub-agent that the user stops says nothing.
+async fn watch_over(state: Arc<CoderState>, rt: Weak<SessionRuntime>, sink: FolderEventSink, watch: u64) {
+	let started = tokio::time::Instant::now();
+	let mut was_idle = false;
+	loop {
+		tokio::time::sleep(CHECK).await;
+		let Some(rt) = rt.upgrade() else {
+			return;
+		};
+		// The end of a later turn has set a watch of its own.
+		if !may_go_on(&rt).await || rt.goal_watch.load(Ordering::Relaxed) != watch {
+			return;
+		}
+		if is_at_work(&rt).await {
+			was_idle = false;
+			continue;
+		}
+		let waited_for = waited_for(&state, &rt, sink.session_id()).await;
+		if !waited_for.is_empty() {
+			was_idle = false;
+			if started.elapsed() < LONG_WAIT {
+				continue;
+			}
+			return ask_about(&state, &rt, &sink, &waited_for).await;
+		}
+		// Twice, since news of what just ended may be on its way.
+		if was_idle {
+			if let Some(goal) = of(&rt) {
+				say(&state, &rt, &sink, goal::reminder(&goal)).await;
+			}
+			return;
+		}
+		was_idle = true;
+	}
+}
+
+/// Asks the agent whether what it has long waited for gets on.
+async fn ask_about(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sink: &FolderEventSink, waited_for: &[String]) {
+	let asks = change(rt, |goal| goal.as_mut().is_some_and(Goal::asks_again));
+	let Some(goal) = of(rt) else {
+		return;
+	};
+	if !asks {
+		return give_up(state, rt, sink).await;
+	}
+	keep(rt).await;
+	say(state, rt, sink, goal::still_waiting(&goal, waited_for)).await;
+}
+
+async fn is_at_work(rt: &SessionRuntime) -> bool {
+	rt.turn.lock().await.cancel.is_some()
+}
+
+async fn may_go_on(rt: &SessionRuntime) -> bool {
+	is_active(rt) && !jobs::is_closing(rt) && !rt.session.lock().await.header.archived
+}
+
+/// Sends the agent a message of Rook's, unless it is at work by now or may not
+/// go on.
+async fn say(state: &Arc<CoderState>, rt: &SessionRuntime, sink: &FolderEventSink, text: String) {
+	if !is_at_work(rt).await && may_go_on(rt).await {
+		jobs::wake(state, sink.session_id(), text).await;
+	}
+}
+
+/// The agent was stopped, or what it waited for, while no turn ran.
+pub(super) async fn pause(rt: &SessionRuntime, sink: &FolderEventSink) {
+	if is_active(rt) && !is_at_work(rt).await {
+		rest(rt, sink, GoalStatus::Paused, STOPPED).await;
+	}
+}
+
+/// The chat was put away. Nothing may start it again but a message.
+pub(super) async fn put_away(rt: &SessionRuntime, sink: &FolderEventSink) {
+	if is_active(rt) {
+		rest(rt, sink, GoalStatus::Paused, "The chat was closed.").await;
+	}
+}
+
+async fn rest(rt: &SessionRuntime, sink: &FolderEventSink, status: GoalStatus, note: &str) {
+	change(rt, |goal| {
+		if let Some(goal) = goal {
+			goal.rest(status, note);
+		}
+	});
+	changed(rt, sink).await;
+}
+
+/// Tells of a goal that is stuck by now: the user, and the coordinator, which
+/// hears nothing of a worker that is sent back to work.
+async fn give_up(state: &Arc<CoderState>, rt: &SessionRuntime, sink: &FolderEventSink) {
+	changed(rt, sink).await;
+	let note = of(rt).map(|goal| goal.note).unwrap_or_default();
+	call_the_user(state, rt, &format!("Rook stopped working on the goal. {note}")).await;
+	let worker = sink.session_id();
+	let coordinator = {
+		let workers = state.coordinator_workers.read().await;
+		workers.orchestrator_of(worker).map(str::to_owned)
+	};
+	if let Some(coordinator) = coordinator {
+		let label = worker_label(state, worker).await;
+		let notice = format!(
+			"Worker {label} stopped short of its goal and is not working on: {note}\n\
+			 Tell the user, or carry on another way."
+		);
+		jobs::wake(state, &coordinator, notice).await;
+	}
+}
+
+/// Tells the user that the agent can't go on without them.
+async fn call_the_user(state: &CoderState, rt: &SessionRuntime, question: &str) {
+	publish_needs_input(state, rt, &json!({ "questions": [{ "question": question }] })).await;
+}
+
+/// The jobs that the chat waits for, but for those that never end.
+fn jobs_waited_for(rt: &SessionRuntime) -> Vec<Job> {
+	let servers = change(rt, |goal| goal.as_ref().map(|goal| goal.servers.clone())).unwrap_or_default();
+	let mut jobs = rt.jobs.waited_for();
+	jobs.retain(|job| !servers.contains(&job.id));
+	jobs
+}
+
+/// What will bring the chat back by itself: jobs, sub-agents and workers at work.
+async fn waited_for(state: &Arc<CoderState>, rt: &SessionRuntime, session_id: &str) -> Vec<String> {
+	let mut found: Vec<String> = jobs_waited_for(rt).into_iter().map(|job| job.command).collect();
+	if sub_agents(state, session_id).await.running > 0 {
+		found.push("a sub-agent".to_owned());
+	}
+	for (worker, worker_rt) in attached_workers(state, session_id).await {
+		let is_busy = is_at_work(&worker_rt).await
+			|| may_go_on(&worker_rt).await
+			|| !worker_rt.jobs.waited_for().is_empty()
+			|| sub_agents(state, &worker).await.running > 0;
+		if is_busy {
+			found.push(format!("worker {}", worker_label(state, &worker).await));
+		}
+	}
+	found
+}
+
+struct SubAgents {
+	running: usize,
+	ended: usize,
+}
+
+async fn sub_agents(state: &CoderState, session_id: &str) -> SubAgents {
+	let entries = state.detached_tasks.read().await.entries_of(session_id);
+	let mut found = SubAgents { running: 0, ended: 0 };
+	for entry in entries {
+		match entry.finish.lock().await.is_none() {
+			true => found.running += 1,
+			false => found.ended += 1,
+		}
+	}
+	found
+}
+
+async fn attached_workers(state: &CoderState, session_id: &str) -> Vec<(String, Arc<SessionRuntime>)> {
+	let workers = state.coordinator_workers.read().await.workers_of(session_id);
+	let mut mounted = Vec::new();
+	for (worker, attached) in workers {
+		if !attached {
+			continue;
+		}
+		if let Some((worker_rt, _)) = state.runtime_for_session(&worker).await {
+			mounted.push((worker, worker_rt));
+		}
+	}
+	mounted
+}
+
+/// The checkout the chat works in.
+async fn checkout(state: &CoderState, rt: &SessionRuntime, folder: &str) -> Option<Arc<WorkspaceFolderEntry>> {
+	let worktree = rt.session.lock().await.header.worktree_root.clone();
+	state.folder_entry_for(worktree.as_deref().unwrap_or(folder)).await
+}
+
+/// Files with changes that git would commit.
+async fn changed_files(checkout: &WorkspaceFolderEntry) -> Vec<GitStatusEntry> {
+	let mut files = checkout.host.git_status_entries(&[]).await.unwrap_or_default();
+	files.retain(|file| file.status != GitFileStatus::Ignored);
+	files
+}
+
+/// Changes with every commit, file change, and job, sub-agent or worker that
+/// gets on. Without git, which would tell of the files, every tool call counts.
+async fn state_of_the_work(state: &CoderState, rt: &SessionRuntime, sink: &FolderEventSink) -> String {
+	let jobs = rt.jobs.matching(|job| job.status.is_final()).len();
+	let sub_agents = sub_agents(state, sink.session_id()).await.ended;
+	let mut workers = Vec::new();
+	for (_, worker) in attached_workers(state, sink.session_id()).await {
+		workers.push(worker.session.lock().await.messages.len());
+	}
+	workers.sort_unstable();
+	let others = format!("{jobs} {sub_agents} {workers:?}");
+	let Some(checkout) = checkout(state, rt, &sink.folder).await else {
+		return format!("{others} {}", tool_calls(rt).await);
+	};
+	let head = checkout.host.git_branch().await.unwrap_or_default().head_short_sha;
+	// Holds the content of tracked files, but not of the others.
+	let tracked = checkout.host.git_snapshot_baseline().await.ok().flatten();
+	let files = changed_files(&checkout).await;
+	if head.is_none() && files.is_empty() {
+		return format!("{others} {}", tool_calls(rt).await);
+	}
+	let mut untracked = Vec::new();
+	let new = files.iter().filter(|file| file.status == GitFileStatus::Untracked);
+	for file in new.take(MAX_UNTRACKED) {
+		untracked.push(checkout.host.stat(Utf8Path::new(&file.path)).await.ok());
+	}
+	format!("{others} {head:?} {tracked:?} {files:?} {untracked:?}")
+}
+
+async fn tool_calls(rt: &SessionRuntime) -> usize {
+	let session = rt.session.lock().await;
+	let is_call = |message: &&ChatMessage| matches!(message, ChatMessage::Tool { .. });
+	session.messages.iter().filter(is_call).count()
+}
+
+/// What speaks against the goal being met. Only a chat's own worktree is looked
+/// at: the main checkout may hold work of the user's.
+async fn loose_ends(state: &CoderState, rt: &SessionRuntime, folder: &str) -> Vec<String> {
+	let mut found: Vec<String> = jobs_waited_for(rt)
+		.into_iter()
+		.map(|job| format!("still running: {}", job.command))
+		.collect();
+	if rt.session.lock().await.header.worktree_root.is_none() {
+		return found;
+	}
+	let Some(checkout) = checkout(state, rt, folder).await else {
+		return found;
+	};
+	let changed = changed_files(&checkout).await.len();
+	if changed > 0 {
+		found.push(format!("{changed} changed file(s) are not committed"));
+	}
+	let branch = checkout.host.git_branch().await.unwrap_or_default();
+	if !branch.has_upstream {
+		found.push("the branch has no upstream, so it may not be pushed (`git push -u` sets one)".to_owned());
+	} else if branch.ahead > 0 {
+		found.push(format!("{} commit(s) are not pushed", branch.ahead));
+	}
+	found
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Verdict {
+	Done,
+	Blocked,
+	StopWaiting,
+}
+
+#[derive(serde::Deserialize)]
+struct Report {
+	status: Verdict,
+	note: String,
+	#[serde(default)]
+	left: String,
+}
+
+/// Runs `report_goal`.
+pub(super) async fn report(
+	state: &CoderState,
+	rt: &SessionRuntime,
+	sink: &FolderEventSink,
+	args: &Value,
+) -> Result<Value, CoderError> {
+	let report: Report =
+		serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args(goal::TOOL, err.to_string()))?;
+	let note = report.note.trim();
+	if note.is_empty() {
+		return Err(CoderError::invalid_args(goal::TOOL, "`note` is empty"));
+	}
+	if !is_active(rt) {
+		return Err(CoderError::tool_failed(
+			goal::TOOL,
+			"this chat has no goal that is worked on",
+		));
+	}
+	if let Verdict::Blocked = report.status {
+		rest(rt, sink, GoalStatus::Blocked, note).await;
+		call_the_user(state, rt, note).await;
+		return Ok(json!({ "goal": "blocked", "next": "End your turn. The user is told." }));
+	}
+	if let Verdict::StopWaiting = report.status {
+		let running = rt.jobs.waited_for().into_iter().map(|job| job.id);
+		change(rt, |goal| {
+			if let Some(goal) = goal {
+				goal.servers.extend(running);
+			}
+		});
+		keep(rt).await;
+		return Ok(json!({ "goal": "active", "next": "Go on with the goal." }));
+	}
+	let left = report.left.trim();
+	let found = loose_ends(state, rt, &sink.folder).await;
+	if !found.is_empty() && left.is_empty() {
+		return Err(CoderError::tool_failed(
+			goal::TOOL,
+			format!(
+				"not done yet: {}. Finish that. If it is meant to stay so, call again and explain it in `left`.",
+				found.join("; ")
+			),
+		));
+	}
+	let note = match found.is_empty() {
+		true => note.to_owned(),
+		false => format!("{note}\nLeft as it is ({}): {left}", found.join("; ")),
+	};
+	rest(rt, sink, GoalStatus::Done, &note).await;
+	Ok(json!({ "goal": "done" }))
+}

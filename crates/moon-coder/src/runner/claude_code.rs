@@ -746,6 +746,7 @@ async fn answer_control_request(
 	if request.get("subtype").and_then(Value::as_str) == Some("mcp_message") {
 		if let Some(reply) = claude_tools::answer(
 			state,
+			rt,
 			sink,
 			&sink.chat(folder, rt.graph_files()),
 			&owner_asker(state, rt, sink),

@@ -17,7 +17,8 @@ use tokio_util::sync::CancellationToken;
 use super::claude_code::{
 	collect_stderr, earlier_conversation, persist_header, unanswered_user_messages, TurnTranslator,
 };
-use super::graph_mcp::GraphServer;
+use super::goals;
+use super::graph_mcp::{GraphServer, Served};
 use super::{
 	drain_pending_steers, read_agent_rules, read_personal_instructions, session_routing_path, CoderState,
 	FolderEventSink, SessionRuntime,
@@ -268,7 +269,15 @@ pub(super) async fn run_opencode_turn(
 	place
 		.make(&model.config(), &instructions)
 		.map_err(|err| CoderError::Internal(format!("no place for OpenCode's files: {err}")))?;
-	let graph = graph_server(state, &folder, &routing_path, sink.chat(&folder, rt.graph_files())).await;
+	let graph = graph_server(
+		state,
+		rt,
+		sink,
+		&folder,
+		&routing_path,
+		sink.chat(&folder, rt.graph_files()),
+	)
+	.await;
 	let mut child = start(state, &folder, &place).await?;
 	let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
 		return Err(CoderError::Internal("opencode: no pipe to it".into()));
@@ -324,18 +333,29 @@ pub(super) async fn run_opencode_turn(
 
 const ENDED: &str = "opencode ended";
 
-/// The server that gives OpenCode `code_graph`; none for a chat without a
-/// project, where the tool could only fail.
+/// The server that gives OpenCode Rook's tools; none for a chat that would get
+/// no tool from it. Without a project, `code_graph` could only fail.
 async fn graph_server(
 	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
 	folder: &Arc<WorkspaceFolderEntry>,
 	routing_path: &Utf8Path,
 	chat: Chat,
 ) -> Option<GraphServer> {
-	if is_scratch_root(routing_path).await {
+	let has_project = !is_scratch_root(routing_path).await;
+	if !has_project && !goals::is_active(rt) {
 		return None;
 	}
-	match GraphServer::start(state.clone(), folder.clone(), chat).await {
+	let served = Served {
+		has_project,
+		state: state.clone(),
+		rt: rt.clone(),
+		sink: sink.clone(),
+		folder: folder.clone(),
+		chat,
+	};
+	match GraphServer::start(served).await {
 		Ok(server) => Some(server),
 		Err(err) => {
 			tracing::warn!(%err, "OpenCode goes without code_graph: its server did not start");

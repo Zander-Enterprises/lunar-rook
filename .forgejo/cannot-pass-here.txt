@@ -1,0 +1,48 @@
+# Tests that cannot pass in the server's job container (see judge-tests.sh).
+# Each line is a test program and a test. A change here needs a reason.
+
+# The container forbids what the sandbox (`bwrap`) is made of. These fail.
+escapes a_folder_without_a_repository_doesnt_get_one_from_an_agent
+escapes a_project_folder_made_into_a_repository_itself_starts_nothing
+escapes a_repository_cant_be_given_other_settings
+escapes a_repository_led_to_other_settings_before_runs_no_command
+escapes a_repository_nested_in_the_project_starts_nothing
+escapes a_worktree_inside_the_project_cant_be_led_elsewhere_from_the_project
+escapes a_worktree_keeps_the_settings_of_its_repository
+escapes files_that_settings_name_in_the_project_are_locked
+escapes settings_of_one_worktree_cant_be_made_where_git_reads_them
+escapes settings_that_name_what_isnt_there_leave_the_repository_whole
+escapes work_goes_on_in_a_project_and_all_its_worktrees_at_once
+moon_coder runner::claude_code::tests::claudes_commands_run_in_the_sandbox_unless_it_asks_for_the_pc
+moon_coder tools::tests::terminals::a_stopped_command_ends_inside_the_sandbox_too
+moon_coder tools::tests::terminals::bash_runs_in_the_sandbox_without_a_question
+moon_coder tools::tests::terminals::files_in_tmp_are_the_sandboxs_own_and_need_no_question
+moon_sandbox tests::a_command_works_in_the_project_and_its_changes_stay
+moon_sandbox tests::a_locked_name_that_is_a_link_shows_nothing_of_where_it_leads
+moon_sandbox tests::a_missing_hooks_folder_is_made_first_and_locked
+moon_sandbox tests::an_offline_job_reaches_no_server
+moon_sandbox tests::a_readable_folder_can_be_read_and_not_changed
+moon_sandbox tests::a_worktree_brings_its_repository_with_hooks_locked
+moon_sandbox tests::a_worktree_file_that_names_another_folder_brings_nothing
+moon_sandbox tests::a_worktree_inside_its_project_can_be_worked_in
+moon_sandbox tests::git_knows_who_the_owner_is
+moon_sandbox tests::the_apps_environment_and_processes_stay_outside
+moon_sandbox tests::the_home_and_temporary_folders_are_kept_between_commands
+moon_sandbox tests::the_owners_other_files_are_not_there
+moon_sandbox tests::the_shell_line_runs_the_same_sandbox
+moon_sandbox tests::what_starts_programs_on_the_pc_cant_be_changed
+
+# Need the sandbox and `uv`. Return early.
+moon_coder runner::claude_code::tests::a_claude_chat_in_a_worktree_is_answered_from_the_worktree
+moon_coder runner::claude_code::tests::a_claude_chats_lookups_searches_and_reads_are_counted
+
+# Need OpenCode, which is not installed, and the sandbox. Return early.
+moon_coder runner::opencode::tests::a_file_agents_take_orders_from_is_changed_only_after_a_yes_and_the_answer_goes_on
+moon_coder runner::opencode::tests::a_file_it_could_not_see_is_never_replaced
+moon_coder runner::opencode::tests::a_file_outside_the_project_is_asked_about_and_never_written_by_opencode
+moon_coder runner::opencode::tests::a_message_sent_while_it_answers_is_answered_next_and_the_turn_ends
+moon_coder runner::opencode::tests::an_opencode_chats_searches_and_reads_are_counted
+moon_coder runner::opencode::tests::a_projects_own_opencode_settings_start_nothing
+moon_coder runner::opencode::tests::a_rewound_chat_starts_anew_and_a_deleted_one_leaves_no_copy
+moon_coder runner::opencode::tests::it_can_call_code_graph_and_is_told_to_use_it_first
+moon_coder runner::opencode::tests::it_works_in_the_project_without_asking_and_goes_on_in_the_same_session

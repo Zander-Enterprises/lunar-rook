@@ -20,6 +20,9 @@ env:
   # Outside root's home, so that the unprivileged user can use them.
   CARGO_HOME: /opt/cargo
   RUSTUP_HOME: /opt/rustup
+  # Worktrees need 2.48 and Debian 12 has 2.39. The sum is from kernel.org.
+  GIT_VERSION: 2.51.3
+  GIT_SHA256: 8e6ff1adf702c26e75de1846498d00575ff7e9919305b38b4e27c5514062b13d
 
 jobs:
   check:
@@ -49,19 +52,23 @@ jobs:
         id: setup
         run: |
           bash .forgejo/install-tools.sh
-          apt-get install -y -qq --no-install-recommends bubblewrap > /dev/null
+          apt-get install -y -qq --no-install-recommends \
+            bubblewrap tini libcurl4-openssl-dev zlib1g-dev > /dev/null
+          bash .forgejo/install-git.sh
           "$CARGO_HOME/bin/rustup" component add rustfmt clippy
           useradd --create-home --shell /bin/bash ci
           chown -R ci:ci . "$CARGO_HOME" "$RUSTUP_HOME"
           # A clean environment, so no runner token reaches the code under test.
+          # `tini` clears away ended processes, which this container's first
+          # process does not. One test at a time, so a skip has a name.
           cat > /usr/local/bin/as-ci <<SCRIPT
           #!/bin/sh
-          exec setpriv --reuid=ci --regid=ci --init-groups env -i \\
+          exec tini -s -- setpriv --reuid=ci --regid=ci --init-groups env -i \\
             HOME=/home/ci PATH="$CARGO_HOME/bin:$PATH" LANG=C.UTF-8 CI=true \\
             CARGO_HOME="$CARGO_HOME" RUSTUP_HOME="$RUSTUP_HOME" \\
             CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never \\
             CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \\
-            RUST_TEST_NOCAPTURE=1 "\$@"
+            RUST_TEST_NOCAPTURE=1 RUST_TEST_THREADS=1 "\$@"
           SCRIPT
           chmod 755 /usr/local/bin/as-ci
           as-ci bun install --frozen-lockfile
@@ -91,38 +98,12 @@ jobs:
           echo "COMMIT $GITHUB_SHA"
           as-ci bun run check
 
-      # `--no-fail-fast` lands on the last command, `cargo test`.
+      # `--no-fail-fast` lands on the last command, `cargo test`. The script
+      # decides, since some tests cannot pass in this container.
       - name: Test
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
-          set -o pipefail
           echo "COMMIT $GITHUB_SHA"
-          failed=0
-          as-ci bun run test --no-fail-fast 2>&1 | tee /tmp/test.log || failed=1
-          grep -q 'Running unittests' /tmp/test.log || echo "NO RUST TEST RAN"
-          exit $failed
-
-      # A test that returns early counts as passed, so this fails on any.
-      - name: Coverage
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
-        run: |
-          set -o pipefail
-          echo "COMMIT $GITHUB_SHA"
-          echo "NOT COVERED by the scripts: lint, types and tests of moon-desktop (src-tauri)."
-          complete=0
-          if ! grep -q 'Running unittests' /tmp/test.log; then
-            echo "INCOMPLETE: no Rust test ran."
-            complete=1
-          fi
-          version=$(as-ci git --version | awk '{print $3}')
-          if ! printf '2.48\n%s\n' "$version" | sort -V -C; then
-            echo "INCOMPLETE: git $version is older than 2.48, so worktree tests return untested."
-            complete=1
-          fi
-          if grep -nE 'skipped: |skipping: |— skipping ' /tmp/test.log; then
-            echo "INCOMPLETE: the tests above skipped."
-            complete=1
-          fi
-          echo "Ignored in source:"
-          grep -E '\.\.\. ignored' /tmp/test.log || echo "none reported"
-          exit $complete
+          status=0
+          as-ci bun run test --no-fail-fast 2>&1 | tee /tmp/test.log || status=$?
+          bash .forgejo/judge-tests.sh /tmp/test.log "$status"

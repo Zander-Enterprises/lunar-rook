@@ -19,15 +19,23 @@ pub fn canopy_drag(window: tauri::WebviewWindow) -> Result<(), String> {
 	window.start_dragging().map_err(|err| err.to_string())
 }
 
+// Canopy's popup and a workspace window's Sessions page, both the owner's own.
+#[cfg(unix)]
+fn require_owners_window(window: &tauri::WebviewWindow) -> Result<(), MoonError> {
+	if window.label() != "main" {
+		return Err(MoonError::invalid("Only Rook's own window controls sessions"));
+	}
+	Ok(())
+}
+
 #[cfg(unix)]
 #[tauri::command]
 pub async fn canopy_permissions(
+	window: tauri::WebviewWindow,
 	state: State<'_, AppState>,
 	request: CanopyRequest,
 ) -> Result<Vec<CanopyCard>, MoonError> {
-	if !rook_assistant_requested() {
-		return Err(MoonError::invalid("Only Canopy can answer local requests"));
-	}
+	require_owners_window(&window)?;
 	let dir = crate::resolve_workspaces_dir().map_err(MoonError::internal)?;
 	let catalog = moon_core::app_state::load(&state.config_dir).await?.workspaces;
 	rook_assistant::canopy(&dir, catalog, request)
@@ -96,13 +104,12 @@ pub fn rook_popup_visible(app: tauri::AppHandle, visible: bool) -> Result<(), St
 #[cfg(unix)]
 #[tauri::command]
 pub async fn rook_assistant(
+	window: tauri::WebviewWindow,
 	state: State<'_, AppState>,
 	host: Option<String>,
 	action: RookAction,
 ) -> Result<Vec<RookWorkspace>, MoonError> {
-	if !rook_assistant_requested() {
-		return Err(MoonError::invalid("Session controls require the assistant popup"));
-	}
+	require_owners_window(&window)?;
 	let catalog = moon_core::app_state::load(&state.config_dir).await?.workspaces;
 	let Some(host) = host else {
 		let dir = crate::resolve_workspaces_dir().map_err(MoonError::internal)?;
@@ -171,25 +178,64 @@ impl WatchSlot {
 	}
 }
 
+// The popup keeps its scratch workspace beside the real ones.
+#[cfg(unix)]
+fn popup_dir() -> Result<camino::Utf8PathBuf, MoonError> {
+	let mut dir = crate::resolve_workspaces_dir().map_err(MoonError::internal)?;
+	dir.set_file_name("rook-popup");
+	Ok(dir)
+}
+
+/// Canopy's chat, shown beside the session list.
+#[cfg(unix)]
+#[tauri::command]
+pub async fn canopy_chat(
+	window: tauri::WebviewWindow,
+	request: rook_assistant::chat::ChatRequest,
+) -> Result<rook_assistant::chat::Chat, MoonError> {
+	require_owners_window(&window)?;
+	rook_assistant::chat::chat(&popup_dir()?, request)
+		.await
+		.map_err(|err| MoonError::internal(format!("{err:#}")))
+}
+
+/// What Super+R runs: starts the popup, or shows and hides a running one.
+#[cfg(unix)]
+#[tauri::command]
+pub fn canopy_open(window: tauri::WebviewWindow) -> Result<(), MoonError> {
+	require_owners_window(&window)?;
+	let exe = std::env::current_exe().map_err(|err| MoonError::internal(err.to_string()))?;
+	let mut child = std::process::Command::new(exe)
+		.arg("--assistant")
+		.spawn()
+		.map_err(|err| MoonError::internal(err.to_string()))?;
+	// Reap it, whenever it ends.
+	std::thread::spawn(move || child.wait());
+	Ok(())
+}
+
 /// Subscribes the session view to change notices (ADR 0179), replacing any earlier
 /// subscription. Returns the number that ends it.
 #[cfg(unix)]
 #[tauri::command]
 pub async fn rook_watch(
+	window: tauri::WebviewWindow,
 	app: tauri::AppHandle,
 	state: State<'_, AppState>,
 	watch: State<'_, RookWatch>,
 ) -> Result<u32, MoonError> {
-	if !rook_assistant_requested() {
-		return Err(MoonError::invalid("Session controls require the assistant popup"));
-	}
+	require_owners_window(&window)?;
 	let dir = crate::resolve_workspaces_dir().map_err(MoonError::internal)?;
+	// The page lists this PC only, and follows the popup's chat instead.
+	let popup = rook_assistant_requested();
+	let chat_dir = (!popup).then(popup_dir).transpose()?;
 	let config_dir = state.config_dir.clone();
 	let hosts = moon_core::app_state::load(&config_dir)
 		.await?
 		.workspaces
 		.into_iter()
 		.filter_map(|meta| meta.remote)
+		.filter(|_| popup)
 		.map(|target| (target.host.clone(), target))
 		.collect::<std::collections::BTreeMap<_, _>>();
 	let mut slot = watch.0.lock().map_err(|_| MoonError::internal("Watch lock poisoned"))?;
@@ -198,6 +244,7 @@ pub async fn rook_watch(
 	slot.task = Some(tauri::async_runtime::spawn(forward_changes(
 		app,
 		dir,
+		chat_dir,
 		config_dir,
 		hosts.into_values().collect(),
 	)));
@@ -220,6 +267,7 @@ pub fn rook_unwatch(watch: State<'_, RookWatch>, view: u32) -> Result<(), MoonEr
 async fn forward_changes(
 	app: tauri::AppHandle,
 	dir: camino::Utf8PathBuf,
+	chat_dir: Option<camino::Utf8PathBuf>,
 	config_dir: camino::Utf8PathBuf,
 	remotes: Vec<moon_protocol::workspace::RemoteTarget>,
 ) {
@@ -232,6 +280,10 @@ async fn forward_changes(
 		async move { Ok::<_, anyhow::Error>(moon_core::app_state::load(&config_dir).await?.workspaces) }
 	};
 	jobs.spawn(changes::watch_local(dir, catalog, changed.clone()));
+	if let Some(chat_dir) = chat_dir {
+		let host = Some(CHAT.to_owned());
+		jobs.spawn(changes::follow_one(chat_dir, "rook-assistant", host, changed.clone()));
+	}
 	for target in remotes {
 		let Ok(ssh) = crate::remote_workspace::Ssh::for_target(&target) else {
 			continue;
@@ -242,12 +294,20 @@ async fn forward_changes(
 	}
 	while let Some(hosts) = changes::next_changes(&mut notices).await {
 		for host in hosts {
-			if let Err(err) = app.emit("rook-sessions-changed", host) {
+			let told = match host.as_deref() {
+				Some(CHAT) => app.emit("canopy-chat-changed", ()),
+				_ => app.emit("rook-sessions-changed", host),
+			};
+			if let Err(err) = told {
 				tracing::warn!(%err, "Could not tell Canopy about a change");
 			}
 		}
 	}
 }
+
+// Stands for the popup's chat among the hosts that changed. No SSH host is named so.
+#[cfg(unix)]
+const CHAT: &str = "canopy chat";
 
 #[cfg(unix)]
 const REMOTE_RETRY: Duration = Duration::from_secs(30);

@@ -27,6 +27,7 @@ pub use canopy::Refusal as CanopyRefusal;
 mod host_command;
 mod overseer;
 mod resume_goals;
+mod session_state;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -645,6 +646,8 @@ struct SessionRuntime {
 	claude: claude_process::ClaudeSlot,
 	/// Rook closes: nothing starts a turn any more.
 	is_closing: std::sync::atomic::AtomicBool,
+	/// The user stopped the last turn, so its open end is no stall.
+	was_stopped: std::sync::atomic::AtomicBool,
 	/// What the user allowed for the rest of this chat (ADR 0147).
 	host_grants: tokio::sync::watch::Sender<host_command::ChatGrants>,
 	/// The other projects this chat has read from (ADR 0154).
@@ -681,6 +684,7 @@ impl SessionRuntime {
 			goal_watch: Default::default(),
 			claude: claude_process::ClaudeSlot::default(),
 			is_closing: Default::default(),
+			was_stopped: Default::default(),
 			host_grants: Default::default(),
 			shown: Default::default(),
 			open_cards: Default::default(),
@@ -2807,12 +2811,8 @@ impl CoderHandle {
 		self.list_sessions_in(None).await
 	}
 
-	/// Folder-targeted [`Self::list_sessions`]: `folder` is a bound
-	/// folder's path (the companion's project switcher), `None`
-	/// lists the active folder's. Per-project scoping (ADR 0028):
-	/// a worktree folder's sessions live under its parent project
-	/// root, so list against that.
-	pub async fn list_sessions_in(&self, folder: Option<&str>) -> Result<Vec<SessionSummary>, CoderError> {
+	/// Where a folder's chats are kept; `None` is the active folder.
+	async fn sessions_dir_of(&self, folder: Option<&str>) -> Result<Utf8PathBuf, CoderError> {
 		let folder_root = match folder {
 			Some(path) => self.state.coder_root_at(path).await?,
 			None => match self.state.coder_root_folder().await {
@@ -2822,7 +2822,16 @@ impl CoderHandle {
 				None => self.state.no_folder_root().await?,
 			},
 		};
-		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_root);
+		Ok(sessions_dir(&self.state.coder_sessions_dir, &folder_root))
+	}
+
+	/// Folder-targeted [`Self::list_sessions`]: `folder` is a bound
+	/// folder's path (the companion's project switcher), `None`
+	/// lists the active folder's. Per-project scoping (ADR 0028):
+	/// a worktree folder's sessions live under its parent project
+	/// root, so list against that.
+	pub async fn list_sessions_in(&self, folder: Option<&str>) -> Result<Vec<SessionSummary>, CoderError> {
+		let dir = self.sessions_dir_of(folder).await?;
 		let mut summaries = sessions::list_sessions(&dir).await?;
 		// A live turn writes the same partial record shapes the
 		// `interrupted` fold keys on — clear the flag for sessions
@@ -6690,6 +6699,7 @@ impl CoderHandle {
 	/// Stops the running turn. Between two turns, it stops the goal from
 	/// starting the next one.
 	async fn stop_turn(&self, rt: &SessionRuntime, session_id: &str) {
+		rt.was_stopped.store(true, std::sync::atomic::Ordering::Relaxed);
 		if let Some(token) = rt.turn.lock().await.cancel.as_ref() {
 			token.cancel();
 			return;
@@ -7991,6 +8001,9 @@ fn spawn_turn_loop(
 	auto_rename_after: bool,
 	resume_tool_calls: Option<Vec<crate::inference::ToolCall>>,
 ) {
+	rt_for_turn
+		.was_stopped
+		.store(false, std::sync::atomic::Ordering::Relaxed);
 	let session_hint = sink_for_turn.session_id.clone();
 	let sink_for_backoff = sink_for_turn.clone();
 	// Acquired before the spawn so a background sub-agent handing

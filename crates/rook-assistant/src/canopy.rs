@@ -158,6 +158,38 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn an_answer_reaches_only_the_workspace_of_its_card() {
+		let root = tempfile::tempdir().unwrap();
+		let dir = Utf8Path::from_path(root.path()).unwrap();
+		let catalog: Vec<WorkspaceMeta> = serde_json::from_value(json!([
+			{"id":"one","name":"One","last_active_at":0},
+			{"id":"two","name":"Two","last_active_at":0}
+		]))
+		.unwrap();
+		let listen = |id: &str| {
+			std::fs::create_dir(dir.join(id)).unwrap();
+			tokio::net::UnixListener::bind(socket(dir, id).unwrap()).unwrap()
+		};
+		let (one, two) = (listen("one"), listen("two"));
+		let server = tokio::spawn(async move {
+			let (mut stream, _) = two.accept().await.unwrap();
+			let mut data = Vec::new();
+			stream.read_to_end(&mut data).await.unwrap();
+			stream.write_all(br#"{"Ok":[]}"#).await.unwrap();
+		});
+		let request = CanopyRequest::Decide {
+			workspace: "two".into(),
+			session: "s".into(),
+			call_id: "host-command:1".into(),
+			answers: Vec::new(),
+		};
+		canopy(dir, catalog, request).await.unwrap();
+		server.await.unwrap();
+		let untouched = timeout(Duration::from_millis(100), one.accept()).await;
+		assert!(untouched.is_err());
+	}
+
+	#[tokio::test]
 	async fn canopy_excludes_remote_and_closed_workspaces() {
 		let root = tempfile::tempdir().unwrap();
 		let dir = Utf8Path::from_path(root.path()).unwrap();

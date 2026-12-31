@@ -376,7 +376,7 @@ fn jobs_waited_for(rt: &SessionRuntime) -> Vec<Job> {
 }
 
 /// What will bring the chat back by itself: jobs, sub-agents and workers at work.
-async fn waited_for(state: &Arc<CoderState>, rt: &SessionRuntime, session_id: &str) -> Vec<String> {
+pub(super) async fn waited_for(state: &Arc<CoderState>, rt: &SessionRuntime, session_id: &str) -> Vec<String> {
 	let mut found: Vec<String> = jobs_waited_for(rt).into_iter().map(|job| job.command).collect();
 	if sub_agents(state, session_id).await.running > 0 {
 		found.push("a sub-agent".to_owned());

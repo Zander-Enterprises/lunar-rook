@@ -11,6 +11,7 @@
 	import CodeIcon from './icons/CodeIcon.svelte';
 	import CommentIcon from './icons/CommentIcon.svelte';
 	import NotesIcon from './icons/NotesIcon.svelte';
+	import CoordinatorIcon from './icons/CoordinatorIcon.svelte';
 	import LocalRook from './LocalRook.svelte';
 	import InboxButton from './InboxButton.svelte';
 	import SearchIcon from './icons/SearchIcon.svelte';
@@ -21,6 +22,7 @@
 		{ id: 'editor', label: 'Editor', Icon: CodeIcon },
 		{ id: 'chat', label: 'Chat', Icon: CommentIcon },
 		{ id: 'notes', label: 'Notes', Icon: NotesIcon },
+		{ id: 'sessions', label: 'Sessions', Icon: CoordinatorIcon },
 	];
 
 	// The chats of OpenCode are the chat screen too.

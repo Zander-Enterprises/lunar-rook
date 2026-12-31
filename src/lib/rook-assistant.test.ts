@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
 	callLabel,
+	chatLines,
+	duration,
+	happenings,
+	stalledFor,
 	sessionRequest,
 	findSessions,
 	hostReloader,
@@ -8,6 +12,7 @@ import {
 	targetKey,
 	type Machine,
 } from './rook-assistant';
+import type { RookFacts } from '../../crates/moon-protocol/bindings/RookFacts';
 
 function machine(host: string | null, running: boolean): Machine {
 	return {
@@ -30,6 +35,7 @@ function machine(host: string | null, running: boolean): Machine {
 						interrupted: false,
 						updated_at_ms: running ? 12 : 42,
 						digest: null,
+						facts: null,
 					},
 				],
 			},
@@ -54,6 +60,74 @@ describe('Canopy', () => {
 		const offline = machine(null, true);
 		offline.spaces[0]!.error = 'offline';
 		expect(findSessions([offline], '', true)).toEqual([]);
+	});
+});
+
+function facts(state: RookFacts['state'], events: RookFacts['events'] = []): RookFacts {
+	return {
+		id: 'x',
+		state,
+		goal: null,
+		waiting_for: [],
+		changed_at_ms: null,
+		change: '',
+		commits: [],
+		pull_request: null,
+		worked_ms: 0,
+		stalled_ms: 60_000,
+		stalled_since_ms: state === 'stalled' ? 1_000 : null,
+		events,
+	};
+}
+
+function listed(...states: RookFacts['state'][]): Machine[] {
+	const base = machine(null, false);
+	const session = base.spaces[0]!.sessions[0]!;
+	base.spaces[0]!.sessions = states.map((state, index) =>
+		Object.assign({}, session, {
+			id: state,
+			updated_at_ms: index,
+			facts: facts(state, [{ at_ms: index, kind: 'commit', text: state }]),
+		}),
+	);
+	return [base];
+}
+
+describe('the Sessions page', () => {
+	it('puts what needs the owner first', () => {
+		const rows = findSessions(listed('idle', 'working', 'stalled', 'waiting_for_owner', 'waiting_for_job'), '', false);
+		expect(rows.map((row) => row.session.id)).toEqual([
+			'waiting_for_owner',
+			'stalled',
+			'working',
+			'waiting_for_job',
+			'idle',
+		]);
+	});
+	it('labels the state the workspace reported', () => {
+		const rows = findSessions(listed('waiting_for_job', 'done'), '', false);
+		expect(rows.map((row) => status(row.session))).toEqual(['Waiting for a job', 'Done']);
+	});
+	it('counts a stall that lasts', () => {
+		expect(stalledFor(facts('stalled'), 121_000)).toBe(180_000);
+		expect(stalledFor(facts('done'), 121_000)).toBe(60_000);
+		expect([duration(20), duration(7_500_000)]).toEqual(['<1 min', '2 h 5 min']);
+	});
+	it('logs what happened in every session, newest first', () => {
+		const log = happenings(listed('done', 'working'), 5);
+		expect(log.map((line) => line.text)).toEqual(['working', 'done']);
+		expect(log[0]?.workspace).toBe('Main');
+		expect(happenings(listed('done', 'working'), 1)).toHaveLength(1);
+	});
+	it('reads the words and the open question of the chat', () => {
+		const { lines, question } = chatLines([
+			{ kind: 'user_message', id: 'u', text: 'hello' },
+			{ kind: 'tool_call', id: 'a', name: 'ask_user', args: 1 },
+			{ kind: 'tool_result', id: 'a', result: null, is_error: false },
+			{ kind: 'tool_call', id: 'b', name: 'ask_user', args: 2 },
+		]);
+		expect(lines).toEqual([{ id: 'u', mine: true, text: 'hello' }]);
+		expect(question).toEqual({ callId: 'b', args: 2 });
 	});
 });
 

@@ -4,6 +4,7 @@
 
 mod canopy;
 pub mod changes;
+pub mod chat;
 pub mod digest;
 pub use canopy::{canopy, listen_canopy};
 pub use changes::listen_changes;
@@ -12,7 +13,7 @@ use anyhow::{bail, ensure, Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_coder::{CoderEvent, CoderHandle, SessionSummary};
 use moon_core::WorkspaceRegistry;
-use moon_protocol::assistant::{RookAction, RookSession, RookWorkspace};
+use moon_protocol::assistant::{RookAction, RookFacts, RookSession, RookWorkspace};
 use moon_protocol::workspace::{validate_workspace_id, FolderOrigin, WorkspaceMeta};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -42,6 +43,7 @@ fn summary(s: SessionSummary, project: &str, running: bool) -> RookSession {
 		interrupted: s.interrupted,
 		archived: s.archived,
 		updated_at_ms: s.updated_at_ms,
+		facts: None,
 	}
 }
 
@@ -132,6 +134,20 @@ impl Source<'_> {
 				))
 			}
 		}
+	}
+
+	// An older workspace process can't say. Its rows then carry no facts.
+	async fn facts(&self, folder: Option<&str>) -> Vec<RookFacts> {
+		let found = match self {
+			Source::Headless(coder, _) => coder.session_facts_in(folder).await.map_err(anyhow::Error::from),
+			Source::Desktop(socket) => desktop(socket, "coder_session_facts", serde_json::json!({"folder":folder}))
+				.await
+				.and_then(|value| Ok(serde_json::from_value(value)?)),
+		};
+		found.unwrap_or_else(|err| {
+			tracing::debug!(%err, "No session facts");
+			Vec::new()
+		})
 	}
 
 	// Observe mounts a cold session without moving the owner's active chat.
@@ -284,6 +300,10 @@ async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookActi
 	for project in projects {
 		let folder = project.path.as_deref();
 		let (summaries, running) = source.sessions(folder).await?;
+		let mut facts = match action {
+			RookAction::List => source.facts(folder).await,
+			_ => Vec::new(),
+		};
 		for found in summaries {
 			let live = running.contains(&found.id);
 			let wanted = match action {
@@ -292,7 +312,12 @@ async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookActi
 				| RookAction::Inspect { id, .. }
 				| RookAction::Detail { id, .. } => id,
 				_ => {
-					rows.push(summary(found, &project.name, live));
+					let mut row = summary(found, &project.name, live);
+					row.facts = facts
+						.iter()
+						.position(|facts| facts.id == row.id)
+						.map(|index| facts.swap_remove(index));
+					rows.push(row);
 					continue;
 				}
 			};
@@ -309,6 +334,14 @@ async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookActi
 	})
 }
 
+async fn has_active_goal(source: &Source<'_>, folder: Option<&str>, id: &str) -> bool {
+	let facts = source.facts(folder).await;
+	facts
+		.iter()
+		.filter(|facts| facts.id == id)
+		.any(|facts| facts.goal.as_ref().is_some_and(|goal| goal.status == "active"))
+}
+
 async fn act_on(
 	source: &Source<'_>,
 	folder: Option<&str>,
@@ -319,7 +352,11 @@ async fn act_on(
 ) -> Result<Outcome> {
 	match action {
 		RookAction::Stop { .. } => {
-			ensure!(live, "Session is no longer running");
+			// Between two turns, a stop keeps the goal from starting the next.
+			ensure!(
+				live || has_active_goal(source, folder, &found.id).await,
+				"Session is no longer running"
+			);
 			source.abort(&found.id).await?;
 			Ok(Outcome::default())
 		}
@@ -563,6 +600,34 @@ mod tests {
 		.await
 		.unwrap();
 		server.await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn a_workspace_that_closes_mid_request_leaves_the_others_listed() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		for id in ["closing", "live"] {
+			std::fs::create_dir(root.join(id)).unwrap();
+		}
+		let closing = UnixListener::bind(socket(root, "closing").unwrap()).unwrap();
+		let live = UnixListener::bind(socket(root, "live").unwrap()).unwrap();
+		tokio::spawn(async move {
+			let (stream, _) = closing.accept().await.unwrap();
+			drop(stream);
+		});
+		tokio::spawn(async move {
+			let (mut stream, _) = live.accept().await.unwrap();
+			let mut input = Vec::new();
+			stream.read_to_end(&mut input).await.unwrap();
+			let reply = br#"{"Ok":{"sessions":[{"id":"s","title":"T","project":"p","digest":null,"running":true,"failed":false,"interrupted":false,"archived":false,"updated_at_ms":1,"facts":{"id":"s","state":"waiting_for_owner"}}]}}"#;
+			stream.write_all(reply).await.unwrap();
+		});
+		let rows = dispatch(root, vec![meta("closing"), meta("live")], RookAction::List)
+			.await
+			.unwrap();
+		assert!(rows[0].error.is_some());
+		let facts = rows[1].sessions[0].facts.as_ref().unwrap();
+		assert_eq!(facts.state, moon_protocol::assistant::RookState::WaitingForOwner);
 	}
 
 	#[tokio::test]

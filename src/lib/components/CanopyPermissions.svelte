@@ -5,6 +5,7 @@
 	import type { CanopyKind } from '../../../crates/moon-protocol/bindings/CanopyKind';
 	import { ipc } from '../ipc';
 	import { formatError, type QuestionAnswer } from '../protocol';
+	import { subscribe } from '../transport';
 	import { workspace } from '../state.svelte';
 	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
 
@@ -19,6 +20,9 @@
 		question: 'Question',
 	};
 
+	// `onNotices` reloads on the session list's change notices instead of a timer.
+	let { onNotices = false }: { onNotices?: boolean } = $props();
+
 	let cards = $state.raw<CanopyCard[]>([]);
 	let selected = $state('');
 	let busy = $state(false);
@@ -27,6 +31,7 @@
 	let revision = 0;
 	let disposed = false;
 	let polling = false;
+	let again = false;
 
 	function identity(card: CanopyCard) {
 		return JSON.stringify([card.workspace, card.session, card.call_id]);
@@ -50,6 +55,8 @@
 
 	async function refresh() {
 		if (disposed || busy || polling) {
+			// A card may have opened since the running load began.
+			again ||= polling;
 			return;
 		}
 		const generation = revision;
@@ -67,6 +74,10 @@
 			}
 		} finally {
 			polling = false;
+		}
+		if (again) {
+			again = false;
+			await refresh();
 		}
 	}
 
@@ -90,11 +101,13 @@
 
 	onMount(() => {
 		void refresh();
-		const timer = window.setInterval(refresh, 2000);
+		const timer = onNotices ? undefined : window.setInterval(refresh, 2000);
+		const off = onNotices ? subscribe('rook-sessions-changed', () => void refresh()) : undefined;
 		return () => {
 			disposed = true;
 			revision++;
 			window.clearInterval(timer);
+			void off?.then((stop) => stop());
 		};
 	});
 </script>

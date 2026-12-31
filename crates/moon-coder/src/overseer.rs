@@ -279,6 +279,7 @@ mod tests {
 
 	fn session(id: &str, running: bool, updated: i64) -> RookSession {
 		RookSession {
+			facts: None,
 			id: id.into(),
 			title: "A very long title ".repeat(10),
 			project: "app".into(),

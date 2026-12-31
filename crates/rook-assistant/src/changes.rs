@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_coder::{CoderEvent, CoderEventEnvelope, CoderHandle};
 use moon_protocol::workspace::WorkspaceMeta;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -40,7 +40,22 @@ fn changes_list(event: &CoderEvent) -> bool {
 			| CoderEvent::SessionListChanged
 			| CoderEvent::SessionTitleUpdated { .. }
 			| CoderEvent::WorkspaceFoldersChanged
+			| CoderEvent::GoalChanged { .. }
+			| CoderEvent::BackgroundProcessStarted { .. }
+			| CoderEvent::BackgroundProcessExited { .. }
 	)
+}
+
+// Also true when a card opens or is answered. `asked` holds the open ones.
+fn moves_a_row(event: &CoderEvent, asked: &mut HashSet<String>) -> bool {
+	match event {
+		CoderEvent::ToolCall { id, name, .. } if name == "ask_user" => {
+			asked.insert(id.clone());
+			true
+		}
+		CoderEvent::ToolResult { id, .. } => asked.remove(id) || id.starts_with("host-command:"),
+		_ => changes_list(event),
+	}
 }
 
 pub async fn listen_changes(dir: Utf8PathBuf, coder: CoderHandle) -> Result<()> {
@@ -52,6 +67,7 @@ pub async fn listen_changes(dir: Utf8PathBuf, coder: CoderHandle) -> Result<()> 
 async fn push(mut stream: UnixStream, mut events: broadcast::Receiver<CoderEventEnvelope>) -> Result<()> {
 	stream.write_all(b"\n").await?;
 	let mut unused = [0_u8; 1];
+	let mut asked = HashSet::new();
 	loop {
 		let event = tokio::select! {
 			// A subscriber never writes, so any read result means it left.
@@ -59,7 +75,7 @@ async fn push(mut stream: UnixStream, mut events: broadcast::Receiver<CoderEvent
 			event = events.recv() => event,
 		};
 		match event {
-			Ok(envelope) if !changes_list(&envelope.event) => continue,
+			Ok(envelope) if !moves_a_row(&envelope.event, &mut asked) => continue,
 			// Lagging may have skipped a change.
 			Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => stream.write_all(b"\n").await?,
 			Err(broadcast::error::RecvError::Closed) => return Ok(()),
@@ -108,6 +124,14 @@ pub async fn follow<Stream, Guard, Connecting>(
 async fn connect_local(path: Utf8PathBuf) -> Result<(UnixStream, ())> {
 	let stream = UnixStream::connect(&path).await.context("Workspace is not running")?;
 	Ok((stream, ()))
+}
+
+/// Follows one workspace that no catalog lists, as `host`.
+pub async fn follow_one(dir: Utf8PathBuf, id: &str, host: Changed, changed: mpsc::Sender<Changed>) {
+	let Ok(path) = changes_socket(&dir, id) else {
+		return;
+	};
+	follow(move || connect_local(path.clone()), RETRY_LOCAL, host, changed).await;
 }
 
 /// Follows every local workspace in the catalog. Dropping the future ends all subscriptions.
@@ -268,6 +292,27 @@ mod tests {
 			notice(&mut notices).await;
 		}
 		server.abort();
+	}
+
+	#[test]
+	fn a_card_moves_a_row_when_it_opens_and_when_it_is_answered() {
+		let mut asked = HashSet::new();
+		let call = CoderEvent::ToolCall {
+			id: "q".into(),
+			name: "ask_user".into(),
+			args: serde_json::Value::Null,
+			started_at_ms: None,
+		};
+		let result = |id: &str| CoderEvent::ToolResult {
+			id: id.into(),
+			result: serde_json::Value::Null,
+			is_error: false,
+			duration_ms: None,
+		};
+		assert!(moves_a_row(&call, &mut asked));
+		assert!(!moves_a_row(&result("other"), &mut asked));
+		assert!(moves_a_row(&result("q"), &mut asked));
+		assert!(!moves_a_row(&result("q"), &mut asked));
 	}
 
 	#[tokio::test]

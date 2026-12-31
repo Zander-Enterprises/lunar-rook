@@ -120,12 +120,19 @@ import type {
 	WriteFileResult,
 	SessionNote,
 	CoderEvent,
+	QuestionAnswer,
 } from './protocol';
 
 // Single auditable surface for all workspace-process commands. Components
 // MUST go through this. Process-per-workspace (Phase 7) made every
 // workspace scoped command implicit on the process's own workspace, so no
 // `workspaceId` is threaded through the wire.
+export type CanopyChatRequest =
+	| { kind: 'read' }
+	| { kind: 'send'; text: string }
+	| { kind: 'answer'; call_id: string; answers: QuestionAnswer[] };
+export type CanopyView = { open: boolean; running: boolean; events: CoderEvent[] | null };
+
 export const ipc = {
 	// `app_info` is the very first IPC the frontend issues on
 	// hydrate to learn whether this process is in workspace mode
@@ -383,6 +390,9 @@ export const ipc = {
 	assistant: {
 		drag: () => local<void>('canopy_drag'),
 		permissions: (request: CanopyRequest) => local<CanopyCard[]>('canopy_permissions', { request }),
+		/** Canopy's chat, held by the popup process (ADR 0187). */
+		chat: (request: CanopyChatRequest) => local<CanopyView>('canopy_chat', { request }),
+		open: () => local<void>('canopy_open'),
 		requested: () => local<boolean>('rook_assistant_requested'),
 		visible: (visible: boolean) => local<void>('rook_popup_visible', { visible }),
 		resize: (height: number) => local<void>('rook_popup_resize', { height }),

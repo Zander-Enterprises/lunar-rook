@@ -55,6 +55,79 @@ pub struct RookSession {
 	pub archived: bool,
 	#[ts(type = "number")]
 	pub updated_at_ms: i64,
+	/// What the Sessions page shows (ADR 0187). Only in a listing.
+	#[serde(default)]
+	pub facts: Option<RookFacts>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum RookState {
+	Working,
+	WaitingForJob,
+	WaitingForOwner,
+	Stalled,
+	Done,
+	/// The turn ended and nothing says the work is met.
+	#[default]
+	Idle,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RookGoal {
+	pub text: String,
+	/// `active`, `paused`, `blocked`, `stuck` or `done`.
+	pub status: String,
+	pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum RookEventKind {
+	Goal,
+	Commit,
+	PullRequest,
+	Failure,
+}
+
+/// One line of the log of what happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RookEvent {
+	#[ts(type = "number")]
+	pub at_ms: i64,
+	pub kind: RookEventKind,
+	pub text: String,
+}
+
+/// Worked out by the workspace process from the chat and what runs in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(default)]
+pub struct RookFacts {
+	pub id: String,
+	pub state: RookState,
+	pub goal: Option<RookGoal>,
+	/// Jobs, sub-agents and workers that will bring the chat back.
+	pub waiting_for: Vec<String>,
+	#[ts(type = "number | null")]
+	pub changed_at_ms: Option<i64>,
+	pub change: String,
+	/// `sha subject`, newest last.
+	pub commits: Vec<String>,
+	pub pull_request: Option<String>,
+	#[ts(type = "number")]
+	pub worked_ms: i64,
+	/// Stalls that have ended.
+	#[ts(type = "number")]
+	pub stalled_ms: i64,
+	/// Set while the state is `stalled`.
+	#[ts(type = "number | null")]
+	pub stalled_since_ms: Option<i64>,
+	pub events: Vec<RookEvent>,
 }
 
 /// What a session did, small enough to read at a glance. Never a transcript:

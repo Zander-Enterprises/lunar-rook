@@ -212,6 +212,10 @@ pub fn run() {
 			commands::rook_assistant::canopy_drag,
 			#[cfg(unix)]
 			commands::rook_assistant::canopy_permissions,
+			#[cfg(unix)]
+			commands::rook_assistant::canopy_chat,
+			#[cfg(unix)]
+			commands::rook_assistant::canopy_open,
 			commands::rook_assistant::rook_popup_visible,
 			commands::rook_assistant::rook_popup_resize,
 			commands::rook_assistant::rook_popup_model,
@@ -565,6 +569,17 @@ pub fn run() {
 						}
 					});
 				}
+			}
+
+			// The Sessions page shows Canopy's chat (ADR 0187).
+			#[cfg(unix)]
+			if popup {
+				let changes = rook_assistant::listen_changes(workspaces_dir.clone(), core.coder.clone());
+				tauri::async_runtime::spawn(async move {
+					if let Err(err) = changes.await {
+						tracing::warn!(%err, "Canopy chat notices unavailable");
+					}
+				});
 			}
 
 			// Agents open terminals through the registry they share

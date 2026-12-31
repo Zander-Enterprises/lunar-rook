@@ -44,6 +44,7 @@ pub mod models;
 mod offered_models;
 pub mod overseer;
 pub mod pr_groups;
+pub mod progress;
 pub mod prompts;
 pub mod providers;
 mod request_compression;

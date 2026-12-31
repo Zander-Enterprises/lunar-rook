@@ -9,8 +9,11 @@
 	import { workspace } from '../state.svelte';
 	import {
 		callLabel,
+		duration,
 		findSessions,
 		hostReloader,
+		stalledFor,
+		stateOf,
 		status,
 		targetKey,
 		type Machine,
@@ -21,7 +24,19 @@
 	import RefreshIcon from './icons/RefreshIcon.svelte';
 	import MicIcon from './icons/MicIcon.svelte';
 
-	let { request, back }: { request: SessionRequest | null; back: () => void } = $props();
+	// Canopy's popup and the Sessions page (ADR 0187) show this one list. `page`
+	// lists the open workspaces of this PC only.
+	let {
+		request = null,
+		back,
+		page = false,
+		onload,
+	}: {
+		request?: SessionRequest | null;
+		back?: () => void;
+		page?: boolean;
+		onload?: (machines: Machine[]) => void;
+	} = $props();
 
 	let machines = $state<Machine[]>([]);
 	let refreshing = $state(false);
@@ -103,14 +118,18 @@
 	const voicePhase = $derived(dictation.phaseFor('sessions'));
 	const recording = $derived(voicePhase !== 'idle');
 	let disposed = false;
-	const matches = $derived(findSessions(machines, search, runningOnly));
+	function isListed(target: Target): boolean {
+		return !page || (!target.space.error && !target.session.archived);
+	}
+	const matches = $derived(findSessions(machines, search, runningOnly).filter(isListed));
 	const running = $derived(findSessions(machines, '', true).length);
+	$effect(() => onload?.($state.snapshot(machines)));
 
 	// Loads the named hosts, plus any not listed yet.
 	async function load(changed: Set<string | null> | null) {
 		refreshing = true;
 		try {
-			const catalog = await ipc.workspaces.catalog();
+			const catalog = page ? [] : await ipc.workspaces.catalog();
 			const hosts = [...new Set([null, ...catalog.flatMap((m) => (m.remote ? [m.remote.host] : []))])];
 			const stale = hosts.filter((host) => !changed || changed.has(host) || !machines.some((m) => m.host === host));
 			machines = hosts.map((host) => machines.find((m) => m.host === host) ?? { host, spaces: [] });
@@ -225,11 +244,12 @@
 		});
 	}
 
-	async function manage(target: Target, kind: 'send' | 'stop') {
+	// `goal` is sent as the owner's own `/goal` message (ADR 0178).
+	async function manage(target: Target, kind: 'send' | 'stop' | 'goal', goal = '') {
 		const { host, space, session } = target;
 		const key = targetKey(target);
 		const id = session.id;
-		const text = drafts[key]?.trim() ?? '';
+		const text = kind === 'goal' ? `/goal ${goal}` : (drafts[key]?.trim() ?? '');
 		busy = true;
 		try {
 			if (
@@ -243,18 +263,29 @@
 			}
 			await ipc.assistant.run(
 				host,
-				kind === 'send' ? { kind, workspace: space.id, id, text } : { kind, workspace: space.id, id },
+				kind === 'stop' ? { kind, workspace: space.id, id } : { kind: 'send', workspace: space.id, id, text },
 			);
 			if (kind === 'send') {
 				drafts[key] = '';
 			}
-			workspace.flash(kind === 'send' ? 'Message sent' : 'Stop requested');
+			if (kind === 'goal') {
+				drafts[goalKey(target)] = '';
+			}
+			workspace.flash(kind === 'stop' ? 'Stop requested' : kind === 'goal' ? 'Goal sent' : 'Message sent');
 			await reloader.all();
 		} catch (err) {
 			workspace.flash(formatError(err));
 		} finally {
 			busy = false;
 		}
+	}
+
+	function goalKey(target: Target): string {
+		return `goal:${targetKey(target)}`;
+	}
+
+	function canStop({ session }: Target): boolean {
+		return session.running || session.facts?.goal?.status === 'active';
 	}
 
 	function addContext(target: Target) {
@@ -267,7 +298,7 @@
 			space.error ? 'Offline' : status(session),
 		].join(' / ');
 		coder.draft = [coder.draft, line].filter(Boolean).join('\n');
-		back();
+		back?.();
 	}
 </script>
 
@@ -337,15 +368,40 @@
 				>
 					<span class="label">{s.title || 'Untitled session'}</span>
 					<span class="location">{target.host ?? 'This PC'} · {target.space.name} / {s.project}</span>
-					<span class="state" class:live={s.running} class:failed={!s.running && s.failed}
+					<span
+						class="state"
+						class:live={s.running}
+						class:waiting={stateOf(s) === 'waiting_for_owner'}
+						class:failed={stateOf(s) === 'stalled' || (!s.running && s.failed)}
 						>{target.space.error ? 'Offline' : status(s)}</span
 					>
+					{#if s.facts && !target.space.error}
+						{@const facts = s.facts}
+						{@const stalled = stalledFor(facts, Date.now())}
+						{#if facts.goal}
+							<span class="location">Goal ({facts.goal.status}): {facts.goal.text}</span>
+						{/if}
+						{#if facts.changed_at_ms !== null}
+							<span class="location">{new Date(facts.changed_at_ms).toLocaleString()}: {facts.change}</span>
+						{/if}
+						<span class="location">
+							Worked {duration(facts.worked_ms)}{stalled ? ` · stalled ${duration(stalled)}` : ''}{facts.commits.length
+								? ` · ${facts.commits.length === 1 ? '1 commit' : `${facts.commits.length} commits`}`
+								: ''}{facts.pull_request ? ` · PR ${facts.pull_request.split('/').at(-1)}` : ''}
+						</span>
+					{/if}
 				</button>
 				{#if key === selected}
 					<div class="details">
 						{#if target.space.error}
 							<p>Open {target.space.name} in Rook on {target.host ?? 'this PC'} to manage this session.</p>
 						{:else if digest}
+							{#if s.facts}
+								{#if s.facts.goal?.note}<p>{s.facts.goal.note}</p>{/if}
+								{#if s.facts.waiting_for.length}<p><strong>Waits for</strong> {s.facts.waiting_for.join(', ')}</p>{/if}
+								{#each s.facts.commits as commit (commit)}<p>{commit}</p>{/each}
+								{#if s.facts.pull_request}<p>{s.facts.pull_request}</p>{/if}
+							{/if}
 							<div class="digest">
 								{#if digest.waiting}<p class="waiting">
 										Waiting for you: {digest.waiting}. Only you can answer it.
@@ -409,15 +465,39 @@
 										disabled={busy || !drafts[key]?.trim()}
 										onclick={() => void manage(target, 'send')}>Send</button
 									>
-									{#if s.running}
+									{#if canStop(target)}
 										<button type="button" class="stop" disabled={busy} onclick={() => void manage(target, 'stop')}
 											>Stop</button
 										>
 									{/if}
 								{/if}
 							</div>
+							<form
+								class="actions"
+								onsubmit={(event) => {
+									event.preventDefault();
+									const goal = drafts[goalKey(target)]?.trim();
+									if (goal && !busy) {
+										void manage(target, 'goal', goal);
+									}
+								}}
+							>
+								<input
+									class="goal"
+									aria-label="Goal for {s.title || s.id}"
+									placeholder="Set a goal: what done means"
+									bind:value={drafts[goalKey(target)]}
+									disabled={busy}
+								/>
+								<button type="submit" disabled={busy || !drafts[goalKey(target)]?.trim()}>Set goal</button>
+								{#if s.facts?.goal}
+									<button type="button" disabled={busy} onclick={() => void manage(target, 'goal', 'stop')}
+										>Remove goal</button
+									>
+								{/if}
+							</form>
 						{/if}
-						{#if coder.view === 'session'}
+						{#if back && coder.view === 'session'}
 							<button
 								type="button"
 								class="context"
@@ -440,7 +520,7 @@
 			</p>
 		{/each}
 	</div>
-	<details>
+	<details hidden={page}>
 		<summary>Machines · {machines.length}</summary>
 		{#each machines as machine (machine.host)}
 			<strong>{machine.host ?? 'This PC'}</strong>
@@ -515,6 +595,10 @@
 	}
 	input {
 		margin: 0 12px;
+	}
+	input.goal {
+		margin: 0;
+		flex: 1;
 	}
 	button:focus-visible,
 	input:focus-visible,
@@ -600,6 +684,7 @@
 		color: var(--m-accent);
 		text-align: left;
 	}
+	.state.waiting,
 	.waiting {
 		color: var(--m-accent);
 	}

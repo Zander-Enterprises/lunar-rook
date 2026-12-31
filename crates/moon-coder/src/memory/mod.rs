@@ -97,8 +97,8 @@ impl Memory {
 	}
 
 	/// What an agent in `project` is told, empty if there is nothing. A cloud
-	/// model gets a note only if it was said in this workspace, in a project
-	/// its yes covers.
+	/// model gets a note only if it was said in this workspace, in one of its
+	/// folders or in a chat without a project.
 	pub(crate) fn prompt_section(&self, project: &str) -> String {
 		let mut room = MOST_BYTES;
 		let mut told = Vec::new();
@@ -190,7 +190,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn a_cloud_model_gets_a_note_only_if_its_project_is_allowed() {
+	async fn a_cloud_model_gets_only_the_notes_of_its_own_workspace() {
 		let (folder, memory) = memory();
 		memory.hear("remember: about a", "/a", false);
 		let home = crate::cloud::home_folder().unwrap();
@@ -205,19 +205,14 @@ mod tests {
 		);
 		let told = || async { memory.prompt_section("/a") };
 		let from = Source::Project("/a".into());
-		let to_cloud = sending(from.clone(), Some(cloud.clone()), told()).await;
+		let to_cloud = sending(from.clone(), Some(cloud), told()).await;
 		assert!(
-			to_cloud.contains("about a") && !to_cloud.contains("everywhere"),
+			to_cloud.contains("about a")
+				&& to_cloud.contains("everywhere")
+				&& !to_cloud.contains("from elsewhere")
+				&& !to_cloud.contains("another workspace"),
 			"{to_cloud}"
 		);
-		assert!(sending(from.clone(), None, told()).await.contains("everywhere"));
-		cloud.allow().unwrap();
-		let after_yes = sending(from, Some(cloud), told()).await;
-		assert!(
-			after_yes.contains("everywhere")
-				&& !after_yes.contains("from elsewhere")
-				&& !after_yes.contains("another workspace"),
-			"{after_yes}"
-		);
+		assert!(sending(from, None, told()).await.contains("from elsewhere"));
 	}
 }

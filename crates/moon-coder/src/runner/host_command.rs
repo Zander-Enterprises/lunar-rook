@@ -3,7 +3,6 @@
 //! answer it with what they already have, but it is the gate's own question:
 //! the model never sees it, and only the owner's own yes counts.
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use moon_protocol::assistant::CanopyKind;
@@ -13,7 +12,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{new_message_id, publish_needs_input, CoderState, FolderEventSink, SessionRuntime};
-use crate::cloud::{project_of, Source};
+use crate::cloud::Source;
 use crate::error::CoderError;
 use crate::event::CoderEvent;
 use crate::prompts::{PromptOutcome, PromptResponse};
@@ -75,7 +74,7 @@ enum Kind {
 	Look,
 	/// Asked once for a workspace; the yes is kept for it.
 	Cloud,
-	/// Always asked: a yes to cloud models covers what is in the workspace.
+	/// Always asked: what is in the workspace may go to any model.
 	Folder,
 }
 
@@ -115,8 +114,9 @@ pub(crate) fn owner_asker(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>, sin
 	HostAsker::new(Arc::new(OwnerAsker::new(state, rt, sink)))
 }
 
-/// Asks the owner before the first text of this workspace goes to a cloud
-/// model, and keeps a yes for the whole workspace (ADR 0167).
+/// Asks the owner before the first text of a chat without a project goes to a
+/// cloud model, and keeps a yes for the workspace. Folders of the workspace
+/// need none: the owner added them (ADR 0184).
 pub(super) async fn allow_cloud(
 	state: &Arc<CoderState>,
 	rt: &Arc<SessionRuntime>,
@@ -131,23 +131,19 @@ pub(super) async fn allow_cloud(
 	};
 	// What this chat read before goes along with every request. A yes never
 	// widens to what is not in the workspace; that is refused, not asked about.
-	let stray = rt.shown.list().into_iter().chain([project.clone()]);
-	if let Some(project) = stray.into_iter().find(|path| !cloud.is_in_workspace(path)) {
-		return Err(CoderError::OtherProjectNotAllowed { project });
+	let sent: Vec<String> = rt.shown.list().into_iter().chain([project.clone()]).collect();
+	if let Some(project) = sent.iter().find(|path| !cloud.is_in_workspace(path)) {
+		return Err(CoderError::OtherProjectNotAllowed {
+			project: project.clone(),
+		});
 	}
-	if !cloud.allows_workspace() {
-		let mut projects: BTreeSet<String> = BTreeSet::from([project.clone()]);
-		let folders = state.workspaces.folders().await;
-		projects.extend(folders.iter().map(|entry| project_of(&entry.folder).to_owned()));
-		let asker = OwnerAsker::new(state, rt, sink);
-		let list = projects.iter().map(String::as_str).collect::<Vec<_>>().join("\n");
-		let question = HostQuestion::Cloud {
-			folders: &list,
-			service,
-		};
-		if !asker.ask("cloud", "cloud", question, cancel).await? {
-			return Err(CoderError::CloudNotAllowed);
-		}
+	let Some(home) = sent.iter().find(|path| !cloud.allows(path)) else {
+		return Ok(());
+	};
+	let asker = OwnerAsker::new(state, rt, sink);
+	let question = HostQuestion::Cloud { home, service };
+	if !asker.ask("cloud", "cloud", question, cancel).await? {
+		return Err(CoderError::CloudNotAllowed);
 	}
 	cloud.allow()
 }
@@ -288,16 +284,16 @@ fn card(tool: &str, question: HostQuestion<'_>) -> Value {
 			None,
 			"Don't look",
 		),
-		HostQuestion::Cloud { folders, service } => (
+		HostQuestion::Cloud { home, service } => (
 			format!(
-				"May this workspace's text go to {service}? That is its chats and whatever agents read in its folders. A yes counts for every cloud model and every folder in this workspace, also those you add later, until you take it back under Model settings > Accounts.\n\n{folders}"
+				"May chats without a project send their text to {service}? That is what you write there and whatever agents read in your home folder. A yes counts for every such chat in this workspace and every cloud model, until you take it back under Model settings > Accounts.\n\n{home}"
 			),
-			"Allow for this workspace",
+			"Allow for chats without a project",
 			None,
 			"Don't send anything",
 		),
 		HostQuestion::Folder(what) => (
-			format!("Let the agent add this to your workspace? Every chat in the workspace can then read it. ({tool})\n\n{what}"),
+			format!("Let the agent add this to your workspace? Every chat in the workspace can then read it, with any model. ({tool})\n\n{what}"),
 			"Add it",
 			None,
 			"Don't add it",

@@ -1,6 +1,6 @@
 <script lang="ts">
-	// The workspaces whose text may go to cloud models, and taking that back
-	// (ADR 0167). A yes itself is only given on the card in a chat.
+	// The workspaces whose chats without a project may use cloud models, and
+	// taking that back (ADR 0184). A yes itself is only given on the card in a chat.
 	import { onMount } from 'svelte';
 	import { ipc } from '../../ipc';
 	import { formatError } from '../../protocol';
@@ -22,8 +22,8 @@
 </script>
 
 {#if workspaces.length > 0 || error !== null}
-	<section aria-label="Workspaces allowed for cloud models">
-		<h4>Workspaces allowed for cloud models</h4>
+	<section aria-label="Chats without a project allowed for cloud models">
+		<h4>Chats without a project allowed for cloud models</h4>
 		{#if error !== null}
 			<p class="error" role="alert">{error}</p>
 		{/if}
@@ -31,7 +31,7 @@
 			{#each workspaces as name (name)}
 				<div class="row">
 					<span class="name">{name}</span>
-					<span class="detail">Every folder in it</span>
+					<span class="detail">Its chats without a project</span>
 					<button
 						type="button"
 						class="quiet icon"

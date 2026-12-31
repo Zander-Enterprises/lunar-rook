@@ -1689,7 +1689,7 @@ pub async fn coder_forget_note(app: &AppCore, id: String) -> Result<Vec<MemoryNo
 	app.coder.forget_note(&id).map_err(MoonError::from)
 }
 
-/// The workspaces whose text may go to cloud models (ADR 0167).
+/// The workspaces whose chats without a project may use cloud models (ADR 0184).
 pub async fn coder_cloud_workspaces(app: &AppCore) -> Result<Vec<String>, MoonError> {
 	Ok(app.coder.cloud_workspaces())
 }

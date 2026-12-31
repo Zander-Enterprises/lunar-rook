@@ -3037,7 +3037,8 @@ mod tests {
 		};
 		let cloud = client("https://example.invalid/v1");
 		let cancel = tokio_util::sync::CancellationToken::new();
-		let from = Source::Project(project.clone());
+		let home = crate::cloud::home_folder().unwrap();
+		let from = Source::Project(home.to_string());
 		let is_refused = |answer: Result<_, _>| matches!(answer, Err(super::CoderError::CloudNotAllowed));
 
 		assert!(is_refused(cloud.chat_completion("m", &[], &[], &cancel).await));
@@ -3048,6 +3049,10 @@ mod tests {
 
 		cloud.cloud().allow().unwrap();
 		assert!(cloud.sending(from, cloud.resolve_allowed_route()).await.is_ok());
+		cloud.cloud().forget("test-workspace").unwrap();
+		let added = Source::Project(project.clone());
+		let route = cloud.sending(added, cloud.resolve_allowed_route()).await;
+		assert!(route.is_ok(), "a folder of the workspace needs no yes");
 		let own = client("http://127.0.0.1:9/v1");
 		assert!(own.resolve_allowed_route().await.is_ok(), "a server on this PC");
 	}

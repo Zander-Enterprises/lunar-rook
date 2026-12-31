@@ -150,9 +150,9 @@ pub enum HostQuestion<'a> {
 	Command(&'a str),
 	/// Write the file at this path, outside every project folder (ADR 0143).
 	Write(&'a str),
-	/// Send the text of the workspace with these folders to a cloud model
-	/// (ADR 0167).
-	Cloud { folders: &'a str, service: &'a str },
+	/// Send the text of chats without a project, which work in the home
+	/// folder, to a cloud model (ADR 0184).
+	Cloud { home: &'a str, service: &'a str },
 	/// Add this folder, or a clone of this address, to the workspace (ADR 0167).
 	Folder(&'a str),
 	/// Change the file at this path, which agents take their instructions
@@ -164,7 +164,7 @@ pub enum HostQuestion<'a> {
 }
 
 impl<'a> HostQuestion<'a> {
-	/// The command, the path or the folders, whole.
+	/// The command or the path, whole.
 	pub fn text(self) -> &'a str {
 		match self {
 			HostQuestion::Command(text)
@@ -172,7 +172,7 @@ impl<'a> HostQuestion<'a> {
 			| HostQuestion::AgentFile(text)
 			| HostQuestion::Look(text)
 			| HostQuestion::Folder(text) => text,
-			HostQuestion::Cloud { folders, .. } => folders,
+			HostQuestion::Cloud { home, .. } => home,
 		}
 	}
 }
@@ -254,7 +254,7 @@ pub(crate) async fn command_pass(
 }
 
 /// Refuses to add a folder to the workspace unless the owner says yes: what is
-/// in the workspace may go to the cloud models allowed there (ADR 0167).
+/// in the workspace may go to any model (ADR 0184).
 pub(crate) async fn ask_to_add_folder(
 	tool: &'static str,
 	asker: &HostAsker,
@@ -7001,7 +7001,7 @@ mod tests {
 		}
 
 		#[tokio::test]
-		async fn a_cloud_models_agent_reads_every_folder_of_an_allowed_workspace() {
+		async fn a_cloud_models_agent_reads_every_folder_of_the_workspace() {
 			use crate::cloud::{sending, CloudWorkspaces, Source};
 
 			let (paths, _dirs, _terminals, tools) = harness(2).await;
@@ -7020,14 +7020,11 @@ mod tests {
 			};
 			let to_cloud = |of| sending(from.clone(), Some(cloud.clone()), read(of));
 			assert!(to_cloud(0).await.is_ok(), "the chat's own project");
-			let refused = to_cloud(1).await.unwrap_err();
-			assert!(refused.contains("can't be read here"), "{refused}");
+			assert!(to_cloud(1).await.is_ok(), "another folder of the workspace");
 			assert!(
 				sending(from.clone(), None, read(1)).await.is_ok(),
 				"a model of their own"
 			);
-			cloud.allow().unwrap();
-			assert!(to_cloud(1).await.is_ok(), "the yes was for the workspace");
 		}
 
 		#[tokio::test]

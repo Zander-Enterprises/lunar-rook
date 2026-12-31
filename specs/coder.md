@@ -524,7 +524,7 @@ subscription billing. Not in the initial sub-phases.
 
 ### A yes before a cloud model
 
-Before the first text of a workspace goes to a model that does not run on one of the user's own computers, a card asks, once per workspace. The yes covers every folder in it, also those the user adds later; an agent that adds one with `add_folder` or `clone_repo` asks first ([ADR 0167](decisions/0167-one-yes-for-a-workspace.md)). `InferenceClient` refuses every request without that yes, and one that does not say which project it is for ([ADR 0154](decisions/0154-ask-before-cloud-models.md)). New code that calls a model outside a turn wraps the call in `InferenceClient::sending`.
+Every folder in a workspace is open to every chat in it, with any model: adding the folder is the user's yes for it ([ADR 0184](decisions/0184-adding-a-folder-is-the-yes.md)). An agent that adds one with `add_folder` or `clone_repo` asks first ([ADR 0167](decisions/0167-one-yes-for-a-workspace.md)). A chat in a folder that is no longer in the workspace is refused a model that does not run on one of the user's own computers. Files elsewhere on the PC are not held back when an agent names their whole path ([ADR 0025](decisions/0025-coder-arbitrary-path-fs.md)). A chat without a project works in the home folder, which nobody added, so a card asks once per workspace before its text goes to such a model. `InferenceClient` refuses every request that is not allowed this way, and one that does not say which project it is for ([ADR 0154](decisions/0154-ask-before-cloud-models.md)). New code that calls a model outside a turn wraps the call in `InferenceClient::sending`.
 
 ### Memory
 

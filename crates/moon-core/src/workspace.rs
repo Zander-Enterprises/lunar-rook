@@ -151,6 +151,9 @@ impl WorkspaceRegistry {
 		let canonical = Utf8PathBuf::from_path_buf(canonical)
 			.map_err(|p| MoonError::Internal(format!("non-utf8 path: {}", p.display())))?;
 		let canonical_str = canonical.to_string();
+		if let FolderOrigin::Worktree { parent_path, .. } = &origin {
+			check_worktree_place(&canonical, Utf8Path::new(parent_path))?;
+		}
 
 		let mut inner = self.write();
 
@@ -257,6 +260,13 @@ impl WorkspaceRegistry {
 				// git still lists a checkout whose directory is mid-
 				// removal; only bind what's live (`<path>/.git`).
 				if !wt_path.join(".git").exists() {
+					continue;
+				}
+				// The repair below writes, so not through a link that leads elsewhere.
+				let place = moon_gate::canonical(wt_path.as_std_path()).ok();
+				let place = place.and_then(|place| Utf8PathBuf::from_path_buf(place).ok());
+				if !place.is_some_and(|place| check_worktree_place(&place, Utf8Path::new(&parent.folder.path)).is_ok()) {
+					tracing::warn!(worktree = %wt_path, "not adopting a worktree that leads out of its project");
 					continue;
 				}
 				// Container-written absolute links don't resolve host-side;
@@ -452,10 +462,53 @@ impl WorkspaceRegistry {
 	}
 }
 
+/// Refuses a worktree that isn't really inside its project's `.worktrees/`.
+/// Worktrees are bound without a question, and what is bound may go to any
+/// model (ADR 0184): a link put in a checkout's place must not bring in a
+/// folder the user never added.
+fn check_worktree_place(place: &Utf8Path, parent: &Utf8Path) -> MoonResult<()> {
+	let parent = moon_gate::canonical(parent.as_std_path()).map_err(MoonError::from)?;
+	if place.as_std_path().starts_with(parent.join(crate::WORKTREES_DIR_NAME)) {
+		return Ok(());
+	}
+	Err(MoonError::invalid(format!(
+		"{place} is not inside the {} folder of its project",
+		crate::WORKTREES_DIR_NAME
+	)))
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
 	use tempfile::TempDir;
+
+	/// An empty folder where the IDE puts the worktrees of `parent`.
+	fn worktree_dir(parent: &TempDir, name: &str) -> Utf8PathBuf {
+		let path = parent.path().join(crate::WORKTREES_DIR_NAME).join(name);
+		std::fs::create_dir_all(&path).unwrap();
+		Utf8PathBuf::from_path_buf(path).unwrap()
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn a_link_in_a_worktrees_place_brings_in_no_other_folder() {
+		let parent = TempDir::new().unwrap();
+		let private = TempDir::new().unwrap();
+		let registry = test_registry();
+		let project = registry
+			.add_folder(Utf8PathBuf::from_path_buf(parent.path().to_path_buf()).unwrap())
+			.await
+			.unwrap();
+		let swapped = worktree_dir(&parent, "agent-1");
+		std::fs::remove_dir(&swapped).unwrap();
+		std::os::unix::fs::symlink(private.path(), &swapped).unwrap();
+
+		let added = registry
+			.add_worktree_folder(swapped, project.folder.path.clone(), "agent/1".into())
+			.await;
+		assert!(added.is_err());
+		assert_eq!(registry.snapshot().await.folders.len(), 1);
+	}
 
 	fn test_registry() -> WorkspaceRegistry {
 		WorkspaceRegistry::new("test-workspace".into())
@@ -565,9 +618,8 @@ mod tests {
 	#[tokio::test]
 	async fn add_worktree_folder_keeps_parent_active_and_marks_origin() {
 		let parent = TempDir::new().unwrap();
-		let wt = TempDir::new().unwrap();
 		let parent_path = Utf8PathBuf::from_path_buf(parent.path().to_path_buf()).unwrap();
-		let wt_path = Utf8PathBuf::from_path_buf(wt.path().to_path_buf()).unwrap();
+		let wt_path = worktree_dir(&parent, "agent-1");
 
 		let registry = test_registry();
 		let parent_entry = registry.add_folder(parent_path).await.unwrap();
@@ -591,18 +643,26 @@ mod tests {
 	/// added last: not where the user was.
 	#[tokio::test]
 	async fn removing_the_active_worktree_goes_back_to_its_project() {
-		let dirs: Vec<TempDir> = (0..4).map(|_| TempDir::new().unwrap()).collect();
+		let dirs: Vec<TempDir> = (0..2).map(|_| TempDir::new().unwrap()).collect();
 		let path = |i: usize| Utf8PathBuf::from_path_buf(dirs[i].path().to_path_buf()).unwrap();
 
 		let registry = test_registry();
 		let project = registry.add_folder(path(0)).await.unwrap();
 		let other = registry.add_folder(path(1)).await.unwrap();
 		let wt = registry
-			.add_worktree_folder(path(2), project.folder.path.clone(), "feature".into())
+			.add_worktree_folder(
+				worktree_dir(&dirs[0], "feature"),
+				project.folder.path.clone(),
+				"feature".into(),
+			)
 			.await
 			.unwrap();
 		let sibling = registry
-			.add_worktree_folder(path(3), project.folder.path.clone(), "other-feature".into())
+			.add_worktree_folder(
+				worktree_dir(&dirs[0], "other-feature"),
+				project.folder.path.clone(),
+				"other-feature".into(),
+			)
 			.await
 			.unwrap();
 		let active = || async { registry.snapshot().await.active_folder };
@@ -620,10 +680,9 @@ mod tests {
 	#[tokio::test]
 	async fn remove_folder_cascades_to_its_worktrees() {
 		let parent = TempDir::new().unwrap();
-		let wt = TempDir::new().unwrap();
 		let other = TempDir::new().unwrap();
 		let parent_path = Utf8PathBuf::from_path_buf(parent.path().to_path_buf()).unwrap();
-		let wt_path = Utf8PathBuf::from_path_buf(wt.path().to_path_buf()).unwrap();
+		let wt_path = worktree_dir(&parent, "agent-1");
 		let other_path = Utf8PathBuf::from_path_buf(other.path().to_path_buf()).unwrap();
 
 		let registry = test_registry();

@@ -358,27 +358,30 @@ async fn a_folder_card_has_a_yes_and_a_no() {
 }
 
 #[tokio::test]
-async fn a_cloud_card_gives_the_workspace_one_yes_or_a_no() {
+async fn a_cloud_card_asks_only_for_chats_without_a_project() {
 	let fixture = fixture().await;
-	let source = Source::Project(fixture.root.path().canonicalize().unwrap().to_str().unwrap().to_owned());
-	let cloud = || {
+	let added = Source::Project(fixture.root.path().canonicalize().unwrap().to_str().unwrap().to_owned());
+	let home = Source::Project(crate::cloud::home_folder().unwrap().to_string());
+	let send = |source| {
 		host_command::allow_cloud(
 			&fixture.coder.state,
 			&fixture.runtime,
 			&fixture.sink,
-			&source,
+			source,
 			"A service",
 			&fixture.cancel,
 		)
 	};
-	let (result, (card, outcome)) = tokio::join!(cloud(), fixture.pick("no"));
+	assert!(send(&added).await.is_ok(), "a folder of the workspace shows no card");
+	assert!(!fixture.coder.state.inference.cloud().allows_workspace());
+	let (result, (card, outcome)) = tokio::join!(send(&home), fixture.pick("no"));
 	assert_eq!(card.kind, CanopyKind::Cloud);
 	assert_eq!(option_ids(&card), ["yes", "no"]);
 	assert!(card.questions[0].question.contains("A service"));
 	assert_eq!(outcome, Ok(()));
 	assert!(matches!(result, Err(CoderError::CloudNotAllowed)));
 	assert!(!fixture.coder.state.inference.cloud().allows_workspace());
-	let (result, (_, outcome)) = tokio::join!(cloud(), fixture.pick("yes"));
+	let (result, (_, outcome)) = tokio::join!(send(&home), fixture.pick("yes"));
 	assert_eq!(outcome, Ok(()));
 	assert!(result.is_ok());
 	assert!(

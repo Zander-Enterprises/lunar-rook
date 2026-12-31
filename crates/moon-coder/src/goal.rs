@@ -71,6 +71,18 @@ pub struct Goal {
 	/// once that one closed.
 	#[serde(default)]
 	pub owner: String,
+	/// A coordinator gave it, as the task of its worker.
+	#[serde(default)]
+	pub from_coordinator: bool,
+	/// Paused by the coordinator, whose next steer goes on with it.
+	#[serde(default)]
+	pub stopped_by_coordinator: bool,
+	/// The coordinator gave up on it, so it does not hold up the coordinator's.
+	#[serde(default)]
+	pub given_up: bool,
+	/// The coordinator has heard how it ended.
+	#[serde(default)]
+	pub told: bool,
 }
 
 impl Goal {
@@ -86,6 +98,18 @@ impl Goal {
 			seen: String::new(),
 			resume_at_ms: None,
 			owner: String::new(),
+			from_coordinator: false,
+			stopped_by_coordinator: false,
+			given_up: false,
+			told: false,
+		}
+	}
+
+	/// The task of a worker, as its goal.
+	pub fn for_worker(task: &str) -> Goal {
+		Goal {
+			from_coordinator: true,
+			..Goal::new(task)
 		}
 	}
 
@@ -132,9 +156,56 @@ impl Goal {
 		if goes_on_anyway || self.status == GoalStatus::Done {
 			return false;
 		}
+		self.start_anew();
+		true
+	}
+
+	fn start_anew(&mut self) {
 		self.rest(GoalStatus::Active, "");
 		(self.empty_turns, self.nudges, self.asks) = (0, 0, 0);
+		(self.stopped_by_coordinator, self.given_up, self.told) = (false, false, false);
+	}
+
+	/// The coordinator stops its worker. One that rested already stays as it was.
+	pub fn stop_by_coordinator(&mut self, give_up: bool) {
+		self.given_up |= give_up;
+		if !self.is_active() {
+			return;
+		}
+		self.rest(GoalStatus::Paused, "The coordinator stopped it.");
+		// It did that itself, so it needs no word of it.
+		(self.stopped_by_coordinator, self.told) = (true, true);
+	}
+
+	/// The user stops what the coordinator had stopped: from now on only they end
+	/// the pause. True when that changed anything.
+	pub fn stop_by_user(&mut self) -> bool {
+		if !self.stopped_by_coordinator {
+			return false;
+		}
+		(self.stopped_by_coordinator, self.told) = (false, false);
+		self.note = "The user stopped it.".to_owned();
 		true
+	}
+
+	/// Takes in a coordinator's steer. Its own task grows by it, so that nothing
+	/// of the task is lost. A pause of the user's stays.
+	pub fn steer(&mut self, instruction: &str) {
+		if self.from_coordinator {
+			self.text.push_str("\n\nAdded later by the coordinator:\n");
+			self.text.push_str(instruction);
+		}
+		self.given_up = false;
+		let is_users_pause = self.status == GoalStatus::Paused && !self.stopped_by_coordinator;
+		if !self.stopped_by_coordinator && (!self.from_coordinator || is_users_pause) {
+			return;
+		}
+		// More work after it was met. Any other goes on as after a user's message.
+		if self.status == GoalStatus::Done {
+			self.start_anew();
+			return;
+		}
+		self.resume();
 	}
 
 	/// Counts a turn that ended with the goal unmet, where `work` describes the
@@ -270,7 +341,7 @@ pub fn cut_off(goal: &Goal, lost: &[String]) -> String {
 pub fn tool_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		TOOL,
-		"End the goal that the user gave this chat with `/goal`. `done`: it is met, all of it; say in `note` what shows that. `blocked`: only the user can get you further; say in `note` what you need from them. `stop_waiting`: the goal is not met, but the background jobs that run now are servers that never end, so Rook must not wait for them; say in `note` what they are. Rook checks `done` against running jobs and, in a worktree, uncommitted and unpushed work. If it finds some that is meant to stay so, call again and explain it in `left`. Without a goal this tool does nothing.",
+		"End the goal that the user gave this chat with `/goal`. `done`: it is met, all of it; say in `note` what shows that. `blocked`: only the user can get you further; say in `note` what you need from them. `stop_waiting`: the goal is not met, but the background jobs that run now are servers that never end, so Rook must not wait for them; say in `note` what they are. Rook checks `done` against running jobs, the goals of your workers and, in a worktree, uncommitted and unpushed work. If it finds some that is meant to stay so, call again and explain it in `left`. Without a goal this tool does nothing.",
 		json!({
 			"type": "object",
 			"properties": {
@@ -356,6 +427,43 @@ mod tests {
 		}
 		assert!(!goal.asks_again());
 		assert_eq!(goal.status, GoalStatus::Stuck);
+	}
+
+	#[test]
+	fn a_steer_adds_to_a_workers_task_and_goes_on_unless_the_user_stopped_it() {
+		let mut goal = Goal::for_worker("ship it");
+		goal.stop_by_coordinator(false);
+		assert_eq!((goal.status, goal.told), (GoalStatus::Paused, true));
+		goal.steer("and test it");
+		assert!(goal.is_active() && !goal.told);
+		assert!(goal.text.starts_with("ship it") && goal.text.ends_with("and test it"));
+
+		goal.rest(GoalStatus::Done, "shipped");
+		goal.steer("once more");
+		assert!(goal.is_active(), "more work after it was met");
+
+		goal.rest(GoalStatus::Paused, "stopped");
+		goal.steer("go");
+		assert_eq!(goal.status, GoalStatus::Paused);
+		assert!(goal.text.ends_with("go"), "kept for when the user goes on");
+	}
+
+	#[test]
+	fn a_steer_leaves_the_users_goal_as_it_is_but_ends_the_coordinators_stop() {
+		let mut goal = Goal::new("ship it");
+		goal.rest(GoalStatus::Blocked, "why");
+		goal.steer("go");
+		assert_eq!((goal.status, goal.text.as_str()), (GoalStatus::Blocked, "ship it"));
+
+		goal.resume();
+		goal.stop_by_coordinator(false);
+		goal.steer("go");
+		assert_eq!((goal.is_active(), goal.text.as_str()), (true, "ship it"));
+
+		goal.stop_by_coordinator(false);
+		assert!(goal.stop_by_user());
+		goal.steer("go");
+		assert_eq!(goal.status, GoalStatus::Paused);
 	}
 
 	#[test]

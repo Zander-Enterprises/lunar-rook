@@ -33,10 +33,12 @@ impl CoderHandle {
 		// All claimed before the first is loaded: loading a coordinator loads its
 		// workers too.
 		let mut claimed = Vec::new();
+		// Workers whose goal got stuck here, to tell once all are claimed.
+		let mut gone = Vec::new();
 		for folder in self.chat_folders().await {
 			let dir = sessions_dir(&self.state.coder_sessions_dir, &folder);
 			for id in chats_with_a_goal(&dir).await {
-				let Some(chat) = self.claim(&folder, &dir, id).await else {
+				let Some(chat) = self.claim(&folder, &dir, id, &mut gone).await else {
 					continue;
 				};
 				self.resuming().insert(chat.id.clone());
@@ -47,6 +49,27 @@ impl CoderHandle {
 			self.take_up(&chat).await;
 			self.resuming().remove(&chat.id);
 		}
+		for (worker, coordinator) in gone {
+			self.tell_of_a_lost_worktree(&worker, &coordinator).await;
+		}
+	}
+
+	/// Tells a coordinator of a worker whose chat is not loaded.
+	async fn tell_of_a_lost_worktree(&self, worker: &str, coordinator: &str) {
+		if self.state.runtime_for_session(coordinator).await.is_none() {
+			let Some(folder) = find_session_folder(&self.state, coordinator).await else {
+				return;
+			};
+			let _ = self
+				.open_session_boxed(folder.to_string(), coordinator.to_owned())
+				.await;
+		}
+		if !self.state.coordinator_workers.read().await.feeds(coordinator, worker) {
+			return;
+		}
+		let notice =
+			format!("Worker {worker}: its goal is stuck. Its worktree is gone.\nTell the user, or carry on another way.");
+		jobs::wake(&self.state, coordinator, notice).await;
 	}
 
 	fn resuming(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
@@ -75,7 +98,13 @@ impl CoderHandle {
 
 	/// Writes this Rook into the chat's goal. `None` when the chat is not to be
 	/// taken up: no active goal, put away, or another Rook's.
-	async fn claim(&self, folder: &Utf8Path, dir: &Utf8Path, id: String) -> Option<Claimed> {
+	async fn claim(
+		&self,
+		folder: &Utf8Path,
+		dir: &Utf8Path,
+		id: String,
+		gone: &mut Vec<(String, String)>,
+	) -> Option<Claimed> {
 		let _lock = lock(dir).await?;
 		let Ok(LoadedSession { header, records, .. }) = sessions::load(dir, &id).await else {
 			// Not the error: it may quote the chat.
@@ -90,6 +119,11 @@ impl CoderHandle {
 		if let Some(worktree) = &header.worktree_root {
 			if !Utf8Path::new(worktree).is_dir() {
 				self.give_up_on(folder, dir, &header, goal).await;
+				gone.extend(
+					header
+						.orchestrator_session_id
+						.map(|coordinator| (header.id, coordinator)),
+				);
 				return None;
 			}
 			// Its commands would run in the main checkout.
@@ -113,6 +147,7 @@ impl CoderHandle {
 	/// loaded: there is no place for it to work in.
 	async fn give_up_on(&self, folder: &Utf8Path, dir: &Utf8Path, header: &SessionHeader, mut goal: Goal) {
 		goal.rest(GoalStatus::Stuck, "Its worktree is gone.");
+		goal.told = header.orchestrator_session_id.is_some();
 		let record = SessionRecord::Goal(Some(goal.clone()));
 		if let Err(err) = sessions::append_record(dir, header, &record).await {
 			tracing::warn!(error = %err, session_id = %header.id, "could not record a chat's goal");
@@ -215,7 +250,7 @@ async fn chats_with_a_goal(dir: &Utf8Path) -> Vec<String> {
 	found
 }
 
-fn latest_goal(records: &[SessionRecord]) -> Option<Goal> {
+pub(super) fn latest_goal(records: &[SessionRecord]) -> Option<Goal> {
 	let latest = records.iter().rev().find_map(|record| match record {
 		SessionRecord::Goal(goal) => Some(goal.clone()),
 		_ => None,

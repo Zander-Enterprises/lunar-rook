@@ -88,7 +88,7 @@ pub fn is_worker_tool(name: &str) -> bool {
 pub(crate) fn spawn_worker_tool_definition(offered: &[OfferedModel]) -> ToolDefinition {
 	ToolDefinition::function(
 		"spawn_worker",
-		"Spawn a worker — a peer top-level coder session — and seed it with a task prompt. Returns a `worker_id` handle immediately; the worker runs in the background and does not block. The worker is an ordinary agent session (full toolkit, can edit files). It shows up in the sessions list and the user can take over. Use this to delegate a self-contained piece of work to an autonomous agent.\n\nBy default the worker gets its own git worktree on a fresh `moon/<name>` branch off the coordinator's own project — isolated deliverable, mergeable later. Pass `worktree: false` to run the worker **in place** instead: directly in the target folder's existing checkout, on whatever branch is checked out, uncommitted changes included. Use in-place for quick fixes on the current branch, work that must build on uncommitted state, or a follow-up inside an existing worker's worktree (pass that worktree as `folder`). In-place workers share the tree with anything else working there — edits and commits are not isolated, and `land_worker` has nothing to merge (commits already land on the checked-out branch). Only spawn multiple in-place workers on one folder when their files can't collide.\n\nGive the worker a short `name`: it becomes its session title (and, for worktree workers, the branch `moon/<name>` and worktree directory), so the user can tell your workers apart at a glance.",
+		"Spawn a worker — a peer top-level coder session — and seed it with a task prompt. Returns a `worker_id` handle immediately; the worker runs in the background and does not block. The worker is an ordinary agent session (full toolkit, can edit files). It shows up in the sessions list and the user can take over. Use this to delegate a self-contained piece of work to an autonomous agent.\n\nThe task becomes the worker's goal: Rook keeps it at work until it reports the task done or blocked, and you are told once when that happens, or when it gets stuck or the user stops it. While you have a goal of your own, you can't report it done as long as a worker's goal is not met.\n\nBy default the worker gets its own git worktree on a fresh `moon/<name>` branch off the coordinator's own project — isolated deliverable, mergeable later. Pass `worktree: false` to run the worker **in place** instead: directly in the target folder's existing checkout, on whatever branch is checked out, uncommitted changes included. Use in-place for quick fixes on the current branch, work that must build on uncommitted state, or a follow-up inside an existing worker's worktree (pass that worktree as `folder`). In-place workers share the tree with anything else working there — edits and commits are not isolated, and `land_worker` has nothing to merge (commits already land on the checked-out branch). Only spawn multiple in-place workers on one folder when their files can't collide.\n\nGive the worker a short `name`: it becomes its session title (and, for worktree workers, the branch `moon/<name>` and worktree directory), so the user can tell your workers apart at a glance.",
 		json!({
 			"type": "object",
 			"properties": {
@@ -173,7 +173,7 @@ pub fn observe_worker_tool_definition() -> ToolDefinition {
 pub fn steer_worker_tool_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"steer_worker",
-		"Send a steering message to a worker mid-turn. The message is queued and delivered at the worker's next loop iteration — the same way a user steers a coder session. Use this to redirect a worker, answer a question it asked in its transcript (not via `ask_user`), or nudge it when it's going down the wrong path. Do not use it to poll; use `observe_worker` for that.",
+		"Send a steering message to a worker mid-turn. The message is queued and delivered at the worker's next loop iteration — the same way a user steers a coder session. Use this to redirect a worker, answer a question it asked in its transcript (not via `ask_user`), or nudge it when it's going down the wrong path. Your message is added to the worker's goal and goes on with it, also after your own `abort_worker`; a goal the user stopped stays stopped. Do not use it to poll; use `observe_worker` for that.",
 		json!({
 			"type": "object",
 			"properties": {
@@ -195,13 +195,17 @@ pub fn steer_worker_tool_definition() -> ToolDefinition {
 pub fn abort_worker_tool_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"abort_worker",
-		"Cancel a worker's in-flight turn. The worker keeps its partial assistant message and completed tool calls, same as an Esc-abort on a normal session. Use this when a worker is clearly off track and you want to stop it before steering it onto a better path.",
+		"Cancel a worker's in-flight turn. The worker keeps its partial assistant message and completed tool calls, same as an Esc-abort on a normal session. Use this when a worker is clearly off track and you want to stop it before steering it onto a better path. Its goal is paused until you `steer_worker` it again. With `give_up: true` you drop the worker's goal for good, so that it no longer keeps you from reporting yours done.",
 		json!({
 			"type": "object",
 			"properties": {
 				"worker_id": {
 					"type": "string",
 					"description": "The worker id returned by `spawn_worker`."
+				},
+				"give_up": {
+					"type": "boolean",
+					"description": "Optional, default false. You no longer expect this worker to finish its task."
 				}
 			},
 			"required": ["worker_id"]

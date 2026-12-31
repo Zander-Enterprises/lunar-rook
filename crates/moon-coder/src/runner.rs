@@ -642,6 +642,8 @@ struct SessionRuntime {
 	goal: std::sync::Mutex<Option<crate::goal::Goal>>,
 	/// Counts the watches over a chat that waits; only the last one acts.
 	goal_watch: std::sync::atomic::AtomicU64,
+	/// The goal tells the coordinator of the turn that just ended.
+	goal_speaks: std::sync::atomic::AtomicBool,
 	/// The `claude` kept between turns for the jobs it runs.
 	claude: claude_process::ClaudeSlot,
 	/// Rook closes: nothing starts a turn any more.
@@ -682,6 +684,7 @@ impl SessionRuntime {
 			jobs: JobLedger::default(),
 			goal: Default::default(),
 			goal_watch: Default::default(),
+			goal_speaks: Default::default(),
 			claude: claude_process::ClaudeSlot::default(),
 			is_closing: Default::default(),
 			was_stopped: Default::default(),
@@ -4758,7 +4761,10 @@ impl CoderHandle {
 		};
 		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), id.clone());
 		if let Some(rt) = mounted.as_ref().filter(|_| archived) {
+			// A steer of the coordinator's must not take it out again.
+			goals::stop_by_user(&self.state, rt, &sink).await;
 			goals::put_away(rt, &sink).await;
+			goals::tell_coordinator(&self.state, rt, &sink).await;
 		}
 		sessions::append_header(&dir, &header).await?;
 		if let Err(err) = sessions::append_summary_state(&dir, &header).await {
@@ -5554,6 +5560,8 @@ impl CoderHandle {
 		let removed = fs.runtimes.write().await.remove(&id);
 		if let Some(rt) = removed {
 			rt.graph_files().close();
+			// A deleted chat has no goal, so the stopped turn records none.
+			goals::restore(&rt, None);
 			if let Some(token) = rt.turn.lock().await.cancel.as_ref() {
 				token.cancel();
 			}
@@ -5844,7 +5852,7 @@ impl CoderHandle {
 		// The turn only: background sub-agents and `notify`
 		// processes keep running and still report (ADR 0102). A
 		// second Esc stops them via `stop_background`.
-		self.stop_turn(&rt, &id).await;
+		self.stop_as_user(&rt, &id).await;
 	}
 
 	/// Stop a session's background work that would wake it: running
@@ -5865,6 +5873,15 @@ impl CoderHandle {
 				id
 			}
 		};
+		if let Some((rt, folder)) = self.state.runtime_for_session(&id).await {
+			let sink = FolderEventSink::new(self.state.events.clone(), folder.to_string(), id.clone());
+			goals::stop_by_user(&self.state, &rt, &sink).await;
+		}
+		self.stop_work(id).await;
+	}
+
+	/// [`Self::stop_background`], without saying who stops it.
+	async fn stop_work(&self, id: String) {
 		for token in self.state.detached_tasks.read().await.live_tokens_of(&id) {
 			token.cancel();
 		}
@@ -5874,7 +5891,7 @@ impl CoderHandle {
 			for job in rt.jobs.running(JobRunner::Claude) {
 				jobs::stop_claudes(&self.state, &rt, &sink, &job).await;
 			}
-			goals::pause(&rt, &sink).await;
+			goals::pause(&self.state, &rt, &sink).await;
 		}
 	}
 
@@ -6687,13 +6704,20 @@ impl CoderHandle {
 
 	/// Abort a specific session's in-flight turn by id (ADR 0030).
 	/// No-op when the session isn't mounted or has no turn running.
-	/// Used by an orchestrator's `abort_worker`.
+	/// The user's stop from the phone.
 	pub async fn abort_session(&self, session_id: &str) {
 		let Some((rt, _)) = self.state.runtime_for_session(session_id).await else {
 			return;
 		};
 		// The turn only, like `abort` (ADR 0102).
-		self.stop_turn(&rt, session_id).await;
+		self.stop_as_user(&rt, session_id).await;
+	}
+
+	async fn stop_as_user(&self, rt: &SessionRuntime, session_id: &str) {
+		let folder = rt.session.lock().await.header.cwd.clone();
+		let sink = FolderEventSink::new(self.state.events.clone(), folder, session_id.to_owned());
+		goals::stop_by_user(&self.state, rt, &sink).await;
+		self.stop_turn(rt, session_id).await;
 	}
 
 	/// Stops the running turn. Between two turns, it stops the goal from
@@ -6706,7 +6730,7 @@ impl CoderHandle {
 		}
 		let folder = rt.session.lock().await.header.cwd.clone();
 		let sink = FolderEventSink::new(self.state.events.clone(), folder, session_id.to_owned());
-		goals::pause(rt, &sink).await;
+		goals::pause(&self.state, rt, &sink).await;
 	}
 
 	/// Fetch a compact snapshot of a session's current state by id
@@ -7132,7 +7156,7 @@ impl CoderHandle {
 /// there's no title yet. Used to make wake / disconnect messages read
 /// `fix-login-redirect` instead of an opaque `sess-…` id. Best-effort;
 /// falls back to the bare id.
-async fn worker_label(state: &Arc<CoderState>, worker_id: &str) -> String {
+async fn worker_label(state: &CoderState, worker_id: &str) -> String {
 	let Some((rt, _)) = state.runtime_for_session(worker_id).await else {
 		return worker_id.to_string();
 	};
@@ -8202,6 +8226,7 @@ fn spawn_turn_loop(
 					drop(turn);
 					cancel_outer = fresh;
 				};
+				goals::note_end(&rt_for_turn, result.is_ok());
 				publish_turn_settled(&state, &rt_for_turn, &result).await;
 				match &result {
 					Ok(()) => {
@@ -9602,7 +9627,7 @@ type BoxedOpenSession<'a> = std::pin::Pin<
 /// project, not the coordinator's — restart-time remounts must not
 /// assume a single dir, or cross-project fleet members get dropped
 /// as "deleted" on rebuild.
-async fn find_session_folder(state: &Arc<CoderState>, session_id: &str) -> Option<Utf8PathBuf> {
+async fn find_session_folder(state: &CoderState, session_id: &str) -> Option<Utf8PathBuf> {
 	for entry in state.workspaces.folders().await {
 		let folder = Utf8PathBuf::from(&entry.folder.path);
 		let dir = sessions_dir(&state.coder_sessions_dir, &folder);
@@ -10292,6 +10317,7 @@ async fn handle_spawn_worker(
 	// snapshot rides the same pre-seed header write.
 	if let Some((worker_rt, _)) = state.runtime_for_session(&summary.id).await {
 		{
+			goals::give(&worker_rt, task);
 			let mut session = worker_rt.session.lock().await;
 			session.header.orchestrator_session_id = Some(orchestrator_id.clone());
 			session.header.model_override = model.clone();
@@ -10356,7 +10382,7 @@ async fn handle_spawn_worker(
 	// UI concern and is left (the card renders the seed error via the
 	// orchestrator's tool_result, which the turn emits on this `Err`).
 	if let Err(err) = handle
-		.send_to_as_coordinator(&summary.id, task.to_string(), Vec::new())
+		.send_to_as_coordinator(&summary.id, crate::goal::opening(task), Vec::new())
 		.await
 	{
 		state
@@ -10368,6 +10394,10 @@ async fn handle_spawn_worker(
 		// detach a restart would resurrect this never-started worker.
 		persist_worker_detached(state, &orchestrator_id, &summary.id, None).await;
 		return Err(err);
+	}
+	if let Some((worker_rt, worker_folder)) = state.runtime_for_session(&summary.id).await {
+		let worker_sink = FolderEventSink::new(state.events.clone(), worker_folder.to_string(), summary.id.clone());
+		goals::changed(&worker_rt, &worker_sink).await;
 	}
 	// The worker's worktree just became a bound folder; the folder bar
 	// has no other way to learn about a bind it didn't initiate
@@ -10444,6 +10474,10 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 				// blocked until someone answers, and without a wake the
 				// coordinator would only find out on a poll it has no
 				// reason to make — the user ends up answering by hand.
+				let ends_a_turn = matches!(envelope.event, CoderEvent::TurnComplete | CoderEvent::Error { .. });
+				if ends_a_turn && goal_tells_of_the_end(&state, &worker_id).await {
+					continue;
+				}
 				match &envelope.event {
 					CoderEvent::TurnComplete => {
 						// Lead with the worker's name (not the opaque id) and carry
@@ -10453,13 +10487,7 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 						let remaining = state.coordinator_workers.read().await.attached_count(&orchestrator_id);
 						// One that waits is not done, and must not be read so.
 						let worker = state.runtime_for_session(&worker_id).await.map(|(worker, _)| worker);
-						let waiting = worker
-							.as_ref()
-							.and_then(|worker| jobs::waiting_line(&worker.jobs.waited_for()));
-						// Its goal sends it back to work, and says so where it can't.
-						if waiting.is_none() && worker.is_some_and(|worker| goals::is_active(&worker)) {
-							continue;
-						}
+						let waiting = worker.and_then(|worker| jobs::waiting_line(&worker.jobs.waited_for()));
 						let notice = match waiting {
 							Some(waiting) => format!(
 								"Worker {label} ended a turn while it has {waiting}. It goes on by itself when they end, \
@@ -10544,6 +10572,13 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 			jobs::wake(&state, &orchestrator_id, notice).await;
 		}
 	});
+}
+
+/// Whether the worker's goal tells the coordinator of the turn that just ended.
+/// Read once: a later error, outside a turn, is told of as ever.
+async fn goal_tells_of_the_end(state: &Arc<CoderState>, worker_id: &str) -> bool {
+	let worker = state.runtime_for_session(worker_id).await.map(|(worker, _)| worker);
+	worker.is_some_and(|worker| worker.goal_speaks.swap(false, std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Whether a worker of this coordinator isn't in a turn, and so may have
@@ -10705,10 +10740,30 @@ async fn handle_steer_worker(state: &Arc<CoderState>, args: &Value) -> Result<Va
 		return Err(CoderError::invalid_args("steer_worker", "text must not be empty"));
 	}
 	ensure_worker_still_attached(state, "steer_worker", &parsed.worker_id).await?;
+	let worker = state.runtime_for_session(&parsed.worker_id).await;
+	// Before the send, so that the turn it starts has the goal.
+	let before = worker.as_ref().and_then(|(rt, _)| goals::steer(rt, &parsed.text));
 	let handle = CoderHandle { state: state.clone() };
-	handle
+	let sent = handle
 		.send_to_as_coordinator(&parsed.worker_id, parsed.text, Vec::new())
-		.await?;
+		.await;
+	let Some((rt, folder)) = worker.filter(|_| before.is_some()) else {
+		sent?;
+		return Ok(json!({ "status": "steered" }));
+	};
+	if let Err(err) = sent {
+		goals::restore(&rt, before);
+		return Err(err);
+	}
+	let sink = FolderEventSink::new(state.events.clone(), folder.to_string(), parsed.worker_id);
+	goals::changed(&rt, &sink).await;
+	let is_paused = goals::of(&rt).is_some_and(|goal| goal.status == crate::goal::GoalStatus::Paused);
+	if is_paused {
+		return Ok(json!({
+			"status": "steered",
+			"goal": "the user paused this worker's goal; only the user goes on with it",
+		}));
+	}
 	Ok(json!({ "status": "steered" }))
 }
 
@@ -10717,13 +10772,20 @@ async fn handle_abort_worker(state: &Arc<CoderState>, args: &Value) -> Result<Va
 	#[derive(serde::Deserialize)]
 	struct AbortArgs {
 		worker_id: String,
+		#[serde(default)]
+		give_up: bool,
 	}
 	let parsed: AbortArgs =
 		serde_json::from_value(args.clone()).map_err(|err| CoderError::invalid_args("abort_worker", err.to_string()))?;
 	ensure_worker_still_attached(state, "abort_worker", &parsed.worker_id).await?;
 	let handle = CoderHandle { state: state.clone() };
-	handle.abort_session(&parsed.worker_id).await;
-	handle.stop_background(Some(&parsed.worker_id)).await;
+	if let Some((rt, folder)) = state.runtime_for_session(&parsed.worker_id).await {
+		let sink = FolderEventSink::new(state.events.clone(), folder.to_string(), parsed.worker_id.clone());
+		// Before the cancel, so that the stop is not read as the user's.
+		goals::stop_by_coordinator(&rt, &sink, parsed.give_up).await;
+		handle.stop_turn(&rt, &parsed.worker_id).await;
+	}
+	handle.stop_work(parsed.worker_id).await;
 	Ok(json!({ "status": "aborted" }))
 }
 

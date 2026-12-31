@@ -143,7 +143,7 @@ impl CoderHandle {
 			signals.is_cut_off &= !rt.was_stopped.load(Ordering::Relaxed);
 			goal = goals::of(&rt);
 			if !signals.is_running && !signals.has_card {
-				waiting_for = goals::waited_for(&self.state, &rt, &chat.id).await;
+				waiting_for = goals::waited_for(&self.state, &rt, &chat.id).await.names;
 			}
 		}
 		if goal.as_ref().is_some_and(|goal| goal.resume_at_ms.is_some()) {

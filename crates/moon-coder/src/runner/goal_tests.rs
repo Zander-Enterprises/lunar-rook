@@ -308,6 +308,26 @@ fn git(folder: &str, args: &[&str]) {
 }
 
 #[tokio::test]
+async fn a_worker_leaves_the_push_to_its_coordinator_and_says_so() {
+	let stage = Stage::with_a_goal().await;
+	let rt = stage.rt().await;
+	let folder = rt.session.lock().await.header.cwd.clone();
+	rt.session.lock().await.header.worktree_root = Some(folder.clone());
+	rt.goal.lock().unwrap().as_mut().unwrap().from_coordinator = true;
+	git(&folder, &["init", "-q", "-b", "work"]);
+	std::fs::write(format!("{folder}/a"), "x").unwrap();
+	let done = json!({ "status": "done", "note": "It is built." });
+
+	let refused = stage.reports(done.clone()).await.unwrap_err().to_string();
+	assert!(refused.contains("1 changed file(s)"), "{refused}");
+	git(&folder, &["add", "."]);
+	git(&folder, &["commit", "-qm", "one"]);
+	stage.reports(done).await.unwrap();
+	let note = stage.kept_goal().await.unwrap().note;
+	assert!(note.contains("Left to you: the branch has no upstream"), "{note}");
+}
+
+#[tokio::test]
 async fn done_is_checked_against_the_worktree_but_not_against_ignored_files() {
 	let stage = Stage::with_a_goal().await;
 	let folder = stage.rt().await.session.lock().await.header.cwd.clone();
@@ -681,6 +701,235 @@ async fn the_wait_survives_a_restart() {
 	stage.is_left_alone(0).await;
 	stage.is_sent_back(1).await;
 	assert!(!stage.read("stdin.log").contains(CUT_OFF));
+}
+
+// ── Coordinators and their workers (ADR 0188) ───────────────────
+
+/// A coordinator and the worker it started, which is the stage's chat. The
+/// coordinator is made to look busy, so that what it is told waits in its queue.
+async fn fleet() -> (Stage, String) {
+	let mut stage = Stage::new().await;
+	let coordinator = stage.coder.new_session().await.unwrap().id;
+	let (rt, folder) = stage.coder.state.runtime_for_session(&coordinator).await.unwrap();
+	let dir = sessions_dir(&stage.coder.state.coder_sessions_dir, &folder);
+	let header = {
+		let mut session = rt.session.lock().await;
+		session.session_dir = Some(dir.clone());
+		session.header.cwd = folder.to_string();
+		session.header.clone()
+	};
+	let asked = SessionRecord::User {
+		text: "land it".into(),
+		images: Vec::new(),
+		from_coordinator: false,
+	};
+	sessions::append_record(&dir, &header, &asked).await.unwrap();
+	rt.turn.lock().await.cancel = Some(CancellationToken::new());
+	let sink = FolderEventSink::new(
+		stage.coder.state.events.clone(),
+		folder.to_string(),
+		coordinator.clone(),
+	);
+	let args = json!({ "task": "ship it", "name": "ship", "worktree": false });
+	let spawned = handle_spawn_worker(&stage.coder.state, &sink, "call-1", &args)
+		.await
+		.unwrap();
+	stage.session_id = spawned["worker_id"].as_str().unwrap().to_owned();
+	stage.take_up("Goal: ship it").await;
+	stage.say(&[state_of("running"), json!({ "type": "system", "subtype": "init" })]);
+	(stage, coordinator)
+}
+
+impl Stage {
+	/// What waits for the coordinator, once it had time to arrive.
+	async fn told(&self, coordinator: &str) -> Vec<String> {
+		pause_for(600).await;
+		let (rt, _) = self.coder.state.runtime_for_session(coordinator).await.unwrap();
+		let session = rt.session.lock().await;
+		session.pending_steers.iter().map(|steer| steer.text.clone()).collect()
+	}
+
+	/// The coordinator, with a goal of its own, reports it.
+	async fn coordinator_reports(&self, coordinator: &str, status: &str) -> Result<Value, CoderError> {
+		let (rt, folder) = self.coder.state.runtime_for_session(coordinator).await.unwrap();
+		goals::restore(&rt, Some(Goal::new("land it")));
+		let sink = FolderEventSink::new(
+			self.coder.state.events.clone(),
+			folder.to_string(),
+			coordinator.to_owned(),
+		);
+		goals::report(&self.coder.state, &rt, &sink, &json!({ "status": status, "note": "x" })).await
+	}
+
+	async fn coordinator_aborts(&self, give_up: bool) {
+		let args = json!({ "worker_id": self.session_id, "give_up": give_up });
+		handle_abort_worker(&self.coder.state, &args).await.unwrap();
+	}
+
+	async fn coordinator_steers(&self, text: &str) {
+		let args = json!({ "worker_id": self.session_id, "text": text });
+		handle_steer_worker(&self.coder.state, &args).await.unwrap();
+	}
+
+	async fn ends_its_turn(&mut self) {
+		self.say(&answers("Hm."));
+		self.turn_ends().await;
+		self.is_left_alone(self.nudges()).await;
+	}
+}
+
+#[tokio::test]
+async fn a_worker_started_by_a_coordinator_has_its_task_as_its_goal() {
+	let (stage, _) = fleet().await;
+	let goal = stage.goal().await;
+	assert_eq!(
+		(goal.text.as_str(), goal.status, goal.from_coordinator),
+		("ship it", GoalStatus::Active, true)
+	);
+	assert_eq!(stage.kept_goal().await.unwrap().text, "ship it");
+}
+
+#[tokio::test]
+async fn the_coordinator_is_told_once_how_the_goal_ended() {
+	for (status, how) in [("done", "is done"), ("blocked", "is blocked")] {
+		let (mut stage, coordinator) = fleet().await;
+		stage
+			.reports(json!({ "status": status, "note": "It is out." }))
+			.await
+			.unwrap();
+		assert!(stage.told(&coordinator).await.is_empty(), "not before the turn ends");
+		stage.ends_its_turn().await;
+		let told = stage.told(&coordinator).await;
+		assert_eq!(told.len(), 1, "{told:?}");
+		assert!(told[0].contains(how) && told[0].contains("It is out."), "{told:?}");
+	}
+}
+
+#[tokio::test]
+async fn the_coordinator_is_told_once_of_a_worker_that_got_stuck() {
+	let (mut stage, coordinator) = fleet().await;
+	let tries = usize::from(MAX_EMPTY_TURNS);
+	for time in 0..=tries {
+		if time > 0 {
+			assert!(stage.told(&coordinator).await.is_empty());
+			stage.is_sent_back(time).await;
+		}
+		stage.say(&answers("Soon."));
+		stage.turn_ends().await;
+	}
+	let told = stage.told(&coordinator).await;
+	assert_eq!(told.len(), 1, "{told:?}");
+	assert!(told[0].contains("is stuck"), "{told:?}");
+}
+
+#[tokio::test]
+async fn the_users_stop_stays_the_users() {
+	let (mut stage, coordinator) = fleet().await;
+	stage.coder.abort_session(&stage.session_id).await;
+	stage.ends_its_turn().await;
+	let told = stage.told(&coordinator).await;
+	assert_eq!(told.len(), 1, "{told:?}");
+	assert!(told[0].contains("is paused"), "{told:?}");
+
+	stage.coordinator_steers("go on").await;
+	assert_eq!(stage.status().await, GoalStatus::Paused);
+}
+
+#[tokio::test]
+async fn a_steer_after_the_coordinators_own_stop_goes_on_with_the_goal() {
+	let (mut stage, coordinator) = fleet().await;
+	stage.coordinator_aborts(false).await;
+	stage.ends_its_turn().await;
+	assert_eq!(stage.status().await, GoalStatus::Paused);
+	assert!(stage.told(&coordinator).await.is_empty(), "it stopped it itself");
+
+	stage.coordinator_steers("test it too").await;
+	let goal = stage.goal().await;
+	assert_eq!(goal.status, GoalStatus::Active);
+	assert!(
+		goal.text.contains("ship it") && goal.text.contains("test it too"),
+		"{}",
+		goal.text
+	);
+}
+
+#[tokio::test]
+async fn the_users_stop_after_the_coordinators_takes_it_over() {
+	let (mut stage, coordinator) = fleet().await;
+	stage.coordinator_aborts(false).await;
+	stage.ends_its_turn().await;
+	stage.coder.abort_session(&stage.session_id).await;
+	assert_eq!(stage.told(&coordinator).await.len(), 1);
+	stage.coordinator_steers("go on").await;
+	assert_eq!(stage.status().await, GoalStatus::Paused);
+}
+
+#[tokio::test]
+async fn done_is_refused_while_a_worker_is_not_finished_but_blocked_is_not() {
+	let (stage, coordinator) = fleet().await;
+	let refused = stage.coordinator_reports(&coordinator, "done").await.unwrap_err();
+	let refused = refused.to_string();
+	assert!(
+		refused.contains(&stage.session_id) && refused.contains("still at work"),
+		"{refused}"
+	);
+	assert!(refused.contains("give_up"), "{refused}");
+	stage.coordinator_reports(&coordinator, "blocked").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_worker_that_is_given_up_disconnected_or_deleted_does_not_block() {
+	for way in ["given up", "disconnected", "deleted"] {
+		let (stage, coordinator) = fleet().await;
+		match way {
+			"given up" => stage.coordinator_aborts(true).await,
+			"disconnected" => {
+				stage.coder.disconnect_worker(&stage.session_id).await;
+			}
+			_ => stage.coder.delete_session(stage.session_id.clone()).await.unwrap(),
+		}
+		let reported = stage.coordinator_reports(&coordinator, "done").await;
+		assert!(reported.is_ok(), "{way}: {reported:?}");
+	}
+}
+
+#[tokio::test]
+async fn a_coordinator_rests_while_its_worker_works_and_is_not_asked() {
+	let (stage, coordinator) = fleet().await;
+	let (rt, folder) = stage.coder.state.runtime_for_session(&coordinator).await.unwrap();
+	rt.turn.lock().await.cancel = None;
+	goals::restore(&rt, Some(Goal::new("land it")));
+	let sink = FolderEventSink::new(stage.coder.state.events.clone(), folder.to_string(), coordinator);
+	let next = goals::after_turn(&stage.coder.state, &rt, &sink).await;
+	assert!(matches!(next, goals::Next::Wait));
+	goals::follow(&stage.coder.state, &rt, &sink, next);
+	// Past the time after which other work is asked about.
+	pause_for(2500).await;
+	assert_eq!(goals::of(&rt).map(|goal| (goal.asks, goal.nudges)), Some((0, 0)));
+	assert!(rt.turn.lock().await.cancel.is_none());
+}
+
+#[tokio::test]
+async fn after_a_restart_the_coordinator_loaded_first_still_counts_its_worker() {
+	let (mut stage, coordinator) = fleet().await;
+	stage.restart().await;
+	stage.coder.open_session(coordinator.clone()).await.unwrap();
+	let refused = stage.coordinator_reports(&coordinator, "done").await.unwrap_err();
+	assert!(refused.to_string().contains(&stage.session_id), "{refused}");
+}
+
+#[tokio::test]
+async fn after_a_restart_a_worker_loaded_first_still_tells_its_coordinator() {
+	let (mut stage, coordinator) = fleet().await;
+	stage.restart().await;
+	stage.coder.open_session(stage.session_id.clone()).await.unwrap();
+	stage.coder.abort_session(&stage.session_id).await;
+	wait_for(
+		&mut stage.events,
+		|event| matches!(event, CoderEvent::UserMessage { text, .. } if text.contains("its goal is paused")),
+	)
+	.await;
+	assert!(stage.coder.state.runtime_for_session(&coordinator).await.is_some());
 }
 
 // ── With real agents ────────────────────────────────────────────

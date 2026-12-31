@@ -2187,7 +2187,7 @@ agent calls `report_goal(status: done|blocked|stop_waiting, note, left?)`.
 - `stop_waiting` says that the jobs running now are servers that never end.
 - `done` is refused while a job runs, or while the chat's own worktree has
   uncommitted files or unpushed commits, until the agent explains them in
-  `left`.
+  `left`. A worker need not push; its coordinator is told what is only here.
 - States: `active`, `paused` (the user stopped it), `blocked` (the agent
   needs the user), `stuck` (three turns changed nothing, one failed, or it took too long) and
   `done`. The user's next message goes on with any but `done`; `/goal stop`
@@ -2198,6 +2198,9 @@ agent calls `report_goal(status: done|blocked|stop_waiting, note, left?)`.
   ([ADR 0186](decisions/0186-goals-after-a-restart.md)).
 - The tool is offered only to a chat with a goal, except in Claude Code,
   whose process can outlive the turn.
+- A worker's task is its goal. Its coordinator hears once how it ended, and
+  can't report its own goal `done` while a worker's is unmet
+  ([ADR 0188](decisions/0188-a-coordinators-goal-covers-its-workers.md)).
 
 ### Background work ([ADR 0053](decisions/0053-detached-task-subagents.md), [ADR 0091](decisions/0091-background-only-subagents.md), [ADR 0102](decisions/0102-background-work.md))
 

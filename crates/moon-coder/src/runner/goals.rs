@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Weak;
 use std::time::Duration;
 
+use super::resume_goals::latest_goal;
 use super::*;
 use crate::goal::{self, Command, Goal, GoalStatus};
 use crate::jobs::{this_rook, Job};
@@ -86,9 +87,102 @@ pub(super) async fn release(rt: &SessionRuntime) {
 }
 
 /// Records the goal as it is now and shows it in the panel.
-async fn changed(rt: &SessionRuntime, sink: &FolderEventSink) {
+pub(super) async fn changed(rt: &SessionRuntime, sink: &FolderEventSink) {
 	keep(rt).await;
 	sink.send(CoderEvent::GoalChanged { goal: of(rt) });
+}
+
+/// Gives a worker its task as its goal.
+pub(super) fn give(rt: &SessionRuntime, task: &str) {
+	change(rt, |goal| *goal = Some(Goal::for_worker(task)));
+}
+
+/// Takes a coordinator's steer into its worker's goal. Returns the goal as it
+/// was, to put back if the message can't be sent.
+pub(super) fn steer(rt: &SessionRuntime, instruction: &str) -> Option<Goal> {
+	change(rt, |goal| {
+		let before = goal.clone();
+		if let Some(goal) = goal {
+			goal.steer(instruction);
+		}
+		before
+	})
+}
+
+/// The coordinator stops its worker. Called before the turn is cancelled, so
+/// that the stop is not read as the user's.
+pub(super) async fn stop_by_coordinator(rt: &SessionRuntime, sink: &FolderEventSink, give_up: bool) {
+	let has_goal = change(rt, |goal| {
+		let Some(goal) = goal else {
+			return false;
+		};
+		goal.stop_by_coordinator(give_up);
+		true
+	});
+	if has_goal {
+		changed(rt, sink).await;
+	}
+}
+
+/// The user stops a chat that its coordinator had stopped already.
+pub(super) async fn stop_by_user(state: &Arc<CoderState>, rt: &SessionRuntime, sink: &FolderEventSink) {
+	if !change(rt, |goal| goal.as_mut().is_some_and(Goal::stop_by_user)) {
+		return;
+	}
+	changed(rt, sink).await;
+	// The end of a running turn tells of it.
+	if !is_at_work(rt).await {
+		tell_coordinator(state, rt, sink).await;
+	}
+}
+
+/// Records, as a turn ends, whether the goal tells the coordinator of it, so
+/// that the coordinator does not get a second notice for the turn.
+pub(super) fn note_end(rt: &SessionRuntime, succeeded: bool) {
+	let speaks = change(rt, |goal| {
+		goal.as_ref().is_some_and(|goal| match goal.is_active() {
+			// It is sent back to work.
+			true => succeeded,
+			false => !goal.told,
+		})
+	});
+	rt.goal_speaks.store(speaks, Ordering::Relaxed);
+}
+
+/// Tells a worker's coordinator, once, how the goal ended.
+pub(super) async fn tell_coordinator(state: &Arc<CoderState>, rt: &SessionRuntime, sink: &FolderEventSink) {
+	let has_news = |goal: &Goal| !goal.is_active() && !goal.told;
+	if !change(rt, |goal| goal.as_ref().is_some_and(has_news)) {
+		return;
+	}
+	let worker = sink.session_id();
+	let handle = CoderHandle { state: state.clone() };
+	// Mounts the coordinator after a restart.
+	let Some(coordinator) = handle.attached_coordinator_of(worker).await else {
+		return;
+	};
+	let goal = change(rt, |goal| {
+		let goal = goal.as_mut().filter(|goal| has_news(goal))?;
+		goal.told = true;
+		Some(goal.clone())
+	});
+	let Some(goal) = goal else {
+		return;
+	};
+	keep(rt).await;
+	let label = worker_label(state, worker).await;
+	let note = truncate_for_notice(&goal.note, WORKER_PROMPT_NOTICE_MAX);
+	let (how, next) = match goal.status {
+		GoalStatus::Done => ("done", "Check it with `observe_worker` or `review_worker_changes`."),
+		GoalStatus::Blocked => ("blocked", "Help it with `steer_worker` if you can, or tell the user."),
+		GoalStatus::Paused => (
+			"paused",
+			"The user stopped it, and only the user goes on with it: don't steer it on.",
+		),
+		GoalStatus::Stuck | GoalStatus::Active => ("stuck", "Steer it on, tell the user, or carry on another way."),
+	};
+	let notice = format!("Worker {label}: its goal is {how}. {note}\n{next}");
+	jobs::wake(state, &coordinator, notice).await;
 }
 
 /// Takes in a message of the user's: `/goal` sets or removes a goal, and any
@@ -166,6 +260,9 @@ pub(super) async fn after_turn(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>
 	if matches!(goal.status, GoalStatus::Paused | GoalStatus::Stuck) {
 		changed(rt, sink).await;
 	}
+	if !goal.is_active() && !is_at_work(rt).await {
+		tell_coordinator(state, rt, sink).await;
+	}
 	// The end of a newer turn decides for itself.
 	if !goal.is_active() || is_at_work(rt).await {
 		return Next::Rest;
@@ -174,7 +271,7 @@ pub(super) async fn after_turn(state: &Arc<CoderState>, rt: &Arc<SessionRuntime>
 		changed(rt, sink).await;
 		return Next::AwaitReset(at);
 	}
-	if !waited_for(state, rt, sink.session_id()).await.is_empty() {
+	if !waited_for(state, rt, sink.session_id()).await.names.is_empty() {
 		// A turn that went through may have ended a wait for a reset.
 		keep(rt).await;
 		return Next::Wait;
@@ -232,12 +329,12 @@ async fn watch_over(state: Arc<CoderState>, rt: Weak<SessionRuntime>, sink: Fold
 			continue;
 		}
 		let waited_for = waited_for(&state, &rt, sink.session_id()).await;
-		if !waited_for.is_empty() {
+		if !waited_for.names.is_empty() {
 			was_idle = false;
-			if started.elapsed() < LONG_WAIT {
+			if started.elapsed() < LONG_WAIT || !waited_for.needs_a_look {
 				continue;
 			}
-			return ask_about(&state, &rt, &sink, &waited_for).await;
+			return ask_about(&state, &rt, &sink, &waited_for.names).await;
 		}
 		// Twice, since news of what just ended may be on its way.
 		if was_idle {
@@ -319,9 +416,10 @@ async fn say(state: &Arc<CoderState>, rt: &SessionRuntime, sink: &FolderEventSin
 }
 
 /// The agent was stopped, or what it waited for, while no turn ran.
-pub(super) async fn pause(rt: &SessionRuntime, sink: &FolderEventSink) {
+pub(super) async fn pause(state: &Arc<CoderState>, rt: &SessionRuntime, sink: &FolderEventSink) {
 	if is_active(rt) && !is_at_work(rt).await {
 		rest(rt, sink, GoalStatus::Paused, STOPPED).await;
+		tell_coordinator(state, rt, sink).await;
 	}
 }
 
@@ -347,19 +445,7 @@ async fn give_up(state: &Arc<CoderState>, rt: &SessionRuntime, sink: &FolderEven
 	changed(rt, sink).await;
 	let note = of(rt).map(|goal| goal.note).unwrap_or_default();
 	call_the_user(state, rt, &format!("Rook stopped working on the goal. {note}")).await;
-	let worker = sink.session_id();
-	let coordinator = {
-		let workers = state.coordinator_workers.read().await;
-		workers.orchestrator_of(worker).map(str::to_owned)
-	};
-	if let Some(coordinator) = coordinator {
-		let label = worker_label(state, worker).await;
-		let notice = format!(
-			"Worker {label} stopped short of its goal and is not working on: {note}\n\
-			 Tell the user, or carry on another way."
-		);
-		jobs::wake(state, &coordinator, notice).await;
-	}
+	tell_coordinator(state, rt, sink).await;
 }
 
 /// Tells the user that the agent can't go on without them.
@@ -375,12 +461,20 @@ fn jobs_waited_for(rt: &SessionRuntime) -> Vec<Job> {
 	jobs
 }
 
+pub(super) struct WaitedFor {
+	pub(super) names: Vec<String>,
+	/// Some of it may run for ever without anybody looking, so the agent is
+	/// asked about it in the end. A worker with a goal is looked after by that.
+	needs_a_look: bool,
+}
+
 /// What will bring the chat back by itself: jobs, sub-agents and workers at work.
-pub(super) async fn waited_for(state: &Arc<CoderState>, rt: &SessionRuntime, session_id: &str) -> Vec<String> {
+pub(super) async fn waited_for(state: &Arc<CoderState>, rt: &SessionRuntime, session_id: &str) -> WaitedFor {
 	let mut found: Vec<String> = jobs_waited_for(rt).into_iter().map(|job| job.command).collect();
 	if sub_agents(state, session_id).await.running > 0 {
 		found.push("a sub-agent".to_owned());
 	}
+	let mut needs_a_look = !found.is_empty();
 	for (worker, worker_rt) in attached_workers(state, session_id).await {
 		let is_busy = is_at_work(&worker_rt).await
 			|| may_go_on(&worker_rt).await
@@ -388,9 +482,56 @@ pub(super) async fn waited_for(state: &Arc<CoderState>, rt: &SessionRuntime, ses
 			|| sub_agents(state, &worker).await.running > 0;
 		if is_busy {
 			found.push(format!("worker {}", worker_label(state, &worker).await));
+			needs_a_look |= !is_active(&worker_rt);
 		}
 	}
+	WaitedFor {
+		names: found,
+		needs_a_look,
+	}
+}
+
+/// The workers of a coordinator whose goal is not met, with how each stands.
+/// One that is disconnected, closed, archived, deleted or given up on is not
+/// counted. One that is not loaded is read from its file.
+async fn unfinished_workers(state: &CoderState, session_id: &str) -> Vec<String> {
+	let mut workers = state.coordinator_workers.read().await.workers_of(session_id);
+	workers.sort();
+	let mut found = Vec::new();
+	for (worker, attached) in workers {
+		if !attached {
+			continue;
+		}
+		let Some(goal) = goal_of_worker(state, &worker).await else {
+			continue;
+		};
+		if goal.given_up {
+			continue;
+		}
+		let how = match goal.status {
+			GoalStatus::Done => continue,
+			GoalStatus::Active => "still at work".to_owned(),
+			GoalStatus::Paused if goal.stopped_by_coordinator => "stopped by you".to_owned(),
+			GoalStatus::Paused => "paused by the user".to_owned(),
+			GoalStatus::Blocked => format!("blocked: {}", truncate_for_notice(&goal.note, WORKER_PROMPT_NOTICE_MAX)),
+			GoalStatus::Stuck => format!("stuck: {}", truncate_for_notice(&goal.note, WORKER_PROMPT_NOTICE_MAX)),
+		};
+		found.push(format!("{} is {how}", worker_label(state, &worker).await));
+	}
 	found
+}
+
+/// The goal of a worker that still counts. `None` without one, or once the
+/// worker's chat is archived or deleted.
+async fn goal_of_worker(state: &CoderState, worker: &str) -> Option<Goal> {
+	if let Some((rt, _)) = state.runtime_for_session(worker).await {
+		let archived = rt.session.lock().await.header.archived;
+		return of(&rt).filter(|_| !archived);
+	}
+	let folder = find_session_folder(state, worker).await?;
+	let dir = sessions_dir(&state.coder_sessions_dir, &folder);
+	let loaded = sessions::load(&dir, worker).await.ok()?;
+	latest_goal(&loaded.records).filter(|_| !loaded.header.archived)
 }
 
 struct SubAgents {
@@ -489,13 +630,30 @@ async fn loose_ends(state: &CoderState, rt: &SessionRuntime, folder: &str) -> Ve
 	if changed > 0 {
 		found.push(format!("{changed} changed file(s) are not committed"));
 	}
-	let branch = checkout.host.git_branch().await.unwrap_or_default();
-	if !branch.has_upstream {
-		found.push("the branch has no upstream, so it may not be pushed (`git push -u` sets one)".to_owned());
-	} else if branch.ahead > 0 {
-		found.push(format!("{} commit(s) are not pushed", branch.ahead));
+	// A coordinator lands or publishes its workers' branches.
+	if !of(rt).is_some_and(|goal| goal.from_coordinator) {
+		found.extend(unpushed(&checkout).await);
 	}
 	found
+}
+
+/// What says that the branch of a checkout is only on this PC.
+async fn unpushed(checkout: &WorkspaceFolderEntry) -> Option<String> {
+	let branch = checkout.host.git_branch().await.unwrap_or_default();
+	if !branch.has_upstream {
+		return Some("the branch has no upstream, so it may not be pushed (`git push -u` sets one)".to_owned());
+	}
+	(branch.ahead > 0).then(|| format!("{} commit(s) are not pushed", branch.ahead))
+}
+
+/// For the coordinator, when its worker's work is only on this PC.
+async fn left_to_the_coordinator(state: &CoderState, rt: &SessionRuntime, folder: &str) -> Option<String> {
+	if !of(rt).is_some_and(|goal| goal.from_coordinator) {
+		return None;
+	}
+	rt.session.lock().await.header.worktree_root.as_ref()?;
+	let checkout = checkout(state, rt, folder).await?;
+	unpushed(&checkout).await
 }
 
 #[derive(serde::Deserialize)]
@@ -548,6 +706,18 @@ pub(super) async fn report(
 		keep(rt).await;
 		return Ok(json!({ "goal": "active", "next": "Go on with the goal." }));
 	}
+	let workers = unfinished_workers(state, sink.session_id()).await;
+	if !workers.is_empty() {
+		return Err(CoderError::tool_failed(
+			goal::TOOL,
+			format!(
+				"not done yet: these workers have not met their goals: {}. Steer each on with `steer_worker` and end \
+				 your turn: you are told how it goes. To give one up, call `abort_worker` with `give_up: true`, or \
+				 `close_worker` it. If only the user can get you further, report `blocked`.",
+				workers.join("; ")
+			),
+		));
+	}
 	let left = report.left.trim();
 	let found = loose_ends(state, rt, &sink.folder).await;
 	if !found.is_empty() && left.is_empty() {
@@ -562,6 +732,10 @@ pub(super) async fn report(
 	let note = match found.is_empty() {
 		true => note.to_owned(),
 		false => format!("{note}\nLeft as it is ({}): {left}", found.join("; ")),
+	};
+	let note = match left_to_the_coordinator(state, rt, &sink.folder).await {
+		Some(unpushed) => format!("{note}\nLeft to you: {unpushed}."),
+		None => note,
 	};
 	rest(rt, sink, GoalStatus::Done, &note).await;
 	Ok(json!({ "goal": "done" }))

@@ -6,8 +6,10 @@ mod canopy;
 pub mod changes;
 pub mod chat;
 pub mod digest;
+mod goal_news;
 pub use canopy::{canopy, listen_canopy};
 pub use changes::listen_changes;
+pub use goal_news::watch_goals;
 
 use anyhow::{bail, ensure, Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
@@ -334,12 +336,16 @@ async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookActi
 	})
 }
 
-async fn has_active_goal(source: &Source<'_>, folder: Option<&str>, id: &str) -> bool {
+async fn facts_for(source: &Source<'_>, folder: Option<&str>, id: &str) -> Option<RookFacts> {
 	let facts = source.facts(folder).await;
+	facts.into_iter().find(|facts| facts.id == id)
+}
+
+async fn has_active_goal(source: &Source<'_>, folder: Option<&str>, id: &str) -> bool {
+	let facts = facts_for(source, folder, id).await;
 	facts
-		.iter()
-		.filter(|facts| facts.id == id)
-		.any(|facts| facts.goal.as_ref().is_some_and(|goal| goal.status == "active"))
+		.and_then(|facts| facts.goal)
+		.is_some_and(|goal| goal.status == "active")
 }
 
 async fn act_on(
@@ -375,6 +381,8 @@ async fn act_on(
 			let events = source.events(folder, &found.id, HISTORY_EVENTS).await?;
 			let mut info = summary(found, project, live);
 			info.digest = Some(digest::digest(&events));
+			// After the read, which mounted the chat.
+			info.facts = facts_for(source, folder, &info.id).await;
 			Ok(Outcome::sessions(vec![info]))
 		}
 	}
@@ -747,9 +755,12 @@ mod tests {
 				"coder_list_sessions" => serde_json::json!([{"id":"s1","title":"T","created_at_ms":1,"updated_at_ms":1}]),
 				"coder_running_sessions" => serde_json::json!(["s1"]),
 				"coder_open_session" => serde_json::json!({"events":events}),
+				"coder_session_facts" => serde_json::json!([
+					{"id":"s1","state":"stalled","goal":{"text":"ship","status":"stuck","note":"A turn failed."}}
+				]),
 				other => panic!("Unexpected {other}"),
 			},
-			4,
+			5,
 		)
 		.await;
 		let action = RookAction::Inspect {
@@ -764,6 +775,8 @@ mod tests {
 		assert_eq!(digest.ask, "fix it");
 		assert_eq!(digest.calls[0].target, "a.rs");
 		assert!(rows[0].sessions[0].running);
+		let facts = rows[0].sessions[0].facts.as_ref().unwrap();
+		assert_eq!(facts.goal.as_ref().unwrap().status, "stuck");
 	}
 
 	#[tokio::test]

@@ -25,6 +25,7 @@
 mod canopy;
 pub use canopy::Refusal as CanopyRefusal;
 mod host_command;
+mod notice;
 mod overseer;
 mod resume_goals;
 mod session_state;

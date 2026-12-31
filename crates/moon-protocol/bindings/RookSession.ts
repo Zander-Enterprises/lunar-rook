@@ -4,6 +4,6 @@ import type { RookFacts } from "./RookFacts";
 
 export type RookSession = { id: string, title: string, project: string, digest: RookDigest | null, running: boolean, failed: boolean, interrupted: boolean, archived: boolean, updated_at_ms: number, 
 /**
- * What the Sessions page shows (ADR 0187). Only in a listing.
+ * What the Sessions page shows (ADR 0187). Only in a listing and a digest.
  */
 facts: RookFacts | null, };

@@ -492,10 +492,7 @@ fn translate<'a>(messages: &'a [ChatMessage], mark_system_cache: bool, mark_last
 					tracing::debug!("dropping empty assistant message before sending to Anthropic");
 					continue;
 				}
-				out.push(Message {
-					role: "assistant",
-					content: blocks,
-				});
+				push_assistant(&mut out, blocks);
 			}
 			ChatMessage::Tool {
 				tool_call_id,
@@ -554,6 +551,27 @@ fn push_or_merge_user<'a>(out: &mut Vec<Message<'a>>, mut blocks: Vec<Block<'a>>
 		Some(prev) if prev.role == "user" => prev.content.append(&mut blocks),
 		_ => out.push(Message {
 			role: "user",
+			content: blocks,
+		}),
+	}
+}
+
+/// A message of Rook's own (`add_to_chat`) can open a chat or follow an answer.
+/// Anthropic wants a user message first, and no two of one role in a row.
+fn push_assistant<'a>(out: &mut Vec<Message<'a>>, mut blocks: Vec<Block<'a>>) {
+	if out.is_empty() {
+		out.push(Message {
+			role: "user",
+			content: vec![Block::Text {
+				text: "(Rook opened this chat.)",
+				cache_control: None,
+			}],
+		});
+	}
+	match out.last_mut() {
+		Some(prev) if prev.role == "assistant" => prev.content.append(&mut blocks),
+		_ => out.push(Message {
+			role: "assistant",
 			content: blocks,
 		}),
 	}
@@ -1374,6 +1392,20 @@ mod tests {
 
 	fn user_msg(text: &str) -> ChatMessage {
 		ChatMessage::user(text)
+	}
+
+	#[test]
+	fn a_chat_that_begins_with_messages_of_rooks_starts_with_a_user_message() {
+		let said = |text: &str| ChatMessage::Assistant {
+			content: Some(text.into()),
+			thinking_blocks: Vec::new(),
+			tool_calls: Vec::new(),
+		};
+		let messages = [said("one"), said("two")];
+		let t = translate(&messages, false, false);
+		let roles: Vec<_> = t.messages.iter().map(|message| message.role).collect();
+		assert_eq!(roles, ["user", "assistant"]);
+		assert_eq!(t.messages[1].content.len(), 2);
 	}
 
 	#[test]

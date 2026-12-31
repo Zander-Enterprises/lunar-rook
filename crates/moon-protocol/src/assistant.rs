@@ -55,7 +55,7 @@ pub struct RookSession {
 	pub archived: bool,
 	#[ts(type = "number")]
 	pub updated_at_ms: i64,
-	/// What the Sessions page shows (ADR 0187). Only in a listing.
+	/// What the Sessions page shows (ADR 0187). Only in a listing and a digest.
 	#[serde(default)]
 	pub facts: Option<RookFacts>,
 }

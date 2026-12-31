@@ -254,6 +254,11 @@ short digest of one, sends it a message, stops it (after the owner's yes), start
 a new one in a project, and asks a project's code graph where things are. It
 cannot answer a card. See [ADR 0170](decisions/0170-canopy-oversees-sessions.md).
 
+It also sets a session's goal when the owner asks, and shows each goal and its
+state. A goal that ends as blocked or stuck on an open workspace is told once in
+its chat, without a model turn and after any running one. See
+[ADR 0189](decisions/0189-canopy-goals.md).
+
 Canopy alone has the tool `look_at_screen` and a Look button. Each look asks
 the owner, refuses password prompts and fullscreen windows, and shows the
 picture only to a model on this PC, which it deletes first. See

@@ -289,8 +289,10 @@ Linux uses `Ctrl`; macOS `Cmd`. We test for `navigator.platform`.
 ## Media a turn made
 
 The chat shows images (GIF and SVG included), video and sound under the turn
-that made them (ADR 0181). The phone follows the same contract. Logic:
-`src/lib/turnMedia.ts`.
+that made them (ADR 0181). The phone follows the same contract
+([ADR 0185](decisions/0185-phone-turn-media.md)), with these limits: it draws
+only files inside the open folder, up to 16 MB each, and does not open a file
+from its name. Logic: `src/lib/turnMedia.ts`.
 
 A turn is one delivered user message and everything up to the next. It made a
 file when:

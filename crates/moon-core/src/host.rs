@@ -398,6 +398,9 @@ pub trait WorkspaceHost: Send + Sync {
 	/// protocol (host-only) can never serve it.
 	async fn read_preview_bytes(&self, abs_path: &Utf8Path) -> MoonResult<Vec<u8>>;
 
+	/// Up to `len` bytes of a workspace file from `offset`; empty past the end.
+	async fn read_file_range(&self, path: &Utf8Path, offset: u64, len: usize) -> MoonResult<Vec<u8>>;
+
 	/// Absolute host path to the repo's `.git/info/exclude` —
 	/// resolved via `git rev-parse --git-common-dir`. Returns `None`
 	/// when the folder isn't a git repo (no `.git` dir). The command
@@ -1612,6 +1615,26 @@ impl WorkspaceHost for LocalHost {
 
 	async fn absolute_path(&self, path: &Utf8Path) -> MoonResult<String> {
 		Ok(self.resolve(path)?.to_string())
+	}
+
+	async fn read_file_range(&self, path: &Utf8Path, offset: u64, len: usize) -> MoonResult<Vec<u8>> {
+		use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+		let resolved = self.resolve(path)?;
+		let mut file = tokio::fs::File::open(resolved.as_std_path())
+			.await
+			.map_err(MoonError::from)?;
+		file
+			.seek(std::io::SeekFrom::Start(offset))
+			.await
+			.map_err(MoonError::from)?;
+		let mut bytes = Vec::new();
+		file
+			.take(len as u64)
+			.read_to_end(&mut bytes)
+			.await
+			.map_err(MoonError::from)?;
+		Ok(bytes)
 	}
 
 	async fn read_preview_bytes(&self, abs_path: &Utf8Path) -> MoonResult<Vec<u8>> {

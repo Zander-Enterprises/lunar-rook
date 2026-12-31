@@ -5,6 +5,8 @@
 	import WorkerCards from './WorkerCards.svelte';
 	import { diffSections } from './diff';
 	import Markdown from './Markdown.svelte';
+	import TurnMedia from './TurnMedia.svelte';
+	import { splitTurns, type Turn } from './turnMedia';
 	import QuoteBar from './QuoteBar.svelte';
 	import QuoteChips from './QuoteChips.svelte';
 	import QuoteList from './QuoteList.svelte';
@@ -70,6 +72,10 @@
 	// Full-size preview target for a tool-returned image
 	// (screenshot, image-file read).
 	let lightboxUrl = $state<string | null>(null);
+
+	function zoomImage(url: string): void {
+		lightboxUrl = url;
+	}
 
 	// User-row id whose action chips (edit & resend / replay) are
 	// showing. Tap a user bubble to toggle; any action clears it.
@@ -788,6 +794,21 @@
 	const windowStart = $derived(Math.max(0, windowEnd - visibleCount));
 	const windowedRows = $derived(app.rows.slice(windowStart, windowEnd));
 	const groupedItems = $derived(groupToolRows(windowedRows));
+	// Each turn's media hangs under its last row.
+	const turnEnds = $derived(
+		new Map(splitTurns(app.rows).map((turn): [string, Turn] => [rowKey(turn.rows.at(-1)), turn])),
+	);
+
+	function rowKey(row: TranscriptRow | undefined): string {
+		return row === undefined ? '' : `${row.kind}${row.id}`;
+	}
+
+	// Media that arrives late makes the transcript taller; stay at the bottom.
+	function keepPinned(): void {
+		if (pinned && transcriptEl) {
+			transcriptEl.scrollTop = transcriptEl.scrollHeight;
+		}
+	}
 	const hiddenAbove = $derived(windowStart);
 	const hiddenBelow = $derived(app.rows.length - windowEnd);
 
@@ -1296,7 +1317,7 @@
 					class="bubble assistant"
 					title={whenTitle(row.at)}
 					onclick={(e) => {
-						if ((e.target as HTMLElement).closest('a, button, details, summary')) {
+						if ((e.target as HTMLElement).closest('a, button, details, summary, video, audio')) {
 							return;
 						}
 						assistantActionsFor = assistantActionsFor === row.id ? null : row.id;
@@ -1305,7 +1326,13 @@
 					<button class="copy-md" title="Copy raw markdown" onclick={() => void copyMarkdown(row.id, row.text)}
 						>{copiedMd === row.id ? '✓' : '⧉'}</button
 					>
-					<Markdown text={row.text} repoUrl={app.repoUrl} allowHtmlPreview={true} />
+					<Markdown
+						text={row.text}
+						repoUrl={app.repoUrl}
+						allowHtmlPreview={true}
+						onZoomMedia={zoomImage}
+						streaming={(row.streaming ?? false) && app.busy}
+					/>
 				</div>
 				{#if !app.busy && assistantActionsFor === row.id && app.resumeAnchorFor(row.id) !== null}
 					<div class="assistant-actions">
@@ -1533,7 +1560,13 @@
 		{/if}
 	{/snippet}
 
-	<div class="transcript" bind:this={transcriptEl} onscroll={onTranscriptScroll}>
+	<div
+		class="transcript"
+		bind:this={transcriptEl}
+		onscroll={onTranscriptScroll}
+		onloadcapture={keepPinned}
+		onloadedmetadatacapture={keepPinned}
+	>
 		{#if app.olderHistoryError}
 			<div class="load-error" role="alert">
 				<span>Couldn't load older messages: {app.olderHistoryError}</span>
@@ -1549,6 +1582,7 @@
 			</button>
 		{/if}
 		{#each groupedItems as item (item.kind === 'group' ? 'grp:' + item.id : item.row.kind + item.row.id)}
+			{@const turn = turnEnds.get(rowKey(item.kind === 'group' ? item.rows.at(-1) : item.row))}
 			{#if item.kind === 'group'}
 				<div class="transcript-item" data-transcript-item>
 					<details class="tool-group" class:error={item.summary.errors > 0 || item.summary.failedCommands > 0}>
@@ -1574,10 +1608,16 @@
 							{/each}
 						</div>
 					</details>
+					{#if turn}
+						<TurnMedia {turn} running={app.busy && turn.endsAt === null} onZoom={zoomImage} />
+					{/if}
 				</div>
 			{:else}
 				<div class="transcript-item" data-transcript-item>
 					{@render renderRow(item.row)}
+					{#if turn}
+						<TurnMedia {turn} running={app.busy && turn.endsAt === null} onZoom={zoomImage} />
+					{/if}
 				</div>
 			{/if}
 		{/each}
@@ -1831,7 +1871,7 @@
 		aria-label="Image preview"
 		tabindex="-1"
 	>
-		<img class="lightbox-image" src={lightboxUrl} alt="Tool result at full size" />
+		<img class="lightbox-image" src={lightboxUrl} alt="Shown at full size" />
 		<button type="button" class="lightbox-close" title="Close" onclick={() => (lightboxUrl = null)}>×</button>
 	</div>
 {/if}

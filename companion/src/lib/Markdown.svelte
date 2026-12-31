@@ -1,7 +1,9 @@
 <script lang="ts">
-	import { onDestroy, tick } from 'svelte';
+	import { mount, onDestroy, tick, unmount } from 'svelte';
 	import MarkdownIt from 'markdown-it';
 	import { mountHtmlPreviews } from './htmlPreview';
+	import ReplyMedia from './ReplyMedia.svelte';
+	import { localMediaPath } from './turnMedia';
 
 	const HTML_PREVIEW_INFO = /^html\s+preview$/i;
 
@@ -25,6 +27,19 @@
 		tokens[idx]?.attrSet('target', '_blank');
 		tokens[idx]?.attrSet('rel', 'noopener noreferrer');
 		return defaultLink(tokens, idx, options, env, self);
+	};
+
+	// A reply's local media gets an empty slot; an `<img>` would fetch the path
+	// from the relay, which doesn't have the file.
+	const defaultImage =
+		md.renderer.rules.image ?? ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+	md.renderer.rules.image = (tokens, idx, options, env, self) => {
+		const localMedia = env !== null && typeof env === 'object' && Reflect.get(env, 'localMedia') === true;
+		const path = localMedia ? localMediaPath(tokens[idx]?.attrGet('src') ?? '') : null;
+		if (path === null) {
+			return defaultImage(tokens, idx, options, env, self);
+		}
+		return `<span class="md-media" data-path="${md.utils.escapeHtml(path)}"></span>`;
 	};
 
 	// Render closed `html preview` fences as sandboxed iframes (ADR 0127),
@@ -113,8 +128,16 @@
 		}
 	});
 
-	type Props = { text: string; repoUrl?: string | null; allowHtmlPreview?: boolean };
-	let { text, repoUrl = null, allowHtmlPreview = false }: Props = $props();
+	type Props = {
+		text: string;
+		repoUrl?: string | null;
+		allowHtmlPreview?: boolean;
+		/** Set for agent replies: their local media is fetched over the bridge. */
+		onZoomMedia?: ((url: string) => void) | undefined;
+		/** Media loads once the reply has stopped streaming. */
+		streaming?: boolean;
+	};
+	let { text, repoUrl = null, allowHtmlPreview = false, onZoomMedia, streaming = false }: Props = $props();
 
 	let rootEl = $state<HTMLDivElement>();
 
@@ -129,6 +152,7 @@
 
 	let pendingRepoUrl: string | null = null;
 	let pendingAllowPreview = false;
+	let pendingLocalMedia = false;
 	$effect(() => {
 		pending = text;
 		// Read synchronously so the effect *tracks* repoUrl: the SCM
@@ -138,6 +162,7 @@
 		// links.
 		pendingRepoUrl = repoUrl;
 		pendingAllowPreview = allowHtmlPreview;
+		pendingLocalMedia = onZoomMedia !== undefined;
 		if (frame !== null) {
 			return;
 		}
@@ -146,6 +171,7 @@
 			html = md.render(pending, {
 				repoUrl: pendingRepoUrl,
 				allowHtmlPreview: pendingAllowPreview,
+				localMedia: pendingLocalMedia,
 				srcLines: pendingAllowPreview ? pending.split('\n') : undefined,
 			});
 		});
@@ -166,6 +192,32 @@
 				});
 			}
 		});
+	});
+
+	$effect(() => {
+		void html;
+		const el = rootEl;
+		const onZoom = onZoomMedia;
+		if (!el || !onZoom || streaming) {
+			return;
+		}
+		let stale = false;
+		let players: ReturnType<typeof mount>[] = [];
+		void tick().then(() => {
+			if (stale) {
+				return;
+			}
+			players = Array.from(el.querySelectorAll<HTMLElement>('.md-media'), (slot) => {
+				slot.replaceChildren();
+				return mount(ReplyMedia, { target: slot, props: { path: slot.dataset.path ?? '', onZoom } });
+			});
+		});
+		return () => {
+			stale = true;
+			for (const player of players) {
+				void unmount(player);
+			}
+		};
 	});
 
 	onDestroy(() => {
@@ -243,6 +295,9 @@
 	.md :global(hr) {
 		border: none;
 		border-top: 1px solid var(--border);
+	}
+	.md :global(.md-media) {
+		display: block;
 	}
 	.md :global(.md-html-preview) {
 		margin: 6px 0 0;

@@ -21,5 +21,6 @@
 
 pub mod e2e;
 pub mod hf_sign_in;
+pub mod media;
 pub mod relay;
 pub mod rpc;

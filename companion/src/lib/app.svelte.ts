@@ -8,7 +8,9 @@
 
 import { endedBackground, type BackgroundStatus } from './backgroundResult';
 import { forgetAll, ideFor, parsePairLink, type PairLink } from './e2e';
+import { MediaCache, type MediaChunk, type MediaSource, type MediaStat } from './mediaLoad';
 import { BridgeSocket, clearConnection, loadConnection, type Connection } from './transport';
+import type { Lookup, TurnFile } from './turnMedia';
 import {
 	touchesWorkerCards,
 	workerAnswer,
@@ -2658,6 +2660,53 @@ class CompanionState {
 		}
 	}
 
+	/** Media fetched for the open chat, kept across reconnects. */
+	#media = new MediaCache();
+	#mediaSessionId: string | null = null;
+
+	/** Where the open chat's relative paths start: its worktree, or the folder. */
+	get mediaBase(): string {
+		return this.sessions.find((session) => session.id === this.activeSession)?.worktree_root ?? '';
+	}
+
+	/** Ask the IDE what a path in the open folder leads to. */
+	async lookUpMedia(path: string): Promise<Lookup> {
+		if (!this.activeWorkspace || !this.activeFolder) {
+			throw new Error('no folder is open');
+		}
+		const found = await this.#call<MediaStat>(
+			this.activeWorkspace,
+			'workspace_media_stat',
+			{ folder: this.activeFolder, path },
+			this.activeIde,
+		);
+		if (found.kind !== 'file') {
+			return { kind: found.kind };
+		}
+		return { kind: 'file', path: found.path, modifiedMs: found.modified_ms };
+	}
+
+	/** A file already fetched, so a redrawn row shows it at once. */
+	peekMedia(file: TurnFile): MediaSource | null {
+		return this.#media.peek(this.#mediaKey(file));
+	}
+
+	loadMedia(file: TurnFile): Promise<MediaSource> {
+		const workspace = this.activeWorkspace;
+		const folder = this.activeFolder;
+		const ide = this.activeIde;
+		if (!workspace || !folder) {
+			return Promise.reject(new Error('no folder is open'));
+		}
+		return this.#media.load(this.#mediaKey(file), file.path, (offset) =>
+			this.#call<MediaChunk>(workspace, 'workspace_media_read', { folder, path: file.path, offset }, ide),
+		);
+	}
+
+	#mediaKey(file: TurnFile): string {
+		return [this.activeIde, this.activeWorkspace, this.activeFolder, file.path, file.modifiedMs].join('\n');
+	}
+
 	/** Open a session: subscribe to live events, then observe-open on
 	 * the backend — the transcript replay rides in the RPC response
 	 * (so it can't race the subscription, and the desktop's own
@@ -2665,6 +2714,10 @@ class CompanionState {
 	async openSession(id: string): Promise<void> {
 		if (!this.activeWorkspace) {
 			return;
+		}
+		if (this.#mediaSessionId !== id) {
+			this.#media.clear();
+			this.#mediaSessionId = id;
 		}
 		this.activeSession = id;
 		this.rows = [];

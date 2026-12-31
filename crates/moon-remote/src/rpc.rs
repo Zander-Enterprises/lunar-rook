@@ -37,6 +37,8 @@
 //!   answers that session's card only.
 //! - `coder_worker_permissions` → `Vec<WorkerPermission>`: the permission
 //!   cards a chat's workers wait on.
+//! - `workspace_media_stat` / `workspace_media_read`: a turn's media, only
+//!   from inside the named folder (see [`crate::media`]).
 
 use std::sync::Arc;
 
@@ -921,6 +923,16 @@ impl BridgeRpcHandler for BridgeRpc {
 					.map_err(|e| e.to_string())?;
 				Ok(Value::Null)
 			}
+			// --- A turn's media (ADR 0185). The folder is required: no
+			// active-folder fallback for reading files.
+			"workspace_media_stat" => {
+				let p: MediaParams = parse_params(params)?;
+				to_value(&crate::media::stat(&self.workspaces, &p.folder, &p.path).await?)
+			}
+			"workspace_media_read" => {
+				let p: MediaParams = parse_params(params)?;
+				to_value(&crate::media::read(&self.workspaces, &p.folder, &p.path, p.offset).await?)
+			}
 			// --- SCM (git) status + commit. Same host methods the
 			// desktop's SCM panel uses, exposed folder-targeted so
 			// the phone can inspect + commit any bound folder.
@@ -1201,6 +1213,15 @@ impl BridgeRpcHandler for BridgeRpc {
 struct FolderParams {
 	#[serde(default)]
 	folder: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct MediaParams {
+	folder: String,
+	path: String,
+	/// Where `workspace_media_read` starts.
+	#[serde(default)]
+	offset: u64,
 }
 
 #[derive(serde::Deserialize)]
@@ -1523,6 +1544,8 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 	"coder_session_bash_target",
 	"coder_set_session_bash_target",
 	"workspace_launch",
+	"workspace_media_stat",
+	"workspace_media_read",
 	"workspace_scm_status",
 	"workspace_scm_review",
 	"workspace_scm_diff",

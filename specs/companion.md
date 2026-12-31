@@ -206,6 +206,10 @@ requested surface:
   the worker hooked up, same as the desktop. Permission cards the open chat's
   workers wait on show above its message box and are answered there
   ([ADR 0183](decisions/0183-phone-worker-permissions.md)).
+- **Media a turn made.** Images, video and sound show in the transcript by the
+  desktop's rule ([frontend.md](frontend.md#media-a-turn-made)). The files come
+  from the open folder only, up to 16 MB each
+  ([ADR 0185](decisions/0185-phone-turn-media.md)).
 - **Review a worktree session vs the default branch.** A session
   driving a git worktree (ADR 0028) shows a `⇄` button in its
   header; it opens a full-screen review of that checkout against

@@ -26,6 +26,7 @@ pub mod inbox;
 pub mod local_rook;
 pub mod logs;
 pub mod lsp;
+pub mod media;
 pub mod ports;
 pub mod review;
 pub mod search;

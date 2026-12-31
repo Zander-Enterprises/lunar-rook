@@ -5,8 +5,11 @@
 //! messages arrive as control requests on the turn's own pipe, so there is
 //! no port and no program to start.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use camino::Utf8Path;
+use moon_core::WorkspaceFolderEntry;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -54,12 +57,12 @@ pub(super) fn own_name(name: &str) -> Option<&str> {
 }
 
 /// Answers one message of Claude Code's to the server. `None` when it is
-/// for another server.
+/// for another server. `folder` is the one the turn runs in.
 pub(super) async fn answer(
 	state: &Arc<CoderState>,
-	rt: &SessionRuntime,
+	rt: &Arc<SessionRuntime>,
 	sink: &FolderEventSink,
-	chat: &Chat,
+	folder: &Arc<WorkspaceFolderEntry>,
 	asker: &HostAsker,
 	cancel: &CancellationToken,
 	request: &Value,
@@ -73,7 +76,7 @@ pub(super) async fn answer(
 	let result = match method {
 		"tools/list" => {
 			let mut tools = worker_tool_definitions(&state.models.read().await.offered());
-			tools.extend(super::graph_definition_for(camino::Utf8Path::new(&sink.folder)).await);
+			tools.extend(super::graph_definition_for(Utf8Path::new(&folder.folder.path)).await);
 			// Always there: `claude` may outlive the turn, and a goal can come
 			// at any time.
 			tools.push(crate::goal::tool_definition());
@@ -81,7 +84,7 @@ pub(super) async fn answer(
 		}
 		"tools/call" => {
 			let params = message.get("params").unwrap_or(&Value::Null);
-			call(state, rt, sink, chat, asker, cancel, params).await
+			call(state, rt, sink, folder, asker, cancel, params).await
 		}
 		method => match common_result(method, message) {
 			Some(result) => result,
@@ -123,9 +126,9 @@ pub(super) fn listed(tool: &crate::inference::ToolDefinition) -> Value {
 
 async fn call(
 	state: &Arc<CoderState>,
-	rt: &SessionRuntime,
+	rt: &Arc<SessionRuntime>,
 	sink: &FolderEventSink,
-	chat: &Chat,
+	folder: &Arc<WorkspaceFolderEntry>,
 	asker: &HostAsker,
 	cancel: &CancellationToken,
 	params: &Value,
@@ -138,7 +141,10 @@ async fn call(
 		.and_then(Value::as_str)
 		.map_or_else(new_message_id, str::to_owned);
 	let answer = match name {
-		"code_graph" => Some(code_graph(state, sink, chat, &args).await),
+		"code_graph" => {
+			let chat = sink.chat(folder, rt.graph_files());
+			Some(code_graph(state, rt, folder, &chat, &args).await)
+		}
 		crate::goal::TOOL => Some(goals::report(state, rt, sink, &args).await),
 		_ => dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await,
 	};
@@ -157,15 +163,37 @@ pub(super) fn tool_result(answer: Option<Result<Value, CoderError>>, name: &str)
 
 async fn code_graph(
 	state: &Arc<CoderState>,
-	sink: &FolderEventSink,
+	rt: &Arc<SessionRuntime>,
+	folder: &Arc<WorkspaceFolderEntry>,
 	chat: &Chat,
 	args: &Value,
 ) -> Result<Value, CoderError> {
-	let Some(folder) = state.folder_entry_for(&sink.folder).await else {
+	if let Err(err) = check_worktree(state, rt, folder).await {
 		state.tools.graphs.count_lookup(chat, None);
-		return Err(CoderError::NoActiveFolder);
+		return Err(err);
+	}
+	state.tools.code_graph(args, folder, Some(chat)).await
+}
+
+/// Refuse to answer from another checkout when the chat's worktree is gone:
+/// the turn then runs in the project's folder, or in a removed one.
+async fn check_worktree(
+	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	folder: &WorkspaceFolderEntry,
+) -> Result<(), CoderError> {
+	let Some(worktree) = rt.session.lock().await.header.worktree_root.clone() else {
+		return Ok(());
 	};
-	state.tools.code_graph(args, &folder, Some(chat)).await
+	let is_there =
+		folder.folder.path == worktree && state.workspaces.is_bound(&worktree) && Path::new(&worktree).is_dir();
+	if is_there {
+		return Ok(());
+	}
+	Err(CoderError::tool_failed(
+		"code_graph",
+		format!("this chat's worktree `{worktree}` is unavailable or was removed"),
+	))
 }
 
 #[cfg(test)]

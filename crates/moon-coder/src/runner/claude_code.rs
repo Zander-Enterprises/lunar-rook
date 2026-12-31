@@ -744,16 +744,8 @@ async fn answer_control_request(
 	let request_id = message.get("request_id").cloned().unwrap_or(Value::Null);
 	let request = message.get("request").cloned().unwrap_or(Value::Null);
 	if request.get("subtype").and_then(Value::as_str) == Some("mcp_message") {
-		if let Some(reply) = claude_tools::answer(
-			state,
-			rt,
-			sink,
-			&sink.chat(folder, rt.graph_files()),
-			&owner_asker(state, rt, sink),
-			cancel,
-			&request,
-		)
-		.await
+		if let Some(reply) =
+			claude_tools::answer(state, rt, sink, folder, &owner_asker(state, rt, sink), cancel, &request).await
 		{
 			return json!({
 				"type": "control_response",
@@ -1881,16 +1873,13 @@ cat > /dev/null
 		}
 		let path = dirs[0].path().canonicalize().unwrap();
 		let path = path.to_str().unwrap();
-		let slug = crate::sessions::project_slug(path.into());
-		let index = claude_home.with_file_name("graphs").join(slug).join("graphify-out");
-		std::fs::create_dir_all(&index).unwrap();
 		let node =
 			|file: &str, label: &str| json!({ "id": label, "label": label, "source_file": file, "source_location": "L1" });
 		let graph = json!({
 			"nodes": [node("a.py", "one()"), node("b.py", "two()")],
 			"links": [{ "source": "one()", "target": "two()", "relation": "calls" }],
 		});
-		std::fs::write(index.join("graph.json"), graph.to_string()).unwrap();
+		place_index(&claude_home, path, &graph);
 
 		let mut events = coder.subscribe();
 		coder.send("what uses two?".into(), Vec::new()).await.unwrap();
@@ -1909,6 +1898,154 @@ cat > /dev/null
 			(1, 2, 2, 2),
 			"{usage:?}"
 		);
+	}
+
+	/// Puts a ready-made index where the app looks for the one of `folder`.
+	#[cfg(unix)]
+	fn place_index(claude_home: &Utf8Path, folder: &str, graph: &Value) {
+		let slug = crate::sessions::project_slug(folder.into());
+		let index = claude_home.with_file_name("graphs").join(slug).join("graphify-out");
+		std::fs::create_dir_all(&index).unwrap();
+		std::fs::write(index.join("graph.json"), graph.to_string()).unwrap();
+	}
+
+	/// A stand-in `claude` that runs `first`, asks the graph for a function of
+	/// the branch and one of the main checkout, and reads the branch's file.
+	#[cfg(unix)]
+	fn worktree_claude(first: &str) -> String {
+		r#"#!/bin/sh
+case "$*" in *mcp-config*) ;; *) cat > /dev/null; exit 0;; esac
+read -r line
+FIRST
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+for name in branch_only main_only; do
+	echo '{"type":"control_request","request_id":"r","request":{"subtype":"mcp_message","server_name":"rook","message":{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"code_graph","arguments":{"name":"'"$name"'"}}}}}'
+	read -r reply
+	printf '%s\n' "$reply" >> "$(dirname "$0")/replies.log"
+done
+echo '{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"'"$PWD"'/branch.py"}}]},"parent_tool_use_id":null}'
+echo '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x","is_error":false}]},"parent_tool_use_id":null}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+cat > /dev/null
+"#
+		.replace("FIRST", first)
+	}
+
+	/// A project and a worktree of it, each with its own function and index.
+	/// The chat works in the worktree, which is bound only when `is_bound`.
+	#[cfg(unix)]
+	struct WorktreeChat {
+		coder: CoderHandle,
+		claude_home: Utf8PathBuf,
+		project: Utf8PathBuf,
+		worktree: Utf8PathBuf,
+		_dirs: Vec<tempfile::TempDir>,
+	}
+
+	#[cfg(unix)]
+	impl WorktreeChat {
+		async fn new(script: &str, is_bound: bool) -> WorktreeChat {
+			let (coder, claude_home, dirs, _) = claude_workspace(script).await;
+			let project = Utf8PathBuf::from_path_buf(dirs[0].path().canonicalize().unwrap()).unwrap();
+			let worktree = project.join(".worktrees/branch");
+			std::fs::create_dir_all(&worktree).unwrap();
+			for (folder, name) in [(&project, "main"), (&worktree, "branch")] {
+				let label = format!("{name}_only()");
+				let file = format!("{name}.py");
+				let node = json!({ "id": label, "label": label, "source_file": file, "source_location": "L1" });
+				place_index(&claude_home, folder.as_str(), &json!({ "nodes": [node], "links": [] }));
+			}
+			std::fs::write(project.join("main.py"), "def main_only(): pass\n").unwrap();
+			if is_bound {
+				std::fs::write(worktree.join("branch.py"), "def branch_only(): pass\n").unwrap();
+				let registry = &coder.state.workspaces;
+				registry
+					.add_worktree_folder(worktree.clone(), project.to_string(), "branch".into())
+					.await
+					.unwrap();
+			}
+			let rt = coder.state.active_visible_runtime().await.unwrap().0;
+			rt.session.lock().await.header.worktree_root = Some(worktree.to_string());
+			coder.start_sandbox();
+			coder.graphs().wait_for_sandbox().await;
+			WorktreeChat {
+				coder,
+				claude_home,
+				project,
+				worktree,
+				_dirs: dirs,
+			}
+		}
+
+		/// Runs one turn and gives what each lookup was told, and whether it failed.
+		async fn ask(&self) -> Vec<(String, bool)> {
+			let mut events = self.coder.subscribe();
+			self.coder.send("where is it?".into(), Vec::new()).await.unwrap();
+			wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+			let replies = std::fs::read_to_string(self.claude_home.join("replies.log")).unwrap();
+			replies
+				.lines()
+				.map(|line| {
+					let reply: Value = serde_json::from_str(line).unwrap();
+					let result = &reply["response"]["response"]["mcp_response"]["result"];
+					let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+					(text, result["isError"] == true)
+				})
+				.collect()
+		}
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn a_claude_chat_in_a_worktree_is_answered_from_the_worktree() {
+		let chat = WorktreeChat::new(&worktree_claude(""), true).await;
+		let graphs = chat.coder.graphs();
+		if !graphs.is_on(&chat.coder.state.workspaces.active_folder().await.unwrap()) {
+			eprintln!("skipped: the built-in sandbox or uv isn't there");
+			return;
+		}
+
+		let replies = chat.ask().await;
+		let found: Vec<Value> = replies
+			.iter()
+			.map(|(text, is_error)| {
+				assert!(!is_error, "{text}");
+				serde_json::from_str::<Value>(text).unwrap()["found"].clone()
+			})
+			.collect();
+		assert_eq!(found, [json!(1), json!(0)], "{replies:?}");
+
+		// Counted for the project; the read is of the worktree's own file.
+		let mut usage = graphs.usage(chat.project.as_str());
+		for _ in 0..200 {
+			if usage.answered == 1 && usage.empty == 1 && usage.reads == 1 {
+				break;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+			usage = graphs.usage(chat.project.as_str());
+		}
+		assert_eq!(
+			(usage.answered, usage.empty, usage.reads, usage.followed),
+			(1, 1, 1, 1),
+			"{usage:?}"
+		);
+		assert_eq!(graphs.usage(chat.worktree.as_str()).answered, 0);
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn a_claude_chat_whose_worktree_is_gone_is_answered_by_no_other_checkout() {
+		// Not bound when the turn starts, and removed while it runs. Both fail
+		// before anything is looked up, so neither needs the sandbox.
+		for (first, is_bound) in [("", false), (r#"rm -r "$PWD""#, true)] {
+			let chat = WorktreeChat::new(&worktree_claude(first), is_bound).await;
+			let replies = chat.ask().await;
+			assert_eq!(replies.len(), 2);
+			for (text, is_error) in replies {
+				assert!(is_error && text.contains("worktree"), "bound {is_bound}: {text}");
+				assert!(text.contains(chat.worktree.as_str()), "{text}");
+			}
+		}
 	}
 
 	#[cfg(unix)]

@@ -203,7 +203,21 @@ pub async fn fs_read_range(path: String, offset: u64, length: u64) -> Result<Fil
 		data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes),
 		offset,
 		total,
-		mime: preview_mime(&abs),
+		mime: preview_mime(&abs).or_else(|| audio_mime(&abs)),
+	})
+}
+
+/// Sound plays in the chat from a streamed range; it is not a preview type,
+/// so `fs_read_preview_host` still refuses it.
+fn audio_mime(path: &Utf8Path) -> Option<&'static str> {
+	let ext = path.extension()?.to_ascii_lowercase();
+	Some(match ext.as_str() {
+		"mp3" => "audio/mpeg",
+		"wav" => "audio/wav",
+		"ogg" | "oga" | "opus" => "audio/ogg",
+		"m4a" => "audio/mp4",
+		"flac" => "audio/flac",
+		_ => return None,
 	})
 }
 
@@ -872,6 +886,9 @@ mod tests {
 
 	#[test]
 	fn preview_mime_is_case_insensitive_and_rejects_other_types() {
+		assert_eq!(audio_mime(Utf8Path::new("/a/voice.MP3")), Some("audio/mpeg"));
+		assert_eq!(audio_mime(Utf8Path::new("/a/notes.txt")), None);
+		assert_eq!(preview_mime(Utf8Path::new("/a/voice.mp3")), None);
 		assert_eq!(preview_mime(Utf8Path::new("/tmp/Shot.PNG")), Some("image/png"));
 		assert_eq!(preview_mime(Utf8Path::new("a.rs")), None);
 		assert_eq!(preview_mime(Utf8Path::new("a.mkv")), None);

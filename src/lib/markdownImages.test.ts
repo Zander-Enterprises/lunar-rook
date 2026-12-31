@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 
-import { resolveCoderImages, resolveMarkdownImages } from './markdown';
+import { resolveCoderMedia, resolveMarkdownImages } from './markdown';
 
 // `resolveMarkdownImages` runs on sanitised HTML, so the fixtures
 // here are plain markdown-it-shaped output. The `toUrl` resolver is
@@ -45,7 +45,7 @@ describe('resolveMarkdownImages', () => {
 	});
 });
 
-describe('resolveCoderImages', () => {
+describe('resolveCoderMedia', () => {
 	const resolve = async (path: string) => (path.startsWith('/') ? null : `asset://localhost/root/${path}`);
 
 	const read = async (path: string) => (path.startsWith('/tmp/') ? `data:image/png;base64,${btoa(path)}` : null);
@@ -54,7 +54,7 @@ describe('resolveCoderImages', () => {
 		const root = document.createElement('div');
 		root.innerHTML =
 			'<img src="./out/shot.png" alt="a"><img src="/charts/x.png" alt="b"><img src="https://e.com/y.png" alt="c"><img src="/tmp/s.png" alt="d">';
-		await resolveCoderImages(root, resolve, read);
+		await resolveCoderMedia(root, resolve, read);
 		const [a, b, c, d] = Array.from(root.querySelectorAll('img'));
 		expect(d?.getAttribute('src')).toBe(`data:image/png;base64,${btoa('/tmp/s.png')}`);
 		expect(d?.dataset.workspacePath).toBeUndefined();
@@ -64,5 +64,47 @@ describe('resolveCoderImages', () => {
 		expect(b?.dataset.workspacePath).toBe('charts/x.png');
 		expect(c?.getAttribute('src')).toBe('https://e.com/y.png');
 		expect(c?.dataset.workspacePath).toBeUndefined();
+	});
+});
+
+describe('resolveCoderMedia players and failures', () => {
+	const resolve = async (path: string) =>
+		path.startsWith('/') || /gone|tmp/.test(path) ? null : `asset://localhost/root/${path}`;
+	const read = async () => null;
+
+	async function rendered(html: string): Promise<HTMLElement> {
+		const root = document.createElement('div');
+		root.innerHTML = html;
+		await resolveCoderMedia(root, resolve, read);
+		return root;
+	}
+
+	it('turns a video and a sound embed into players that do not autoplay', async () => {
+		const root = await rendered('<img src="out/clip.mp4" alt="clip"><img src="voice.mp3">');
+		const players = Array.from(root.querySelectorAll<HTMLMediaElement>('video, audio'));
+		expect(players.map((player) => player.tagName)).toEqual(['VIDEO', 'AUDIO']);
+		expect(players.every((player) => player.controls && !player.autoplay)).toBe(true);
+		expect(players[0]?.getAttribute('src')).toBe('asset://localhost/root/out/clip.mp4');
+		expect(root.querySelector('img')).toBeNull();
+	});
+
+	it('says so in place for a missing or outside file', async () => {
+		const root = await rendered('<img src="gone.png"><img src="/tmp/clip.mp4">');
+		expect(root.textContent).toContain("Can't show this image.");
+		expect(root.textContent).toContain("Can't show this video.");
+		expect(root.querySelector<HTMLButtonElement>('button')?.dataset.mediaPath).toBe('gone.png');
+		expect(root.querySelector('img, video')).toBeNull();
+	});
+
+	it('says so in place when a file cannot be played', async () => {
+		const root = await rendered('<img src="bad.webm">');
+		root.querySelector('video')?.dispatchEvent(new Event('error'));
+		expect(root.textContent).toContain("This video can't be played here.");
+		expect(root.querySelector('video')).toBeNull();
+	});
+
+	it('never fetches a URL of its own for a player', async () => {
+		const html = '<img src="https://e.com/a.mp4">';
+		expect((await rendered(html)).innerHTML).toBe(html);
 	});
 });

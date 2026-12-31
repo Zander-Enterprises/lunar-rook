@@ -285,3 +285,28 @@ Cm6 default keymap + a small layer of app-level shortcuts wired in `App.svelte`:
 - `F6` / `Shift+F6` — cycle focus: sidebar, editor panes, bottom panel, coder, status bar
 
 Linux uses `Ctrl`; macOS `Cmd`. We test for `navigator.platform`.
+
+## Media a turn made
+
+The chat shows images (GIF and SVG included), video and sound under the turn
+that made them (ADR 0181). The phone follows the same contract. Logic:
+`src/lib/turnMedia.ts`.
+
+A turn is one delivered user message and everything up to the next. It made a
+file when:
+
+- a `write_file` / `edit_file` call wrote it successfully, or
+- a successful tool call's arguments or result, or the reply, names it **and**
+  the file's modification time falls inside the turn.
+
+Not shown in the strip: files a reply embeds with `![](path)` (the reply draws
+them in place), tool results that already carry `images`, and anything under
+`node_modules`, `target`, `.git` or `.venv`. A path shows once per turn, at
+most 12 per turn, and after the turn has finished.
+
+- Only files the workspace's file commands can reach are drawn. A written file
+  outside is a notice with the file name as a link; a written file that is gone
+  says it is missing.
+- Players have controls and never autoplay. A file the webview can't play says
+  so. SVG is drawn as an image, so no script runs; HTML is not media.
+- Remote URLs are never turned into players or fetched by the strip.

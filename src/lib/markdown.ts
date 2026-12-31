@@ -9,6 +9,7 @@ import DOMPurify from 'dompurify';
 type MdToken = ReturnType<typeof md.parse>[number];
 import { parse as parseYaml } from 'yaml';
 import { fileUrl } from './transport';
+import { fileName, localMediaPath, mediaKind, type MediaKind } from './turnMedia';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { extractFenceLanguages, highlightCode, loadHighlighters } from './editor/highlightCode';
 import { copyFromButton } from './copyText';
@@ -1228,20 +1229,15 @@ export async function resolveMarkdownImages(
 }
 
 /**
- * Point `<img>`s in a rendered coder reply at loadable URLs (the chat
- * counterpart of `resolveMarkdownImages`). A reply has no document
- * directory, so `src` is a workspace-relative path or an absolute
- * path. Workspace files load through the asset protocol and are
- * tagged `data-workspace-path` (what a click opens). Other absolute
- * paths (`/tmp/shot.png`) are read by the coder where its `bash` runs
- * — the container, when it's up — and inlined as a data URL. A
- * leading `/` that resolves nowhere falls back to
- * workspace-root-relative, like coder links. Works on the live DOM so
- * the per-block render cache stays path-free; handled images carry
- * `data-image-path` and are skipped on later passes. Unresolvable
- * paths keep their `src` and show as broken, with the alt text.
+ * Point the media a rendered coder reply embeds (`![](path)`) at loadable
+ * URLs (the chat counterpart of `resolveMarkdownImages`). A reply has no
+ * document directory, so `src` is a workspace-relative or absolute path.
+ * Video and sound become players. Works on the live DOM so the per-block
+ * render cache stays path-free; handled images carry `data-image-path` and
+ * are skipped on later passes. What can't be loaded says so in place.
+ * URLs are left alone.
  */
-export async function resolveCoderImages(
+export async function resolveCoderMedia(
 	root: ParentNode,
 	toUrl: (workspacePath: string) => Promise<string | null> = workspaceImageUrl,
 	readImage: (absolutePath: string) => Promise<string | null> = coderImageDataUrl,
@@ -1249,43 +1245,81 @@ export async function resolveCoderImages(
 	const images = Array.from(root.querySelectorAll<HTMLImageElement>('img[src]:not([data-image-path])'));
 	await Promise.all(
 		images.map(async (img) => {
-			const src = img.getAttribute('src') ?? '';
-			if (src === '' || src.startsWith('//') || isAbsoluteUrl(src)) {
+			const path = localMediaPath(img.getAttribute('src') ?? '');
+			if (path === null) {
 				return;
 			}
-			let path: string;
-			try {
-				path = decodeURIComponent(src.split('#')[0]?.split('?')[0] ?? '');
-			} catch {
-				return;
-			}
-			path = path.replace(/^\.\//, '');
-			if (path === '') {
-				return;
-			}
+			// Marked before any await, so a re-run skips what this pass owns.
 			img.dataset.imagePath = path;
-			const workspaceUrl = await toUrl(path);
-			if (workspaceUrl !== null) {
-				img.dataset.workspacePath = path;
-				img.setAttribute('src', workspaceUrl);
+			const kind = mediaKind(path) ?? 'image';
+			const source = await findReplyMedia(path, toUrl, kind === 'image' ? readImage : async () => null);
+			if (source === null) {
+				img.replaceWith(mediaFallback(path, `Can't show this ${kind}.`));
 				return;
 			}
-			if (!path.startsWith('/')) {
-				return;
-			}
-			const dataUrl = await readImage(path);
-			if (dataUrl !== null) {
-				img.setAttribute('src', dataUrl);
-				return;
-			}
-			const rootRelative = path.replace(/^\/+/, '');
-			const rootUrl = await toUrl(rootRelative);
-			if (rootUrl !== null) {
-				img.dataset.workspacePath = rootRelative;
-				img.setAttribute('src', rootUrl);
-			}
+			mountReplyMedia(img, kind, source);
 		}),
 	);
+}
+
+type ReplyMediaSource = { url: string; path: string; inWorkspace: boolean };
+
+/** A workspace file, then an absolute path read where the agent's `bash`
+ *  runs, then a leading `/` retried workspace-root-relative. */
+async function findReplyMedia(
+	path: string,
+	toUrl: (workspacePath: string) => Promise<string | null>,
+	readImage: (absolutePath: string) => Promise<string | null>,
+): Promise<ReplyMediaSource | null> {
+	const url = await toUrl(path);
+	if (url !== null) {
+		return { url, path, inWorkspace: true };
+	}
+	if (!path.startsWith('/')) {
+		return null;
+	}
+	const dataUrl = await readImage(path);
+	if (dataUrl !== null) {
+		return { url: dataUrl, path, inWorkspace: false };
+	}
+	const relative = path.replace(/^\/+/, '');
+	const relativeUrl = await toUrl(relative);
+	return relativeUrl === null ? null : { url: relativeUrl, path: relative, inWorkspace: true };
+}
+
+/** Put the picture or player in place. Controls only, never autoplay. */
+function mountReplyMedia(img: HTMLImageElement, kind: MediaKind, source: ReplyMediaSource): void {
+	const element = kind === 'image' ? img : document.createElement(kind);
+	if (element instanceof HTMLMediaElement) {
+		element.controls = true;
+		element.preload = 'metadata';
+		element.setAttribute('playsinline', '');
+		element.setAttribute('aria-label', img.alt || source.path);
+		img.replaceWith(element);
+	}
+	element.addEventListener('error', () => {
+		element.replaceWith(mediaFallback(source.path, `This ${kind} can't be played here.`));
+	});
+	if (source.inWorkspace) {
+		element.dataset.workspacePath = source.path;
+	}
+	element.setAttribute('src', source.url);
+}
+
+/** A notice with a button that opens the file the usual way. */
+function mediaFallback(path: string, message: string): HTMLElement {
+	const fallback = document.createElement('span');
+	fallback.className = 'md-media-fallback';
+	const text = document.createElement('span');
+	text.textContent = message;
+	const open = document.createElement('button');
+	open.type = 'button';
+	open.className = 'md-media-open';
+	open.dataset.mediaPath = path;
+	open.title = path;
+	open.textContent = fileName(path);
+	fallback.append(text, open);
+	return fallback;
 }
 
 async function coderImageDataUrl(absolutePath: string): Promise<string | null> {

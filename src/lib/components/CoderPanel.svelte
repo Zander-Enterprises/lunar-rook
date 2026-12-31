@@ -53,6 +53,8 @@
 	import ToolBodyWriteFile from './ToolBodyWriteFile.svelte';
 	import CommitContext from './CommitContext.svelte';
 	import ToolImages from './ToolImages.svelte';
+	import TurnMedia from './TurnMedia.svelte';
+	import { splitTurns } from '../turnMedia';
 	import { openToolPath, withoutToolImages } from './toolBodyHelpers';
 	import TerminalTargetIcon from './TerminalTargetIcon.svelte';
 	import ContextRing from './ContextRing.svelte';
@@ -888,6 +890,8 @@
 	const windowedRows = $derived(coder.rows.slice(windowStart, windowEnd));
 	const windowedItems = $derived(groupToolRows(windowedRows));
 	const hiddenAbove = $derived(windowStart);
+	// Each turn's media hangs under its last row.
+	const turnEnds = $derived(new Map(splitTurns(coder.rows).map((turn) => [turn.rows.at(-1)?.id, turn])));
 	const hiddenBelow = $derived(coder.rows.length - windowEnd);
 
 	function onTranscriptScroll(): void {
@@ -3227,6 +3231,7 @@
 			{/if}
 			{#each windowedItems as item (item.kind === 'row' ? item.row.id : `group:${item.id}`)}
 				{@const first = item.kind === 'row' ? item.row : item.rows[0]}
+				{@const turn = turnEnds.get((item.kind === 'row' ? item.row : item.rows.at(-1))?.id ?? '')}
 				{@const doomed =
 					pendingRevertFromIndex !== -1 && first !== undefined && coder.rows.indexOf(first) >= pendingRevertFromIndex}
 				<div class="row-wrap" class:doomed>
@@ -3234,6 +3239,9 @@
 						{@render rowMarkup(item.row, true)}
 					{:else}
 						{@render toolGroupMarkup(item, true)}
+					{/if}
+					{#if turn}
+						<TurnMedia {turn} running={coder.busy && turn.endsAt === null} />
 					{/if}
 				</div>
 			{/each}

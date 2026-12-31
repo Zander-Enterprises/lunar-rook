@@ -5,13 +5,14 @@
 		handleMarkdownCopyClick,
 		openExternalMarkdownLink,
 		renderMarkdownBlocks,
-		resolveCoderImages,
+		resolveCoderMedia,
 		type MarkdownBlock,
 	} from '../markdown';
 	import { workspace } from '../state.svelte';
 	import { openLightbox } from '../imageLightbox.svelte';
 	import { visibleOnce } from '../actions/visibleOnce';
 	import { mountHtmlPreviews } from '../htmlPreview';
+	import { openToolPath } from './toolBodyHelpers';
 
 	/** `breaks`: single newlines are line breaks — for user-typed
 	 *  text, which isn't written as markdown paragraphs. */
@@ -43,13 +44,13 @@
 	let visible = $state(false);
 	let article: HTMLElement | undefined = $state();
 
-	// Workspace images in the reply (`![](path)`): rewritten on the
+	// Workspace media in the reply (`![](path)`): rewritten on the
 	// live DOM after each render, since the block cache is shared
-	// across folders. Already-resolved images are skipped.
+	// across folders. Already-handled images are skipped.
 	$effect(() => {
 		void blocks;
 		if (article !== undefined) {
-			void resolveCoderImages(article);
+			void resolveCoderMedia(article);
 			mountHtmlPreviews(article, openPreviewLink);
 		}
 	});
@@ -166,6 +167,16 @@
 			return;
 		}
 		if (handleMarkdownCopyClick(event)) {
+			return;
+		}
+		const mediaOpen = target.closest<HTMLButtonElement>('button.md-media-open');
+		if (mediaOpen !== null) {
+			event.preventDefault();
+			void openToolPath(mediaOpen.dataset.mediaPath ?? '');
+			return;
+		}
+		// A player's controls own their clicks, even inside a link.
+		if (target.closest('video, audio') !== null) {
 			return;
 		}
 		const anchor = target.closest('a');
@@ -349,6 +360,37 @@
 	}
 	.coder-md :global(img) {
 		cursor: zoom-in;
+	}
+	.coder-md :global(video),
+	.coder-md :global(audio) {
+		display: block;
+		max-width: 100%;
+		margin: 6px 0;
+	}
+	.coder-md :global(video) {
+		max-height: 320px;
+		border-radius: var(--m-radius-md);
+	}
+	.coder-md :global(.md-media-fallback) {
+		display: inline-flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: var(--m-space-2);
+		max-width: 100%;
+		padding: var(--m-space-1) var(--m-space-3);
+		border: 1px solid var(--m-border);
+		border-radius: var(--m-radius-md);
+		color: var(--m-fg-muted);
+		font-size: var(--m-text-sm);
+	}
+	.coder-md :global(.md-media-open) {
+		padding: 0;
+		border: none;
+		background: none;
+		color: var(--m-accent);
+		font-size: inherit;
+		overflow-wrap: anywhere;
+		cursor: pointer;
 	}
 	/* Plain-text placeholder shown while a cache-miss row is still
 	   off-screen. Keeps `Ctrl+F` working by leaving the raw text in

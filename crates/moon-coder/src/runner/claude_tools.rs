@@ -38,8 +38,12 @@ pub(super) fn args() -> [String; 2] {
 
 /// What Claude is told about them.
 pub(super) fn prompt() -> String {
+	let graph = match crate::graph::is_hidden() {
+		true => String::new(),
+		false => format!(", and the `code_graph` of your instructions is `{TOOL_PREFIX}code_graph`"),
+	};
 	format!(
-		"You are running inside Rook IDE, a desktop app the user is looking at. Its tools for sessions are named `{TOOL_PREFIX}<name>` here, so `spawn_worker` below is `{TOOL_PREFIX}spawn_worker`, and the `code_graph` of your instructions is `{TOOL_PREFIX}code_graph`; `task` is your own tool for sub-agents. A worker is a full session in the app, shown under this one.\n\n{WORKERS_PROMPT_SECTION}"
+		"You are running inside Rook IDE, a desktop app the user is looking at. Its tools for sessions are named `{TOOL_PREFIX}<name>` here, so `spawn_worker` below is `{TOOL_PREFIX}spawn_worker`{graph}; `task` is your own tool for sub-agents. A worker is a full session in the app, shown under this one.\n\n{WORKERS_PROMPT_SECTION}"
 	)
 }
 

@@ -1,0 +1,88 @@
+{
+	"commit": "2bfcabae557d1ca0dd30fa9b5342bac2eb63d0fd",
+	"rules": "Work read-only and change nothing. Give paths from the project's root. Tests count like other code. Comments, imports and the definition itself are not uses. End your reply with one line that has `ANSWER:` and then a JSON array of strings, with nothing after it.",
+	"questions": [
+		{
+			"id": "project-slug",
+			"about": "Many callers in one crate",
+			"ask": "Which files call the function `project_slug` of crates/moon-coder/src/sessions.rs? Count that file too if it calls it.",
+			"answer": [
+				"crates/moon-coder/src/folder_summary.rs",
+				"crates/moon-coder/src/graph/mod.rs",
+				"crates/moon-coder/src/hub_sync.rs",
+				"crates/moon-coder/src/runner/claude_code.rs",
+				"crates/moon-coder/src/runner/opencode/tests.rs",
+				"crates/moon-coder/src/sessions.rs"
+			]
+		},
+		{
+			"id": "wait-for-sandbox",
+			"about": "Called through a variable, which the index misses",
+			"ask": "Which files call the method `wait_for_sandbox` of `CodeGraphs`? Count the file that defines it too if it calls it.",
+			"answer": [
+				"crates/moon-app/src/graph.rs",
+				"crates/moon-coder/src/graph/mod.rs",
+				"crates/moon-coder/src/runner/claude_code.rs",
+				"crates/moon-coder/src/runner/opencode/tests.rs"
+			]
+		},
+		{
+			"id": "group-tool-rows",
+			"about": "Two functions of one name, which the index can take for one",
+			"ask": "Which files call the `groupToolRows` that src/lib/toolGroups.ts defines? Another file defines a function of the same name; leave out what calls that one.",
+			"answer": ["src/lib/components/CoderPanel.svelte", "src/lib/toolGroups.test.ts"]
+		},
+		{
+			"id": "usage-gauge",
+			"about": "A Svelte component used in markup",
+			"ask": "Which files show the component src/lib/components/UsageGauge.svelte in their markup?",
+			"answer": ["src/lib/components/OpenRouterKeyMeter.svelte", "src/lib/components/PlanUsageMeter.svelte"]
+		},
+		{
+			"id": "workspace-id",
+			"about": "Callers in many crates",
+			"ask": "Which files call the function `validate_workspace_id` of crates/moon-protocol/src/workspace.rs? Count that file too if it calls it.",
+			"answer": [
+				"crates/moon-bridge/src/serve.rs",
+				"crates/moon-protocol/src/workspace.rs",
+				"crates/moon-remote/src/main.rs",
+				"crates/rook-assistant/src/canopy.rs",
+				"crates/rook-assistant/src/lib.rs",
+				"src-tauri/src/commands/window.rs",
+				"src-tauri/src/commands/workspace.rs",
+				"src-tauri/src/lib.rs",
+				"src-tauri/src/remote_workspace.rs"
+			]
+		},
+		{
+			"id": "search-signature",
+			"about": "What a change breaks, with a second function of the same name",
+			"ask": "I add a required third parameter to the function `search_content` of crates/moon-core/src/search.rs. Which files have calls that no longer compile? Count that file too if it does.",
+			"answer": ["crates/moon-app/src/search.rs", "crates/moon-coder/src/tools.rs", "crates/moon-core/src/search.rs"]
+		},
+		{
+			"id": "prime-windows",
+			"about": "A comment that names the method without using it",
+			"ask": "Which files call the method `spawn_prime_context_windows`? Count the file that defines it too if it calls it.",
+			"answer": ["crates/moon-coder/src/runner.rs", "crates/moon-remote/src/main.rs"]
+		},
+		{
+			"id": "transcript-follow",
+			"about": "What imports a file",
+			"ask": "Which files import from src/lib/transcriptFollow.ts?",
+			"answer": ["src/lib/components/CoderPanel.svelte", "src/lib/transcriptFollow.test.ts"]
+		},
+		{
+			"id": "secrets-setting",
+			"about": "Plain text, which the index does not have",
+			"ask": "Which environment variable makes moon-remote keep its secrets in files, and which file defines the constant with its name? Answer with the variable's name and the file's path.",
+			"answer": ["MOON_SECRETS_DIR", "crates/moon-core/src/secrets.rs"]
+		},
+		{
+			"id": "graph-usage-command",
+			"about": "A call by the text of a name, from TypeScript to Rust",
+			"ask": "The interface calls `ipc.graph.usage(folder)`. Which file has the Rust function that answers it, and which file has the component that calls it? Answer with both paths.",
+			"answer": ["crates/moon-app/src/graph.rs", "src/lib/components/GraphUsagePanel.svelte"]
+		}
+	]
+}

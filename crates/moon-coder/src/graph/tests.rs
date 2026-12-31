@@ -304,3 +304,10 @@ fn only_a_name_is_looked_for_in_the_text() {
 	assert_eq!(index().word("help()").as_deref(), Some("help"));
 	assert_eq!(index().word("unknown_thing").as_deref(), Some("unknown_thing"));
 }
+
+#[test]
+fn a_chat_measured_without_the_graph_is_not_told_of_it() {
+	let told = "Read first.\nTo see how code relates, call `code_graph` first.\nThen write.";
+	assert_eq!(super::without_mentions(told), "Read first.\nThen write.");
+	assert!(!super::is_hidden(), "users always have it");
+}

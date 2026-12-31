@@ -250,6 +250,20 @@ fn text(path: &Path) -> Result<&str, CoderError> {
 	path.to_str().ok_or_else(|| failed("a folder's name is not text"))
 }
 
+/// Set only by `scripts/measure-graph`, which compares chats with and without
+/// the tool. Not a setting: the graph is always on for users.
+const HIDDEN_FOR_MEASURING: &str = "ROOK_MEASURE_WITHOUT_GRAPH";
+
+pub(crate) fn is_hidden() -> bool {
+	std::env::var_os(HIDDEN_FOR_MEASURING).is_some_and(|value| value == "1")
+}
+
+/// `told` without the lines about a tool that isn't there.
+pub(crate) fn without_mentions(told: &str) -> String {
+	let lines = told.lines().filter(|line| !line.contains("`code_graph`"));
+	lines.collect::<Vec<_>>().join("\n")
+}
+
 fn failed(why: impl Into<String>) -> CoderError {
 	CoderError::tool_failed("code_graph", why)
 }

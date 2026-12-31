@@ -1499,10 +1499,8 @@ pub(crate) async fn is_scratch_root(path: &Utf8Path) -> bool {
 /// `code_graph` (ADR 0169) for a session in `path`. A scratch session has no
 /// project to index, so a tool that always fails would only cost context.
 pub(crate) async fn graph_definition_for(path: &Utf8Path) -> Option<crate::inference::ToolDefinition> {
-	match is_scratch_root(path).await {
-		true => None,
-		false => Some(crate::tools::code_graph_definition()),
-	}
+	let is_offered = !crate::graph::is_hidden() && !is_scratch_root(path).await;
+	is_offered.then(crate::tools::code_graph_definition)
 }
 
 /// A synthetic, unregistered [`WorkspaceFolderEntry`] for the

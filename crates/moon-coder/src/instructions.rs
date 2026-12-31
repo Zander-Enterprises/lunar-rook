@@ -79,7 +79,10 @@ impl Instructions {
 		}
 		format!(
 			"\n## Base instructions\n\nHow the user wants work done in every project. The rules of a project and what the user says come before them when they disagree.\n\n{}\n",
-			base.text.trim()
+			match crate::graph::is_hidden() {
+				true => crate::graph::without_mentions(base.text.trim()),
+				false => base.text.trim().to_owned(),
+			}
 		)
 	}
 }

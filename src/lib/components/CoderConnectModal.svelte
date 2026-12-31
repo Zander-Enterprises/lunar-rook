@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import { coder } from '../coder.svelte';
+	import { copyText } from '../copyText';
 
 	const code = $derived(coder.deviceCode);
 	const verifyUrl = $derived(code?.verification_uri_complete ?? code?.verification_uri ?? null);
@@ -15,7 +16,7 @@
 			return;
 		}
 		try {
-			await navigator.clipboard.writeText(value);
+			await copyText(value);
 		} catch {
 			// Clipboard access can fail under test runners or
 			// hardened webviews; the visible code is the source of

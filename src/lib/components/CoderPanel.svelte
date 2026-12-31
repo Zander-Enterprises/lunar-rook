@@ -24,6 +24,7 @@
 	} from '../sessionActions';
 
 	type ToolGroupItem = Extract<TranscriptItem, { kind: 'group' }>;
+	import { copyFromButton } from '../copyText';
 	import { frontendLog } from '../logs.svelte';
 	import { workspace } from '../state.svelte';
 	import { openLightbox } from '../imageLightbox.svelte';
@@ -2822,17 +2823,7 @@
 		if (!(button instanceof HTMLButtonElement)) {
 			return;
 		}
-		let ok = false;
-		try {
-			await navigator.clipboard.writeText(text);
-			ok = true;
-		} catch {
-			ok = false;
-		}
-		button.textContent = ok ? 'Copied' : 'Failed';
-		window.setTimeout(() => {
-			button.textContent = 'Copy';
-		}, 1200);
+		await copyFromButton(button, text);
 	}
 
 	async function onCopyErrorText(event: MouseEvent, text: string): Promise<void> {
@@ -2840,17 +2831,7 @@
 		if (!(button instanceof HTMLButtonElement)) {
 			return;
 		}
-		let ok = false;
-		try {
-			await navigator.clipboard.writeText(text);
-			ok = true;
-		} catch {
-			ok = false;
-		}
-		button.textContent = ok ? 'Copied' : 'Failed';
-		window.setTimeout(() => {
-			button.textContent = 'Copy';
-		}, 1200);
+		await copyFromButton(button, text);
 	}
 
 	async function onOpenAttachment(attachment: { path: string; startLine: number }): Promise<void> {

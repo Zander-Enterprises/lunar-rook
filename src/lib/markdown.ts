@@ -11,6 +11,7 @@ import { parse as parseYaml } from 'yaml';
 import { fileUrl } from './transport';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { extractFenceLanguages, highlightCode, loadHighlighters } from './editor/highlightCode';
+import { copyFromButton } from './copyText';
 import { ipc } from './ipc';
 
 // Markdown rendering pipeline. Intentionally narrow: we want a
@@ -1034,30 +1035,8 @@ export function handleMarkdownCopyClick(event: MouseEvent): boolean {
 	if (code === '') {
 		return true;
 	}
-	void copyTextWithFeedback(button, code, 'Copy', 'Copied', 'Failed');
+	void copyFromButton(button, code);
 	return true;
-}
-
-async function copyTextWithFeedback(
-	button: HTMLButtonElement,
-	text: string,
-	idleLabel: string,
-	successLabel: string,
-	failureLabel: string,
-): Promise<void> {
-	let ok = false;
-	try {
-		await navigator.clipboard.writeText(text);
-		ok = true;
-	} catch {
-		ok = false;
-	}
-	button.textContent = ok ? successLabel : failureLabel;
-	// Reset after ~1.2s. Long enough to register, short enough that
-	// rapid re-clicks see the live state again.
-	window.setTimeout(() => {
-		button.textContent = idleLabel;
-	}, 1200);
 }
 
 /**

@@ -8,6 +8,7 @@
 	import { readText as clipboardReadText } from '@tauri-apps/plugin-clipboard-manager';
 	import '@xterm/xterm/css/xterm.css';
 
+	import { copyText } from '../copyText';
 	import type { TerminalTab } from '../bottomPanel.svelte';
 	import { terminal as terminalStore } from '../terminal.svelte';
 	import { workspace } from '../state.svelte';
@@ -271,8 +272,7 @@
 					return !event.shiftKey;
 				}
 				const message = event.shiftKey ? 'Copied (Shift not needed in Rook IDE)' : 'Copied';
-				void navigator.clipboard
-					.writeText(selected)
+				void copyText(selected)
 					.then(() => {
 						workspace.flash(message);
 					})

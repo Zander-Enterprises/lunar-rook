@@ -2,6 +2,7 @@
 	// What agents can use besides the project: web search, Slack and MCP
 	// servers. Each change is saved at once.
 	import { onMount } from 'svelte';
+	import { copyText } from '../../copyText';
 	import { coder } from '../../coder.svelte';
 	import { formatError } from '../../protocol';
 	import { workspace } from '../../state.svelte';
@@ -108,7 +109,13 @@
 	}
 
 	async function copySlackManifest(): Promise<void> {
-		await navigator.clipboard.writeText(slackManifest);
+		try {
+			await copyText(slackManifest);
+		} catch (err) {
+			slackFormError = `Could not copy the manifest: ${formatError(err)}`;
+			return;
+		}
+		slackFormError = null;
 		slackManifestCopied = true;
 		window.setTimeout(() => {
 			slackManifestCopied = false;

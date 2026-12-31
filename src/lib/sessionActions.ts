@@ -1,8 +1,8 @@
 // Session gestures shared by the sidebar's sessions list and the coder
 // panel's session bar.
-import { writeText as clipboardWriteText } from '@tauri-apps/plugin-clipboard-manager';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { coder } from './coder.svelte';
+import { copyText } from './copyText';
 import { ipc } from './ipc';
 import { formatError, type CoderSessionSummary } from './protocol';
 import { openCodeModel } from './modelList';
@@ -86,24 +86,11 @@ export async function openSessionTraceOnHub(sessionId: string, copy: boolean): P
 		return;
 	}
 	if (copy) {
-		// Prefer the Tauri clipboard plugin: `navigator.clipboard`
-		// is unreliable on WebKitGTK (silently no-ops when the
-		// triggering element isn't a focused input), and Alt-click
-		// fires on a button that doesn't take focus. Fall back to
-		// `navigator.clipboard` only if the plugin call throws,
-		// and surface a flash on hard failure rather than
-		// swallowing — matches the `Copy path` pattern in
-		// EditorTabs / FileTree.
 		try {
-			await clipboardWriteText(url);
+			await copyText(url);
 			workspace.flash('Trace URL copied to clipboard.');
 		} catch {
-			try {
-				await navigator.clipboard.writeText(url);
-				workspace.flash('Trace URL copied to clipboard.');
-			} catch {
-				workspace.flash('Could not copy trace URL.');
-			}
+			workspace.flash('Could not copy trace URL.');
 		}
 		return;
 	}

@@ -10,9 +10,9 @@
 import { mount as mountComponent, unmount } from 'svelte';
 import { EditorSelection } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import { writeText as clipboardWriteText } from '@tauri-apps/plugin-clipboard-manager';
 import ContextMenu from '../components/ContextMenu.svelte';
 import type { ContextMenuItem } from '../components/contextMenu';
+import { copyText } from '../copyText';
 import { ipc } from '../ipc';
 import { frontendLog } from '../logs.svelte';
 import { formatError } from '../protocol';
@@ -33,22 +33,11 @@ function selectedLineRange(view: EditorView): { startLine: number; endLine: numb
 }
 
 async function copyToClipboard(text: string, label: string): Promise<void> {
-	// Prefer the Tauri clipboard plugin: these actions fire from a
-	// ContextMenu portaled onto `document.body`, which doesn't take
-	// focus, and `navigator.clipboard.writeText` rejects on WebKitGTK
-	// when the triggering element isn't a focused input. Fall back to
-	// `navigator.clipboard` only if the plugin throws (e.g. a plain
-	// browser dev build) — same pattern as CoderPanel.
 	try {
-		await clipboardWriteText(text);
+		await copyText(text);
 		workspace.flash(`Copied ${label}`);
 	} catch {
-		try {
-			await navigator.clipboard.writeText(text);
-			workspace.flash(`Copied ${label}`);
-		} catch {
-			workspace.flash(`Could not copy ${label}`);
-		}
+		workspace.flash(`Could not copy ${label}`);
 	}
 }
 

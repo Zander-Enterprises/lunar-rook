@@ -3,9 +3,9 @@
 	// tool rows, pull request and issue text, cards in a diff, Markdown
 	// previews. Without it a link gets the webview's own menu, whose
 	// "Open Link" navigates the IDE away.
-	import { writeText as clipboardWriteText } from '@tauri-apps/plugin-clipboard-manager';
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import { openInIdeBrowser } from '../browserOpen';
+	import { copyText } from '../copyText';
 	import { linkAt } from '../linkTarget';
 	import { formatError } from '../protocol';
 	import { workspace } from '../state.svelte';
@@ -30,7 +30,7 @@
 				id: 'copy-link',
 				label: 'Copy link',
 				onSelect: () => {
-					clipboardWriteText(href).then(
+					copyText(href).then(
 						() => workspace.flash('Link copied'),
 						(err: unknown) => workspace.flash(`Copy failed: ${formatError(err)}`),
 					);

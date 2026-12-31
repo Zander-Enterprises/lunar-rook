@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { onMount, onDestroy } from 'svelte';
-	import { writeText as clipboardWriteText } from '@tauri-apps/plugin-clipboard-manager';
 	import { renderSVG } from 'uqr';
 	import { ipc, type AuthorizedPhone, type PairingQr } from '../ipc';
 	import { formatError } from '../protocol';
 	import { companion } from '../companion.svelte';
+	import { copyText } from '../copyText';
 
 	// The store owns the polled status (shared with the status-bar
 	// pip); the modal just renders it and keeps a poll ref alive while
@@ -38,13 +38,7 @@
 	let copied = $state(false);
 
 	async function copyLink(link: string): Promise<void> {
-		// The Tauri plugin first: WebKitGTK rejects navigator.clipboard
-		// from an unfocused button (same fallback as editorContextMenu).
-		try {
-			await clipboardWriteText(link);
-		} catch {
-			await navigator.clipboard.writeText(link);
-		}
+		await copyText(link);
 		copied = true;
 		setTimeout(() => (copied = false), 1500);
 	}

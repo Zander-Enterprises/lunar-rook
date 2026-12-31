@@ -26,6 +26,7 @@
 	import ContextMenu from './ContextMenu.svelte';
 	import type { ContextMenuItem } from './contextMenu';
 	import { getCurrentWebview, type DragDropEvent } from '@tauri-apps/api/webview';
+	import { copyText } from '../copyText';
 	import { workspace } from '../state.svelte';
 	import { ipc } from '../ipc';
 	import { transfers } from '../transfers.svelte';
@@ -511,12 +512,11 @@
 
 	/**
 	 * Write `text` to the clipboard and flash a toast confirmation.
-	 * Swallows clipboard API rejections (can fail when the window
-	 * isn't focused) with a generic failure toast.
+	 * A failed copy gets a generic failure toast.
 	 */
 	async function copyToClipboard(text: string, label: string) {
 		try {
-			await navigator.clipboard.writeText(text);
+			await copyText(text);
 			workspace.flash(`Copied ${label}`);
 		} catch {
 			workspace.flash(`Could not copy ${label}`);

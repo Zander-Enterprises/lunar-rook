@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { mount as mountComponent, unmount } from 'svelte';
+	import { copyText } from '../copyText';
 	import { isSyntheticBufferPath, workspace, type MarkdownView, type OpenFile, type SplitSide } from '../state.svelte';
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import { inbox } from '../inbox.svelte';
@@ -436,7 +437,7 @@
 
 	async function copyToClipboard(text: string, label: string) {
 		try {
-			await navigator.clipboard.writeText(text);
+			await copyText(text);
 			workspace.flash(`Copied ${label}`);
 		} catch {
 			workspace.flash(`Could not copy ${label}`);

@@ -1,4 +1,5 @@
 import { confirm } from '@tauri-apps/plugin-dialog';
+import { copyText } from './copyText';
 import { showOpenCode } from './openCode.svelte';
 import { screen } from './screen.svelte';
 import { workspace } from './state.svelte';
@@ -601,7 +602,7 @@ export const builtInCommands: Command[] = [
 			const text = workspace.dumpEditorState();
 			frontendLog('runtime', 'info', text);
 			try {
-				await navigator.clipboard.writeText(text);
+				await copyText(text);
 				workspace.flash('Editor state dumped to clipboard + runtime logs');
 			} catch {
 				workspace.flash('Editor state dumped to runtime logs (clipboard failed)');

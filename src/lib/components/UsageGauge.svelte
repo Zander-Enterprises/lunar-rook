@@ -6,7 +6,9 @@
 
 	type Props = {
 		/** Share left, 0-100: where the needle points. */
-		left: number;
+		left?: number;
+		/** Shown in place of the needle, for what has no share left. */
+		icon?: Snippet;
 		/** What the pill reads (`72%`, `$4.20`). */
 		value: string;
 		tone: 'muted' | 'warning' | 'danger';
@@ -17,7 +19,7 @@
 		onOpen: () => void;
 		children: Snippet;
 	};
-	let { left, value, tone, summary, label, onOpen, children }: Props = $props();
+	let { left = 0, icon, value, tone, summary, label, onOpen, children }: Props = $props();
 
 	let open = $state(false);
 	let pill: HTMLButtonElement | undefined = $state();
@@ -70,16 +72,26 @@
 	aria-expanded={open}
 	onclick={toggle}
 >
-	<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
-		<path d="M2.5 11a5.5 5.5 0 1 1 11 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-		<path
-			d="M8 11l{(3.2 * Math.cos(angle)).toFixed(2)} {(-3.2 * Math.sin(angle)).toFixed(2)}"
-			fill="none"
-			stroke="currentColor"
-			stroke-width="1.6"
-			stroke-linecap="round"
-		/>
-	</svg>
+	{#if icon}
+		{@render icon()}
+	{:else}
+		<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+			<path
+				d="M2.5 11a5.5 5.5 0 1 1 11 0"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.6"
+				stroke-linecap="round"
+			/>
+			<path
+				d="M8 11l{(3.2 * Math.cos(angle)).toFixed(2)} {(-3.2 * Math.sin(angle)).toFixed(2)}"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.6"
+				stroke-linecap="round"
+			/>
+		</svg>
+	{/if}
 	<span class="usage-value">{value}</span>
 </button>
 {#if open}

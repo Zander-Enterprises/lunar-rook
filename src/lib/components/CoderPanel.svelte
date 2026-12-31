@@ -58,6 +58,7 @@
 	import ContextRing from './ContextRing.svelte';
 	import OpenRouterKeyMeter from './OpenRouterKeyMeter.svelte';
 	import CoderLaterNotes from './CoderLaterNotes.svelte';
+	import GraphUseMeter from './GraphUseMeter.svelte';
 	import PlanUsageMeter from './PlanUsageMeter.svelte';
 	import CoderPlanStrip from './CoderPlanStrip.svelte';
 	import SessionRenameInput from './SessionRenameInput.svelte';
@@ -2994,6 +2995,7 @@
 				 next round-trip's prompt grows, ticks into warning /
 				 danger before auto-compaction kicks in, and pulses
 				 while a compaction summary is being written. -->
+			<GraphUseMeter />
 			<PlanUsageMeter />
 			<OpenRouterKeyMeter />
 			<ContextRing usage={coder.tokenUsage} compaction={coder.compaction} />

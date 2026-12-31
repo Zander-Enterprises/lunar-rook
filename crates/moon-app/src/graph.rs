@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use moon_core::WorkspaceFolderEntry;
-use moon_protocol::coder_graph::{FileGraph, GraphUpdate, GraphUsage, ProjectGraph};
+use moon_protocol::coder_graph::{FileGraph, GraphChatUsage, GraphUpdate, GraphUsage, ProjectGraph};
 use moon_protocol::MoonError;
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -86,10 +86,15 @@ pub async fn graph_usage(app: &AppCore, path: String) -> Result<GraphUsage, Moon
 	aside(move || Ok(graphs.usage(&entry.folder.path))).await
 }
 
+pub async fn graph_chat_usage(app: &AppCore, session_id: String) -> Result<GraphChatUsage, MoonError> {
+	Ok(app.coder.graph_chat_usage(&session_id).await)
+}
+
 crate::commands! {
 	graph_files([app] path: String),
 	graph_inside([app] path: String, file: String),
 	graph_usage([app] path: String),
+	graph_chat_usage([app] session_id: String),
 }
 
 #[cfg(test)]

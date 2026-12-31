@@ -7,7 +7,7 @@ use super::index::Index;
 use super::{godot, possible, CodeGraphs};
 use crate::sandbox::WorkspaceSandbox;
 
-fn folder(path: &std::path::Path) -> std::sync::Arc<moon_core::WorkspaceFolderEntry> {
+pub(super) fn folder(path: &std::path::Path) -> std::sync::Arc<moon_core::WorkspaceFolderEntry> {
 	let path = camino::Utf8PathBuf::from_path_buf(path.to_path_buf()).unwrap();
 	let folder = moon_protocol::workspace::WorkspaceFolder {
 		path: path.to_string(),

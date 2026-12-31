@@ -19,6 +19,7 @@ use tokio::io::AsyncReadExt;
 
 use super::claude_process::{ClaudeProcess, Heard, Setup};
 use super::*;
+use crate::graph::FileRead;
 use crate::inference::{AssistantResponse, FunctionCall, ImageAttachment, ToolCall};
 use crate::jobs::JobStatus;
 use crate::sessions::ClaudeCodeSession;
@@ -1340,7 +1341,7 @@ impl TurnTranslator {
 			let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
 			let text = tool_result_text(block.get("content"));
 			let duration_ms = self.tool_started.remove(&id).map(|t| t.elapsed().as_millis() as u64);
-			let moon_name = self.count_call(&id, is_error);
+			let moon_name = self.count_call(&id, is_error, text.len());
 			self.sink.send(CoderEvent::ToolResult {
 				id: id.clone(),
 				result: Value::String(text.clone()),
@@ -1369,15 +1370,17 @@ impl TurnTranslator {
 				}
 				Some("tool_result") => {
 					let id = block["tool_use_id"].as_str().unwrap_or_default();
-					self.count_call(id, block["is_error"] == true);
+					let shown = tool_result_text(block.get("content")).len();
+					self.count_call(id, block["is_error"] == true, shown);
 				}
 				_ => {}
 			}
 		}
 	}
 
-	/// Counts a call that ended, and gives the tool's name in this app.
-	fn count_call(&mut self, id: &str, is_error: bool) -> String {
+	/// Counts a call that ended and showed the agent `shown` bytes, and gives the
+	/// tool's name in this app.
+	fn count_call(&mut self, id: &str, is_error: bool, shown: usize) -> String {
 		let (name, input) = self.tool_calls.remove(id).unwrap_or_default();
 		let (name, args) = moon_tool(&name, &input);
 		if !is_error {
@@ -1389,7 +1392,7 @@ impl TurnTranslator {
 			graphs.count_tool(
 				&self.sink.chat(&self.folder, self.rt.graph_files()),
 				&name,
-				read.as_deref(),
+				read.as_deref().map(|file| FileRead { file, shown }),
 			);
 		}
 		name

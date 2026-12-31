@@ -1,10 +1,12 @@
 use std::path::Path;
+use std::sync::Arc;
 
-use moon_protocol::coder_graph::GraphUsage;
+use moon_core::WorkspaceFolderEntry;
+use moon_protocol::coder_graph::{GraphChatUsage, GraphUsage};
 use serde_json::{json, Value};
 
-use super::usage::sum;
-use super::{index, Chat, ChatFiles, CodeGraphs};
+use super::usage::{sum, tokens_in};
+use super::{index, Chat, ChatFiles, CodeGraphs, FileRead};
 use crate::sandbox::WorkspaceSandbox;
 
 const PROJECT: &str = "/home/someone/secret-project";
@@ -35,9 +37,14 @@ async fn look_up(graphs: &CodeGraphs, chat: &Chat, answer: Option<&Value>) {
 }
 
 async fn read(graphs: &CodeGraphs, chat: &Chat, path: &str) {
-	let file = Path::new(PROJECT).join(path);
+	read_some(graphs, chat, path, 0).await;
+}
+
+/// A read that showed the agent `shown` bytes.
+async fn read_some(graphs: &CodeGraphs, chat: &Chat, path: &str, shown: usize) {
+	let file = &Path::new(PROJECT).join(path);
 	graphs
-		.count_tool(chat, "read_file", Some(&file))
+		.count_tool(chat, "read_file", Some(FileRead { file, shown }))
 		.unwrap()
 		.await
 		.unwrap();
@@ -323,4 +330,51 @@ fn warnings_about_the_totals_hold_neither_their_text_nor_a_path() {
 	for private in ["private", "secret", "usage.json"] {
 		assert!(!said.contains(private), "{said}");
 	}
+}
+
+/// A folder with files of a known size.
+fn folder_with(files: &[(&str, usize)]) -> (tempfile::TempDir, Arc<WorkspaceFolderEntry>) {
+	let place = tempfile::tempdir().unwrap();
+	for (name, bytes) in files {
+		std::fs::write(place.path().join(name), "x".repeat(*bytes)).unwrap();
+	}
+	let entry = super::tests::folder(place.path());
+	(place, entry)
+}
+
+fn names(files: &[&str]) -> Value {
+	let matches: Vec<Value> = files.iter().map(|file| json!({ "is": file })).collect();
+	json!({ "found": files.len(), "matches": matches })
+}
+
+#[tokio::test]
+async fn a_chat_is_told_how_much_of_the_named_files_it_read() {
+	let place = tempfile::tempdir().unwrap();
+	let graphs = graphs(place.path());
+	let (_files, folder) = folder_with(&[("a.rs", 400), ("b.rs", 800), ("c.rs", 1200)]);
+	let chat = chat();
+	// Read before any answer named it, it was not avoided either.
+	read_some(&graphs, &chat, "c.rs", 1200).await;
+
+	let answer = names(&["a.rs", "b.rs", "c.rs", "gone.rs"]);
+	for _ in 0..2 {
+		look_up(&graphs, &chat, Some(&answer)).await;
+		graphs.measure(&chat, &folder, &answer).await;
+	}
+	let usage = chat.files.usage();
+	assert_eq!((usage.named_tokens, usage.read_tokens), (600, 300), "each file once");
+	assert_eq!(usage.counts.answered, 2);
+	assert_eq!(usage.counts.answer_tokens, 2 * tokens_in(answer.to_string().len()));
+
+	// A part of one, and more than all of another.
+	read_some(&graphs, &chat, "a.rs", 40).await;
+	read_some(&graphs, &chat, "b.rs", 700).await;
+	read_some(&graphs, &chat, "b.rs", 700).await;
+	read_some(&graphs, &chat, "elsewhere.rs", 4000).await;
+	assert_eq!(chat.files.usage().read_tokens, 300 + 10 + 200);
+
+	// Another chat of the project has its own, and a deleted one has none.
+	assert_eq!(self::chat().files.usage(), GraphChatUsage::default());
+	chat.files.close();
+	assert_eq!(chat.files.usage(), GraphChatUsage::default());
 }

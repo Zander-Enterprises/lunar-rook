@@ -40,7 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::browser_tabs::BrowserTabRegistry;
 use crate::error::CoderError;
-use crate::graph::{Chat, ChatFiles, CodeGraphs};
+use crate::graph::{Chat, ChatFiles, CodeGraphs, FileRead};
 use crate::inference::ToolDefinition;
 use crate::instructions::Instructions;
 use crate::jobs::{Job, JobRunner, JobStatus};
@@ -2980,7 +2980,9 @@ impl ToolRegistry {
 	async fn read_file(&self, args: &Value, cx: &ToolContext) -> Result<Value, CoderError> {
 		let (result, opened) = self.open_and_show(args, cx).await?;
 		if let Some(chat) = &cx.chat {
-			self.graphs.count_tool(chat, "read_file", Some(&opened));
+			let shown = result["content"].as_str().map_or(0, str::len);
+			let read = FileRead { file: &opened, shown };
+			self.graphs.count_tool(chat, "read_file", Some(read));
 		}
 		Ok(result)
 	}
@@ -3109,6 +3111,9 @@ impl ToolRegistry {
 		let answer = self.look_up(args, folder).await;
 		if let Some(chat) = chat {
 			self.graphs.count_lookup(chat, answer.as_ref().ok());
+			if let Ok(answer) = &answer {
+				self.graphs.measure(chat, folder, answer).await;
+			}
 		}
 		answer
 	}

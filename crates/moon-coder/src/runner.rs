@@ -2051,6 +2051,12 @@ impl CoderHandle {
 		});
 	}
 
+	/// How a chat has used the code graph. Nothing for one that isn't open.
+	pub async fn graph_chat_usage(&self, session_id: &str) -> moon_protocol::coder_graph::GraphChatUsage {
+		let open = self.state.runtime_for_session(session_id).await;
+		open.map(|(rt, _)| rt.graph_files().usage()).unwrap_or_default()
+	}
+
 	/// The code graphs of the user's projects (ADR 0158).
 	pub fn graphs(&self) -> &crate::graph::CodeGraphs {
 		&self.state.tools.graphs

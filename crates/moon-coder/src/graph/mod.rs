@@ -21,7 +21,7 @@ use serde_json::Value;
 use crate::error::CoderError;
 use crate::sandbox::{Extras, WorkspaceSandbox};
 use index::Index;
-pub(crate) use usage::{Chat, ChatFiles};
+pub(crate) use usage::{Chat, ChatFiles, FileRead};
 
 /// Weeks old when it was chosen, so that a bad release would have been found.
 const VERSION: &str = "0.9.128";

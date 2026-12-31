@@ -61,6 +61,18 @@ pub struct GraphUsage {
 	pub reads: u32,
 }
 
+/// How one chat used the graph since Rook started, for its header. All tokens
+/// are estimated from length.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+pub struct GraphChatUsage {
+	pub counts: GraphUsage,
+	/// The files that answers named, each once and whole.
+	pub named_tokens: u32,
+	/// How much of those files the chat read, at most the whole of each.
+	pub read_tokens: u32,
+}
+
 /// The index of a project is being made, is new, or couldn't be made.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
 #[ts(export)]

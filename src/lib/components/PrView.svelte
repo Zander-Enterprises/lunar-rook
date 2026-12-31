@@ -64,6 +64,7 @@
 	import { diff as lineDiff } from '@codemirror/merge';
 	import { findInFiles, removedLines, type FindFile, type FindHit } from '../prFind';
 	import PrAgentTalk from './PrAgentTalk.svelte';
+	import { composePrompt, type ReplyQuote } from '../replyQuotes';
 	import PullRequestPanel from './PullRequestPanel.svelte';
 	import CheckIcon from './icons/CheckIcon.svelte';
 
@@ -689,7 +690,7 @@
 
 	/** A question typed in the tab: the answer is the turn's reply,
 	 *  shown here as a comment. */
-	async function askFromTab(question: string) {
+	async function askFromTab(question: string, quotes: readonly ReplyQuote[]) {
 		const current = detail;
 		const tab = tabPath;
 		if (current === null || tab === null) {
@@ -701,9 +702,10 @@
 		if (target === null) {
 			return;
 		}
-		reviewNotes.askFromTab(tab, target.sessionId, question, about === null ? null : aboutLabel(about));
+		const label = about === null ? null : aboutLabel(about);
+		reviewNotes.askFromTab(tab, target.sessionId, question, label, quotes);
 		try {
-			await ipc.coder.send(talkPrompt(current, question, about), [], target.sessionId);
+			await ipc.coder.send(composePrompt(talkPrompt(current, question, about), quotes), [], target.sessionId);
 		} catch (err) {
 			reviewNotes.failTalk(tab, target.sessionId, `Could not reach the agent: ${formatError(err)}`);
 			reviewNotes.forgetAgent(tab);
@@ -870,11 +872,12 @@
 				onAsk={detail.isCrossRepository ? undefined : (about) => (askingAbout = about)}
 			/>
 			<PrAgentTalk
+				tab={tabPath ?? ''}
 				{talk}
 				repoUrl={repoUrlOf(detail.url)}
 				about={askingAbout}
 				onClearAbout={() => (askingAbout = null)}
-				onAsk={(question) => void askFromTab(question)}
+				onAsk={(question, quotes) => void askFromTab(question, quotes)}
 				unavailable={detail.isCrossRepository ? FORK_TITLE : null}
 				starting={startingAgent}
 			/>

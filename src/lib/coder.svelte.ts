@@ -62,6 +62,7 @@ import {
 	type SubagentMode,
 	type CoderGoal,
 } from './protocol';
+import { composePrompt, draftQuote, restorePrompt, type ReplyQuote } from './replyQuotes';
 import { frontendLog } from './logs.svelte';
 
 const CODER_EVENT_CHANNEL = 'coder:event';
@@ -328,7 +329,11 @@ export type TerminalAttachment = {
 	terminalId: string | null;
 };
 
-/** Anything the chip strip can hold. The three shapes share the
+/** Part of an agent reply the user commented on. It has no inline
+ *  `@`-token, so editing the draft never removes it. */
+export type ReplyAttachment = ReplyQuote & { kind: 'reply'; id: string };
+
+/** Anything the chip strip can hold. The shapes share the
  *  panel's render path (one chip per attachment) but differ in
  *  what the user clicks them for: selections jump to the file at
  *  the captured range; images preview the picture; terminal
@@ -336,7 +341,7 @@ export type TerminalAttachment = {
  *  navigable). Send-time splits them — selection / terminal
  *  render into the trailing `<context>` block, images ride on
  *  the IPC alongside `text`. */
-export type ComposerAttachment = SelectionAttachment | ImageComposerAttachment | TerminalAttachment;
+export type ComposerAttachment = SelectionAttachment | ImageComposerAttachment | TerminalAttachment | ReplyAttachment;
 
 /** Mirror of the `retry_backoff` live event (see `protocol.ts`),
  *  plus `at` (receipt time) so the bar can count down. */
@@ -2294,13 +2299,20 @@ export class CoderPanelState {
 		return { ok: true };
 	}
 
+	/** Add a commented quote of an agent reply. The draft is not touched. */
+	addReplyQuote(quote: ReplyQuote): void {
+		this.attachments = [...this.attachments, replyAttachment(quote)];
+		this.requestComposerFocus();
+	}
+
 	removeAttachment(id: string): void {
 		const att = this.attachments.find((a) => a.id === id);
 		if (!att) {
 			return;
 		}
 		this.attachments = this.attachments.filter((a) => a.id !== id);
-		if (att.kind === 'image') {
+		// Images and reply quotes have nothing in the draft.
+		if (att.kind === 'image' || att.kind === 'reply') {
 			return;
 		}
 		// Strip every occurrence of the inline token (with at most
@@ -2331,7 +2343,9 @@ export class CoderPanelState {
 	 *  don't churn `attachments` (and re-run dependent effects) on
 	 *  every keystroke. */
 	syncAttachmentsToDraft(draft: string): void {
-		const surviving = this.attachments.filter((a) => a.kind === 'image' || draft.includes(a.token));
+		const surviving = this.attachments.filter(
+			(a) => a.kind === 'image' || a.kind === 'reply' || draft.includes(a.token),
+		);
 		if (surviving.length !== this.attachments.length) {
 			this.attachments = surviving;
 		}
@@ -3333,16 +3347,19 @@ export class CoderPanelState {
 		const selectionAttachments: SelectionAttachment[] = [];
 		const imageAttachments: ImageComposerAttachment[] = [];
 		const terminalAttachments: TerminalAttachment[] = [];
+		const replyQuotes: ReplyQuote[] = [];
 		for (const att of attachments) {
 			if (att.kind === 'selection') {
 				selectionAttachments.push(att);
 			} else if (att.kind === 'image') {
 				imageAttachments.push(att);
+			} else if (att.kind === 'reply') {
+				replyQuotes.push(att);
 			} else {
 				terminalAttachments.push(att);
 			}
 		}
-		const payload = renderPromptWithAttachments(text, selectionAttachments, terminalAttachments);
+		const payload = renderPromptWithAttachments(text, selectionAttachments, terminalAttachments, replyQuotes);
 		const images: ImageAttachmentPayload[] = imageAttachments.map((img) => ({
 			data_url: img.dataUrl,
 			mime: img.mime,
@@ -3458,9 +3475,11 @@ export class CoderPanelState {
 			if (!row || row.kind !== 'user') {
 				return;
 			}
-			this.draft = asTyped(stripBackendContext(row.text));
+			const restored = restorePrompt(row.text);
+			this.draft = asTyped(restored.prompt);
 			this.attachments = [
 				...this.attachments,
+				...restored.quotes.map(replyAttachment),
 				...row.images.map(
 					(img, i): ImageComposerAttachment => ({
 						kind: 'image',
@@ -3874,9 +3893,10 @@ export class CoderPanelState {
 		// while we were awaiting the IPC". A trailing space keeps
 		// the keep-typing flow natural when the draft already had
 		// suffix text.
-		const restoredText = popped.text;
+		const { prompt: restoredText, quotes } = restorePrompt(popped.text);
 		const beforeDraft = this.draft;
-		this.draft = beforeDraft.length === 0 ? restoredText : `${restoredText}\n\n${beforeDraft}`;
+		this.draft = [restoredText, beforeDraft].filter((part) => part !== '').join('\n\n');
+		this.attachments = [...this.attachments, ...quotes.map(replyAttachment)];
 		// Push the images back onto the chip strip. We lost the
 		// original `name` / `sizeBytes` (they weren't shipped to
 		// the backend) — reconstruct a reasonable display name and
@@ -5105,11 +5125,12 @@ function applyInnerEventToRows(rows: CoderRow[], event: CoderEvent): void {
  *
  *  Empty draft + non-empty attachments is a valid send — we ship
  *  just the context block so "explain this" with one selection
- *  works. */
+ *  works. Reply quotes lead the block as `<reply_quote>` elements. */
 export function renderPromptWithAttachments(
 	text: string,
 	attachments: SelectionAttachment[],
 	terminalAttachments: TerminalAttachment[],
+	replyQuotes: ReplyQuote[] = [],
 ): string {
 	const blocks: string[] = [];
 	for (const att of attachments) {
@@ -5137,23 +5158,11 @@ export function renderPromptWithAttachments(
 			`<terminal_output token="${escapeXmlAttr(att.token)}" label="${escapeXmlAttr(att.label)}"${idAttr}>\n${att.text}\n</terminal_output>`,
 		);
 	}
-	if (blocks.length === 0) {
-		return text;
-	}
-	const context = `<context>\n${blocks.join('\n')}\n</context>`;
-	return text.length > 0 ? `${text}\n\n${context}` : context;
+	return composePrompt(text, replyQuotes, blocks);
 }
 
-/** Drop the `<open_terminals>` and `<time>` elements the backend adds
- *  to a prompt's `<context>` block (and the block itself when nothing
- *  else is in it). They describe the moment that prompt was sent, so
- *  a prompt going back into the composer must not carry them: the
- *  backend adds current ones on send when needed. */
-export function stripBackendContext(text: string): string {
-	return text
-		.replace(/\n?<open_terminals>\n[\s\S]*?\n<\/open_terminals>/g, '')
-		.replace(/\n?<time>[^\n]*<\/time>/g, '')
-		.replace(/(?:\n\n)?<context>\n<\/context>\s*$/, '');
+function replyAttachment(quote: ReplyQuote): ReplyAttachment {
+	return { kind: 'reply', ...draftQuote(quote) };
 }
 
 const REGEX_META_PATTERN = /[\\^$.*+?()[\]{}|]/g;

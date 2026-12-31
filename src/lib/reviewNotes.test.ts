@@ -80,6 +80,10 @@ describe('asking from the pull request tab', () => {
 		expect(prompt).toContain('> more granular than seconds\n> please');
 	});
 
+	it('points at the quotes when nothing was typed', () => {
+		expect(talkPrompt(pr, ' ', null)).toContain('see my comments on your answers, quoted below.');
+	});
+
 	it('labels the card with what it was about', () => {
 		expect(aboutLabel({ kind: 'thread', path: 'src/a.ts', line: 12, author: 'sam', body: '' })).toBe(
 			"About sam's thread on src/a.ts:12",

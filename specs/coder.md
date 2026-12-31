@@ -1758,6 +1758,28 @@ needed. Empty draft + attachments is a valid send. The snapshot is
 captured at attach time — later file edits don't change what the
 agent sees. No implicit "active file" hint ships with a turn.
 
+#### Comments on a reply
+
+Selecting text inside one agent reply offers a Comment button; each
+comment becomes a chip with no inline `@`-token, so editing the draft
+never drops it. The sub-agent view, a pull request's "Ask the agent"
+and the phone companion do the same with their own chips. Every chip
+goes with the next message as an element leading the same `<context>`
+block:
+
+```
+<reply_quote>
+<quoted>the selected text</quoted>
+<comment>what the user wrote</comment>
+</reply_quote>
+```
+
+`<comment>` is omitted when empty. `&`, `<` and `>` are escaped in both
+bodies so a quote cannot close the block. Sent messages show quote and
+comment, not XML; edit-and-resend and editing a queued message turn them
+back into chips. See
+[ADR 0180](decisions/0180-comment-on-a-reply.md).
+
 ### Image attachments
 
 Pasting images into the composer attaches them as thumbnail chips

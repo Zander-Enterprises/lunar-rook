@@ -64,6 +64,11 @@
 	import CoderPlanStrip from './CoderPlanStrip.svelte';
 	import SessionRenameInput from './SessionRenameInput.svelte';
 	import ContextMenu from './ContextMenu.svelte';
+	import QuoteComment from './QuoteComment.svelte';
+	import ReplyQuoteChip from './ReplyQuoteChip.svelte';
+	import ReplyQuoteList from './ReplyQuoteList.svelte';
+	import { QuoteDrafts } from '../quoteDrafts.svelte';
+	import { composePrompt, extractReplyQuotes, type ReplyQuote } from '../replyQuotes';
 	import type { ContextMenuItem } from './contextMenu';
 	import MicIcon from './icons/MicIcon.svelte';
 	import EyeIcon from './icons/EyeIcon.svelte';
@@ -216,6 +221,9 @@
 	// the parent's `coder.draft` so switching between the pop-out
 	// and the parent never clobbers either text.
 	let subagentDraft = $state('');
+	const subagentQuotes = new QuoteDrafts();
+	let subagentComposer = $state<HTMLTextAreaElement>();
+	let subagentScrollEl = $state<HTMLDivElement>();
 
 	// The visible session's fleet link (ADR 0052 / 0084). Probed
 	// backend-side (the link is in-memory — nothing on the summary
@@ -253,15 +261,26 @@
 		e.preventDefault();
 		const text = subagentDraft.trim();
 		const subId = coder.viewSubagentId;
-		if (text.length === 0 || subId === null) {
+		if (subId === null) {
+			return;
+		}
+		const quotes = subagentQuotes.list(subId);
+		if (text.length === 0 && quotes.length === 0) {
 			return;
 		}
 		// Running → steer; finished → resume with a follow-up.
 		// `false` means nothing to continue — keep the draft so
 		// the text isn't lost.
-		if (await coder.continueSubagent(subId, text)) {
+		if (await coder.continueSubagent(subId, composePrompt(text, quotes))) {
 			subagentDraft = '';
+			subagentQuotes.remove(subId, quotes);
 		}
+	}
+
+	/** Add a quote above the sub-agent's box, ready for typing. */
+	function addSubagentQuote(subId: string, quote: ReplyQuote): void {
+		subagentQuotes.add(subId, quote);
+		subagentComposer?.focus();
 	}
 
 	// Per-session shell-target override popover (Auto / Force host).
@@ -1787,10 +1806,10 @@
 	 *  must be just after or inside the token (so the key would
 	 *  otherwise eat the last char); for Delete it must be at or
 	 *  inside the start (so the key would otherwise eat the first
-	 *  char). Image attachments carry no token and are skipped. */
+	 *  char). Images and reply quotes carry no token and are skipped. */
 	function tokenSpanAtCaret(value: string, caret: number, backspace: boolean): { start: number; end: number } | null {
 		for (const att of coder.attachments) {
-			if (att.kind === 'image') {
+			if (att.kind === 'image' || att.kind === 'reply') {
 				continue;
 			}
 			const { token } = att;
@@ -2866,13 +2885,14 @@
 	 *  rendering, never crash on edge cases (model echoing back
 	 *  `<context>` in an answer, partial buffers during streaming,
 	 *  etc.). */
-	function parseUserPrompt(text: string): { prose: string; attachments: ParsedAttachment[] } {
-		const match = text.match(/(?:\n\n)?<context>\n([\s\S]*?)\n<\/context>\s*$/);
+	function parseUserPrompt(text: string): { prose: string; attachments: ParsedAttachment[]; quotes: ReplyQuote[] } {
+		const { prompt, quotes } = extractReplyQuotes(text);
+		const match = prompt.match(/(?:\n\n)?<context>\n([\s\S]*?)\n<\/context>\s*$/);
 		if (!match) {
-			return { prose: text, attachments: [] };
+			return { prose: prompt, attachments: [], quotes };
 		}
 		const proseEnd = match.index ?? 0;
-		const prose = text.slice(0, proseEnd);
+		const prose = prompt.slice(0, proseEnd);
 		const inner = match[1] ?? '';
 		const selectionRe = /<code_selection\s+path="([^"]*)"\s+lines="([^"]*)">/g;
 		const attachments: ParsedAttachment[] = [];
@@ -2898,7 +2918,7 @@
 				attachments.push({ path, startLine, endLine });
 			}
 		}
-		return { prose, attachments };
+		return { prose, attachments, quotes };
 	}
 
 	function unescapeXmlAttr(s: string): string {
@@ -3269,6 +3289,10 @@
 				</button>
 			{/if}
 		</div>
+		<!-- Keyed so an open comment never lands in another chat. -->
+		{#key coder.current.visibleSessionId}
+			<QuoteComment container={scrollEl} selector=".assistant-bubble" onQuote={(quote) => coder.addReplyQuote(quote)} />
+		{/key}
 		<CommitContext />
 		<div class="composer">
 			<ActivityLine />
@@ -3356,60 +3380,66 @@
 					 strip with the × button. -->
 				<div class="attachments" role="list">
 					{#each coder.attachments as attachment (attachment.id)}
-						<div class="attachment" role="listitem">
-							{#if attachment.kind === 'selection'}
-								<button
-									type="button"
-									class="attachment-open"
-									title={`${attachment.path}:${attachment.startLine}-${attachment.endLine}`}
-									onclick={() => onOpenAttachment(attachment)}
-								>
-									<FileIcon />
-									<span class="attachment-label">
-										<span class="attachment-name">{baseName(attachment.path)}</span>
-										<span class="attachment-range">
-											{attachment.startLine === attachment.endLine
-												? `:${attachment.startLine}`
-												: `:${attachment.startLine}-${attachment.endLine}`}
+						{#if attachment.kind === 'reply'}
+							<div role="listitem">
+								<ReplyQuoteChip quote={attachment} onRemove={() => coder.removeAttachment(attachment.id)} />
+							</div>
+						{:else}
+							<div class="attachment" role="listitem">
+								{#if attachment.kind === 'selection'}
+									<button
+										type="button"
+										class="attachment-open"
+										title={`${attachment.path}:${attachment.startLine}-${attachment.endLine}`}
+										onclick={() => onOpenAttachment(attachment)}
+									>
+										<FileIcon />
+										<span class="attachment-label">
+											<span class="attachment-name">{baseName(attachment.path)}</span>
+											<span class="attachment-range">
+												{attachment.startLine === attachment.endLine
+													? `:${attachment.startLine}`
+													: `:${attachment.startLine}-${attachment.endLine}`}
+											</span>
+										</span>
+									</button>
+								{:else if attachment.kind === 'image'}
+									<button
+										type="button"
+										class="attachment-open"
+										title={`Open ${attachment.name} full-size`}
+										onclick={() => openLightbox({ src: attachment.dataUrl, alt: attachment.name })}
+									>
+										<img src={attachment.dataUrl} alt={attachment.name} class="attachment-thumb" />
+										<span class="attachment-label">
+											<span class="attachment-name">{attachment.name}</span>
+										</span>
+									</button>
+								{:else}
+									<span
+										class="attachment-open attachment-terminal"
+										title={`Terminal output (${attachment.lineCount} ${attachment.lineCount === 1 ? 'line' : 'lines'} from ${attachment.label})`}
+									>
+										<span class="attachment-terminal-glyph" aria-hidden="true">⌘</span>
+										<span class="attachment-label">
+											<span class="attachment-name">{attachment.label || 'terminal'}</span>
+											<span class="attachment-range">
+												:{attachment.lineCount}{attachment.lineCount === 1 ? ' line' : ' lines'}
+											</span>
 										</span>
 									</span>
-								</button>
-							{:else if attachment.kind === 'image'}
+								{/if}
 								<button
 									type="button"
-									class="attachment-open"
-									title={`Open ${attachment.name} full-size`}
-									onclick={() => openLightbox({ src: attachment.dataUrl, alt: attachment.name })}
+									class="attachment-remove"
+									title="Remove attachment"
+									aria-label="Remove attachment"
+									onclick={() => coder.removeAttachment(attachment.id)}
 								>
-									<img src={attachment.dataUrl} alt={attachment.name} class="attachment-thumb" />
-									<span class="attachment-label">
-										<span class="attachment-name">{attachment.name}</span>
-									</span>
+									<CloseIcon size={10} />
 								</button>
-							{:else}
-								<span
-									class="attachment-open attachment-terminal"
-									title={`Terminal output (${attachment.lineCount} ${attachment.lineCount === 1 ? 'line' : 'lines'} from ${attachment.label})`}
-								>
-									<span class="attachment-terminal-glyph" aria-hidden="true">⌘</span>
-									<span class="attachment-label">
-										<span class="attachment-name">{attachment.label || 'terminal'}</span>
-										<span class="attachment-range">
-											:{attachment.lineCount}{attachment.lineCount === 1 ? ' line' : ' lines'}
-										</span>
-									</span>
-								</span>
-							{/if}
-							<button
-								type="button"
-								class="attachment-remove"
-								title="Remove attachment"
-								aria-label="Remove attachment"
-								onclick={() => coder.removeAttachment(attachment.id)}
-							>
-								<CloseIcon size={10} />
-							</button>
-						</div>
+							</div>
+						{/if}
 					{/each}
 				</div>
 			{/if}
@@ -3671,7 +3701,7 @@
 			{/if}
 		</header>
 		{@render findBar()}
-		<div class="transcript" tabindex="-1">
+		<div class="transcript" tabindex="-1" bind:this={subagentScrollEl}>
 			{#if transcript === null}
 				<p class="hint">Sub-agent transcript not available. Re-open the parent session to refresh.</p>
 			{:else if transcript.rows.length === 0}
@@ -3686,10 +3716,28 @@
 				{/each}
 			{/if}
 		</div>
-		{#if transcript !== null}
+		{#if transcript !== null && subId !== null}
+			<!-- Keyed so an open comment never lands in another sub-agent's box. -->
+			{#key subId}
+				<QuoteComment
+					container={subagentScrollEl}
+					selector=".assistant-bubble"
+					onQuote={(quote) => addSubagentQuote(subId, quote)}
+				/>
+			{/key}
 			<div class="composer">
+				{#if subagentQuotes.list(subId).length > 0}
+					<div class="attachments" role="list">
+						{#each subagentQuotes.list(subId) as quote (quote.id)}
+							<div role="listitem">
+								<ReplyQuoteChip {quote} onRemove={() => subagentQuotes.remove(subId, [quote])} />
+							</div>
+						{/each}
+					</div>
+				{/if}
 				<div class="composer-box">
 					<textarea
+						bind:this={subagentComposer}
 						bind:value={subagentDraft}
 						placeholder={subagentRunning
 							? 'Steer the sub-agent… (Enter to send)'
@@ -3999,6 +4047,9 @@
 						</button>
 					{/each}
 				</div>
+			{/if}
+			{#if parsed.quotes.length > 0}
+				<ReplyQuoteList quotes={parsed.quotes} />
 			{/if}
 			{#if parsed.prose.trim().length > 0}
 				<!-- Markdown like assistant bubbles. User-typed text keeps

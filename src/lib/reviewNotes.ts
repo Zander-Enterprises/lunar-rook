@@ -7,6 +7,7 @@
 // its identity: the diff's cards are redrawn only when theirs changed,
 // so a half-typed reply in one survives a note landing in another.
 
+import type { ReplyQuote } from './replyQuotes';
 import type { ReviewSide } from './protocol';
 
 export type NoteEntry = { from: 'agent' | 'you'; text: string };
@@ -119,7 +120,13 @@ export type TalkAbout =
 	| { kind: 'comment'; author: string | null; body: string; url: string }
 	| { kind: 'thread'; path: string; line: number | null; author: string | null; body: string };
 
-export type TalkEntry = { from: 'you' | 'agent'; text: string; about: string | null };
+export type TalkEntry = {
+	from: 'you' | 'agent';
+	text: string;
+	about: string | null;
+	/** Parts of the agent's answers the question comments on. */
+	quotes?: readonly ReplyQuote[];
+};
 
 /** A question asked from the tab, and what came back. */
 export type Talk = { entries: readonly TalkEntry[]; waiting: boolean };
@@ -154,7 +161,7 @@ export function talkPrompt(pr: { number: number; title: string }, question: stri
 		context = `\n\nIt is about this review thread on ${where}, started by ${about.author ?? 'someone'}:\n\n${quote(about.body)}`;
 	}
 	return (
-		`I'm reviewing pull request #${pr.number} (${pr.title}) and ask you, from its review tab: ${question.trim()}${context}\n\n` +
+		`I'm reviewing pull request #${pr.number} (${pr.title}) and ask you, from its review tab: ${question.trim() || 'see my comments on your answers, quoted below.'}${context}\n\n` +
 		`Answer in your reply, briefly: it is shown in the tab. Look at whatever you need to be sure. ` +
 		`Use \`review_note\` as well only when pointing at a line of the diff helps.`
 	);

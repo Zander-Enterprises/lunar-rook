@@ -14,6 +14,7 @@ import {
 	type Talk,
 	type TalkEntry,
 } from './reviewNotes';
+import type { ReplyQuote } from './replyQuotes';
 import { subscribe } from './transport';
 
 const NONE: readonly NoteThread[] = [];
@@ -63,9 +64,15 @@ class ReviewNotesStore {
 
 	/** The user asked from `tab`; the reply of the session's turn is
 	 *  its answer. */
-	askFromTab(tab: string, sessionId: string, question: string, about: string | null) {
+	askFromTab(
+		tab: string,
+		sessionId: string,
+		question: string,
+		about: string | null,
+		quotes: readonly ReplyQuote[] = [],
+	) {
 		const talk = this.talkFor(tab);
-		this.#setTalk(tab, { entries: [...talk.entries, { from: 'you', text: question, about }], waiting: true });
+		this.#setTalk(tab, { entries: [...talk.entries, { from: 'you', text: question, about, quotes }], waiting: true });
 		this.#answering.set(sessionId, tab);
 	}
 

@@ -1,11 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import {
-	CoderPanelState,
-	renderPromptWithAttachments,
-	stripBackendContext,
-	type TerminalAttachment,
-} from './coder.svelte';
+import { CoderPanelState, renderPromptWithAttachments, type TerminalAttachment } from './coder.svelte';
 import { ipc } from './ipc';
 import type {
 	CoderEvent,
@@ -15,6 +10,7 @@ import type {
 	CoderSessionSummary,
 	CoderStatus,
 } from './protocol';
+import { extractReplyQuotes, stripBackendContext } from './replyQuotes';
 import * as transport from './transport';
 
 const PARENT = '/repo';
@@ -506,5 +502,74 @@ describe('turning a plan provider on', () => {
 		await new CoderPanelState().activateProvider('gpt');
 		expect(saved().active_provider).toBe('gpt');
 		expect(saved().providers[0]?.standard_model).toBe('gpt-a');
+	});
+});
+
+describe('comments on a reply', () => {
+	const quote = { text: 'use </context> & retry', comment: 'why?' };
+	const userRow = (text: string, queued = false) => ({
+		kind: 'user' as const,
+		id: 'u1',
+		text,
+		images: [],
+		createdAt: 0,
+		queued,
+		fromCoordinator: false,
+	});
+	const sent = renderPromptWithAttachments('and then?', [], [], [quote]);
+
+	afterEach(() => vi.restoreAllMocks());
+
+	it('stays through draft edits and leaves the draft alone when removed', () => {
+		const coder = new CoderPanelState();
+		coder.draft = 'half typed';
+		coder.addReplyQuote(quote);
+		coder.addReplyQuote({ text: 'second', comment: '' });
+		coder.syncAttachmentsToDraft('');
+		expect(coder.attachments).toHaveLength(2);
+		coder.removeAttachment(coder.attachments[0]?.id ?? '');
+		expect(coder.attachments).toMatchObject([{ kind: 'reply', text: 'second' }]);
+		expect(coder.draft).toBe('half typed');
+	});
+
+	it('sends every quote with the next message', async () => {
+		const send = vi.spyOn(ipc.coder, 'send').mockResolvedValue();
+		const coder = new CoderPanelState();
+		coder.addReplyQuote(quote);
+		coder.addReplyQuote({ text: 'second', comment: '' });
+		await coder.send();
+		expect(send).toHaveBeenCalledOnce();
+		expect(extractReplyQuotes(send.mock.calls[0]?.[0] ?? '')).toEqual({
+			prompt: '',
+			quotes: [quote, { text: 'second', comment: '' }],
+		});
+		expect(coder.attachments).toEqual([]);
+	});
+
+	it('comes back as a chip on edit and resend', async () => {
+		const coder = new CoderPanelState();
+		coder.rows = [userRow(sent)];
+		await coder.revertToMessage('u1', { resend: true });
+		expect(coder.draft).toBe('and then?');
+		expect(coder.attachments).toMatchObject([{ kind: 'reply', ...quote }]);
+	});
+
+	it('comes back as a chip when a queued message is edited', async () => {
+		vi.spyOn(ipc.coder, 'unqueueSteer').mockResolvedValue({
+			text: renderPromptWithAttachments('', [], [], [quote]),
+		});
+		const coder = new CoderPanelState();
+		coder.rows = [userRow(sent, true)];
+		coder.draft = 'new words';
+		await coder.editQueuedSteer('u1');
+		expect(coder.draft).toBe('new words');
+		expect(coder.attachments).toMatchObject([{ kind: 'reply', ...quote }]);
+	});
+
+	it('joins the context block a restored draft already has', () => {
+		const draft = 'see\n\n<context>\n<code_selection path="a" lines="1">\nx\n</code_selection>\n</context>';
+		const payload = renderPromptWithAttachments(draft, [], [], [quote]);
+		expect(payload.match(/<context>\n/g)).toHaveLength(1);
+		expect(extractReplyQuotes(payload)).toEqual({ prompt: draft, quotes: [quote] });
 	});
 });

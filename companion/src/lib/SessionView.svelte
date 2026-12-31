@@ -4,9 +4,25 @@
 	import { app, type AskUserQuestion, type TranscriptRow } from './app.svelte';
 	import { diffSections } from './diff';
 	import Markdown from './Markdown.svelte';
+	import QuoteBar from './QuoteBar.svelte';
+	import QuoteChips from './QuoteChips.svelte';
+	import QuoteList from './QuoteList.svelte';
+	import { composePrompt, draftQuote, restorePrompt, type DraftQuote, type ReplyQuote } from './replyQuotes';
 	import { groupToolRows, type ToolGroupSummary } from './toolGroups';
 
 	let draft = $state('');
+
+	// Quotes waiting to be sent, kept with the session they came from.
+	let quotesBySession = $state<Record<string, DraftQuote[]>>({});
+	const quotes = $derived(quotesBySession[app.activeSession ?? ''] ?? []);
+
+	function setQuotes(next: DraftQuote[]): void {
+		quotesBySession[app.activeSession ?? ''] = next;
+	}
+
+	function addQuotes(added: readonly ReplyQuote[]): void {
+		setQuotes([...quotes, ...added.map(draftQuote)]);
+	}
 
 	// The composer textarea; auto-grows with the draft up to a cap.
 	let draftEl: HTMLTextAreaElement | null = $state(null);
@@ -114,7 +130,9 @@
 		// the rewind point, so backing out costs nothing.
 		const prepared = app.prepareEditAndResend(rowId);
 		if (prepared) {
-			draft = prepared.text;
+			const restored = restorePrompt(prepared.text);
+			draft = restored.prompt;
+			addQuotes(restored.quotes);
 		}
 	}
 
@@ -150,7 +168,9 @@
 		actionsFor = null;
 		const text = await app.unqueueSteer(rowId);
 		if (text !== null) {
-			draft = draft.trim() ? `${text} ${draft}` : text;
+			const restored = restorePrompt(text);
+			draft = [restored.prompt, draft.trim()].filter((part) => part !== '').join(' ');
+			addQuotes(restored.quotes);
 		}
 	}
 
@@ -229,13 +249,15 @@
 
 	async function send(): Promise<void> {
 		const text = draft.trim();
-		if (!text && attachments.length === 0) {
+		if (!text && attachments.length === 0 && quotes.length === 0) {
 			return;
 		}
 		const images = attachments;
+		const prompt = composePrompt(text || (images.length > 0 ? 'See attached image(s).' : ''), quotes);
 		draft = '';
 		attachments = [];
-		await app.sendPrompt(text || 'See attached image(s).', images);
+		setQuotes([]);
+		await app.sendPrompt(prompt, images);
 	}
 
 	function onKeydown(e: KeyboardEvent): void {
@@ -1164,6 +1186,7 @@
 	{#snippet renderRow(row: TranscriptRow)}
 		{#if row.kind === 'user'}
 			{@const bg = parseBackgroundResult(row.text)}
+			{@const sent = restorePrompt(row.text)}
 			{#if bg}
 				<details class="bg-result" class:error={bg.status !== 'done'} title={whenTitle(row.at)}>
 					<summary>
@@ -1208,9 +1231,10 @@
 					{#if row.fromCoordinator}<span class="coordinator-tag" title="Sent by the coordinator, not by you"
 							>coordinator</span
 						>
-						<Markdown text={row.text} repoUrl={app.repoUrl} />
+						<QuoteList quotes={sent.quotes} />
+						<Markdown text={sent.prompt} repoUrl={app.repoUrl} />
 					{:else}
-						{row.text}
+						<QuoteList quotes={sent.quotes} />{sent.prompt}
 					{/if}
 					{#if row.images.length > 0}
 						<div class="bubble-images">
@@ -1565,8 +1589,10 @@
 			<button type="button" class="jump-latest" onclick={jumpToLatest}>Jump to latest ↓</button>
 		{/if}
 		{#each app.pendingSends.filter((ps) => ps.sessionId === app.activeSession) as ps (ps.id)}
+			{@const sent = restorePrompt(ps.text)}
 			<div class="pending-send" class:unconfirmed={ps.status !== 'sending'}>
-				<div class="pending-text">{ps.text}</div>
+				<QuoteList quotes={sent.quotes} />
+				<div class="pending-text">{sent.prompt}</div>
 				{#if ps.status === 'sending'}
 					<div class="pending-status muted">Sending…</div>
 				{:else if ps.status === 'unsent'}
@@ -1677,6 +1703,12 @@
 		</div>
 	{/if}
 
+	<!-- Keyed so an open comment never lands in another chat. -->
+	{#key app.activeSession}
+		<QuoteBar container={transcriptEl} selector=".bubble.assistant" onQuote={(quote) => addQuotes([quote])} />
+	{/key}
+	<QuoteChips {quotes} onRemove={(gone) => setQuotes(quotes.filter((quote) => quote.id !== gone.id))} />
+
 	{#if attachments.length > 0}
 		<div class="attach-row">
 			{#each attachments as att, i (att.data_url)}
@@ -1730,7 +1762,7 @@
 			title={app.busy ? 'Queue message' : 'Send'}
 			aria-label={app.busy ? 'Queue message' : 'Send'}
 			onclick={send}
-			disabled={!draft.trim() && attachments.length === 0}
+			disabled={!draft.trim() && attachments.length === 0 && quotes.length === 0}
 		>
 			<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"
 				><path

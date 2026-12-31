@@ -5,24 +5,35 @@
 	// session is the same one the diff's "Explain" asks.
 	import { githubMarkdown, openMarkdownLinks } from '../githubMarkdown';
 	import { aboutLabel, type Talk, type TalkAbout } from '../reviewNotes';
+	import { QuoteDrafts } from '../quoteDrafts.svelte';
+	import type { ReplyQuote } from '../replyQuotes';
+	import QuoteComment from './QuoteComment.svelte';
+	import ReplyQuoteChip from './ReplyQuoteChip.svelte';
+	import ReplyQuoteList from './ReplyQuoteList.svelte';
 	import SparklesIcon from './icons/SparklesIcon.svelte';
 	import SpinnerIcon from './icons/SpinnerIcon.svelte';
 
 	type Props = {
+		/** Which pull request this is, so its quotes stay with it. */
+		tab: string;
 		talk: Talk;
 		repoUrl: string | null;
 		/** The comment or thread the next question is about. */
 		about: TalkAbout | null;
 		onClearAbout: () => void;
-		onAsk: (question: string) => void;
+		onAsk: (question: string, quotes: readonly ReplyQuote[]) => void;
 		/** Why nothing can be asked (a fork's branch), else `null`. */
 		unavailable: string | null;
 		starting: boolean;
 	};
-	let { talk, repoUrl, about, onClearAbout, onAsk, unavailable, starting }: Props = $props();
+	let { tab, talk, repoUrl, about, onClearAbout, onAsk, unavailable, starting }: Props = $props();
 
 	let draft = $state('');
 	let box = $state<HTMLTextAreaElement | null>(null);
+	let section = $state<HTMLElement>();
+	const quoteDrafts = new QuoteDrafts();
+	const quotes = $derived(quoteDrafts.list(tab));
+	const empty = $derived(draft.trim() === '' && quotes.length === 0);
 
 	// Picking a comment to ask about puts the caret here.
 	$effect(() => {
@@ -33,12 +44,17 @@
 	});
 
 	function send() {
-		const question = draft.trim();
-		if (question === '' || unavailable !== null) {
+		if (empty || unavailable !== null) {
 			return;
 		}
-		onAsk(question);
+		onAsk(draft.trim(), quotes);
+		quoteDrafts.remove(tab, quotes);
 		draft = '';
+	}
+
+	function addQuote(quote: ReplyQuote) {
+		quoteDrafts.add(tab, quote);
+		box?.focus();
 	}
 
 	function onKeydown(event: KeyboardEvent) {
@@ -49,7 +65,7 @@
 	}
 </script>
 
-<section class="agent-talk" aria-label="Ask the agent">
+<section class="agent-talk" aria-label="Ask the agent" tabindex="-1" bind:this={section}>
 	{#each talk.entries as entry, index (index)}
 		<article class="entry" class:mine={entry.from === 'you'}>
 			<div class="meta">
@@ -62,6 +78,9 @@
 					{#if talk.waiting && index === talk.entries.length - 1}<span class="about">still working</span>{/if}
 				{/if}
 			</div>
+			{#if entry.quotes !== undefined && entry.quotes.length > 0}
+				<ReplyQuoteList quotes={entry.quotes} />
+			{/if}
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions (delegated link clicks; the links themselves are focusable) -->
 			<div
 				class="markdown-body body"
@@ -74,7 +93,17 @@
 		<div class="waiting"><SpinnerIcon size={12} /> The agent is looking…</div>
 	{/if}
 
+	{#key tab}
+		<QuoteComment container={section} selector=".entry:not(.mine) .body" onQuote={addQuote} />
+	{/key}
 	<div class="composer">
+		{#if quotes.length > 0}
+			<div class="quote-chips">
+				{#each quotes as quote (quote.id)}
+					<ReplyQuoteChip {quote} onRemove={() => quoteDrafts.remove(tab, [quote])} />
+				{/each}
+			</div>
+		{/if}
 		{#if about !== null}
 			<div class="chip">
 				<span>{aboutLabel(about)}</span>
@@ -91,12 +120,7 @@
 		></textarea>
 		<div class="actions">
 			<span class="hint">Enter to ask, Shift+Enter for a new line. Nothing is posted to GitHub.</span>
-			<button
-				type="button"
-				class="btn primary"
-				onclick={send}
-				disabled={unavailable !== null || starting || draft.trim() === ''}
-			>
+			<button type="button" class="btn primary" onclick={send} disabled={unavailable !== null || starting || empty}>
 				{starting ? 'Starting the agent…' : 'Ask'}
 			</button>
 		</div>
@@ -161,6 +185,11 @@
 		border: 1px solid var(--m-border);
 		border-radius: var(--m-radius-md);
 		background: var(--m-bg-1);
+	}
+	.quote-chips {
+		display: flex;
+		flex-wrap: wrap;
+		gap: var(--m-space-1);
 	}
 	.chip {
 		display: inline-flex;

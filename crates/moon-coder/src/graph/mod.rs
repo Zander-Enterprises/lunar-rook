@@ -5,6 +5,7 @@
 
 mod godot;
 mod index;
+mod possible;
 mod usage;
 
 use std::path::{Path, PathBuf};
@@ -107,7 +108,12 @@ impl CodeGraphs {
 		self.ensure_index(folder).await?;
 		let mut index = self.read(&folder.folder.path)?;
 		index.add_links(godot::links(Path::new(&folder.folder.path)));
-		Ok(index.describe(name))
+		let mut told = index.describe(name);
+		if let Some(word) = index.word(name) {
+			let found = possible::mentions(&folder.folder.path, &word).await;
+			possible::add(&mut told, &index, &word, found);
+		}
+		Ok(told)
 	}
 
 	/// Brings the index up to date. Only what changed is read again.

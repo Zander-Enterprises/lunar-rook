@@ -4,7 +4,7 @@ use moon_protocol::coder_graph::{GraphLink, GraphSymbol};
 use serde_json::json;
 
 use super::index::Index;
-use super::{godot, CodeGraphs};
+use super::{godot, possible, CodeGraphs};
 use crate::sandbox::WorkspaceSandbox;
 
 fn folder(path: &std::path::Path) -> std::sync::Arc<moon_core::WorkspaceFolderEntry> {
@@ -208,4 +208,99 @@ async fn a_project_is_indexed_without_being_written_to() {
 	.unwrap();
 	graphs.refresh(&entry).await.unwrap();
 	assert_eq!(graphs.inside(&entry, "b.py").unwrap().symbols.len(), 2);
+}
+
+/// What an agent hears of `name` in a project with these files.
+async fn told_with_text(index: &Index, files: &[(&str, &str)], name: &str) -> serde_json::Value {
+	let place = tempfile::tempdir().unwrap();
+	for (file, text) in files {
+		let file = place.path().join(file);
+		std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+		std::fs::write(file, text).unwrap();
+	}
+	let mut told = index.describe(name);
+	let word = index.word(name).unwrap();
+	let found = possible::mentions(place.path().to_str().unwrap(), &word).await;
+	possible::add(&mut told, index, &word, found);
+	told
+}
+
+/// `refresh_index` is called through a variable, which Graphify doesn't see.
+fn index_that_misses_a_call() -> Index {
+	let node = |id: &str, label: &str, file: &str, line: u32| json!({ "id": id, "label": label, "source_file": file, "source_location": format!("L{line}") });
+	serde_json::from_value(json!({
+		"nodes": [
+			node("host", "host.rs", "src/host.rs", 1),
+			node("refresh", ".refresh_index()", "src/host.rs", 2),
+			node("known", "known()", "src/known.rs", 1),
+			node("watch", "watch()", "src/watch.rs", 1),
+		],
+		"links": [{ "source": "known", "target": "refresh", "relation": "calls" }],
+	}))
+	.unwrap()
+}
+
+#[tokio::test]
+async fn a_call_through_a_variable_is_a_possible_use() {
+	let files = [
+		("src/host.rs", "impl Host {\n\tfn refresh_index(&self) {}\n}\n"),
+		("src/known.rs", "fn known() {\n\trefresh_index();\n}\n"),
+		(
+			"src/watch.rs",
+			"fn watch(host: &Host) {\n\n\thost.refresh_index();\n}\n",
+		),
+		("notes.txt", "refresh_index_later\nrun refresh_index\n"),
+	];
+	for name in ["refresh_index", ".refresh_index()", "Refresh_Index"] {
+		let told = told_with_text(&index_that_misses_a_call(), &files, name).await;
+		assert_eq!(told["matches"][0]["used_by"], json!(["known() at src/known.rs:1"]));
+		// Neither the definition nor the known use again, nor a longer name.
+		assert_eq!(
+			told["possible_uses"],
+			json!(["notes.txt:2", "watch() at src/watch.rs:3"]),
+			"{name}"
+		);
+		assert!(told.get("note").is_none(), "{told}");
+	}
+}
+
+#[tokio::test]
+async fn finding_no_use_is_not_told_as_proof() {
+	let files = [("src/host.rs", "impl Host {\n\tfn refresh_index(&self) {}\n}\n")];
+	let mut index = index_that_misses_a_call();
+	let told = told_with_text(&index, &files, "refresh_index").await;
+	assert!(told.get("note").is_none(), "it has a use: {told}");
+	index = serde_json::from_value(json!({ "nodes": [{ "id": "r", "label": "refresh_index()", "source_file": "src/host.rs", "source_location": "L2" }] })).unwrap();
+	let told = told_with_text(&index, &files, "refresh_index").await;
+	assert_eq!(told["possible_uses"], json!([]));
+	assert!(told["note"].as_str().unwrap().contains("does not prove"), "{told}");
+}
+
+#[tokio::test]
+async fn a_common_name_gives_a_short_answer_that_says_so() {
+	let many = "new\n".repeat(3000);
+	let told = told_with_text(&index(), &[("src/many.rs", &many)], "new").await;
+	let places = told["possible_uses"].as_array().unwrap();
+	assert_eq!(places.len(), 21);
+	assert!(places[20].as_str().unwrap().starts_with("and "), "{told}");
+	assert!(told["note"].as_str().unwrap().contains("more places"), "{told}");
+}
+
+#[test]
+fn a_failed_text_search_keeps_the_graphs_answer() {
+	let index = index();
+	let mut told = index.describe("load");
+	possible::add(&mut told, &index, "load", None);
+	assert_eq!(told["matches"], index.describe("load")["matches"]);
+	assert!(told["note"].as_str().unwrap().contains("could not be searched"));
+	assert!(told.get("possible_uses").is_none());
+}
+
+#[test]
+fn only_a_name_is_looked_for_in_the_text() {
+	assert_eq!(index().word("src/a.rs"), None);
+	assert_eq!(index().word("  "), None);
+	assert_eq!(index().word("what uses load"), None);
+	assert_eq!(index().word("help()").as_deref(), Some("help"));
+	assert_eq!(index().word("unknown_thing").as_deref(), Some("unknown_thing"));
 }

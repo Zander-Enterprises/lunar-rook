@@ -1,6 +1,6 @@
 //! Reads the index that Graphify writes.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::Path;
 
@@ -193,14 +193,51 @@ impl Index {
 		json!({ "matches": [{ "is": path, "used_by": uses(true), "uses": uses(false) }], "found": 1 })
 	}
 
+	/// The word to look for in the text when asked about `name`, as the code
+	/// writes it. `None` for a file, or for what is no name.
+	pub fn word(&self, name: &str) -> Option<String> {
+		let asked = name.trim();
+		if self.nodes.iter().any(|node| node.file() == Some(asked)) {
+			return None;
+		}
+		let wanted = plain(asked);
+		let is_word = |text: &str| !text.is_empty() && text.chars().all(|letter| letter.is_alphanumeric() || letter == '_');
+		let labels = || self.nodes.iter().map(|node| plain(&node.label));
+		let as_asked = labels().find(|label| *label == wanted);
+		let as_written = as_asked.or_else(|| labels().find(|label| label.eq_ignore_ascii_case(wanted)));
+		let word = as_written.unwrap_or(wanted);
+		is_word(word).then(|| word.to_owned())
+	}
+
+	/// What the index has on the exact `name`.
+	pub fn known<'a>(&'a self, name: &str) -> Known<'a> {
+		let is_it = |node: &&Node| plain(&node.label) == name;
+		let ids: HashSet<&str> = self.nodes.iter().filter(is_it).map(|node| node.id.as_str()).collect();
+		let uses = self
+			.links
+			.iter()
+			.filter(|link| is_use(&link.relation) && ids.contains(link.target.as_str()));
+		let mut by_file: HashMap<&str, Vec<&Node>> = HashMap::new();
+		for node in &self.nodes {
+			if let Some(file) = node.file() {
+				by_file.entry(file).or_default().push(node);
+			}
+		}
+		Known {
+			users: uses.map(|link| link.source.as_str()).collect(),
+			ids,
+			by_file,
+		}
+	}
+
 	/// What `name` is and what uses it, for an agent.
 	pub fn describe(&self, name: &str) -> Value {
 		let path = name.trim();
 		if self.nodes.iter().any(|node| node.file() == Some(path)) {
 			return self.describe_file(path);
 		}
-		let wanted = path.trim_end_matches("()").to_lowercase();
-		let plain = |label: &str| label.trim_start_matches('.').trim_end_matches("()").to_lowercase();
+		let wanted = plain(path).to_lowercase();
+		let plain = |label: &str| plain(label).to_lowercase();
 		let mut matches: Vec<(bool, &Node)> = self
 			.nodes
 			.iter()
@@ -234,7 +271,46 @@ impl Index {
 	}
 }
 
-fn limited(places: impl Iterator<Item = String>) -> Vec<String> {
+/// The definitions of a name, and what the index says uses them.
+pub(super) struct Known<'a> {
+	ids: HashSet<&'a str>,
+	users: HashSet<&'a str>,
+	by_file: HashMap<&'a str, Vec<&'a Node>>,
+}
+
+impl Known<'_> {
+	/// How an agent is told of a line that mentions the name. `None` for the
+	/// definition itself and for a user that the index has.
+	pub fn unless_known(&self, file: &str, line: u64) -> Option<String> {
+		let nodes = self.by_file.get(file).map(Vec::as_slice).unwrap_or_default();
+		if nodes
+			.iter()
+			.any(|node| u64::from(node.line()) == line && self.ids.contains(node.id.as_str()))
+		{
+			return None;
+		}
+		// The index has where a thing starts and not where it ends.
+		let before = nodes
+			.iter()
+			.filter(|node| !node.is_file() && u64::from(node.line()) <= line);
+		let around = before.max_by_key(|node| node.line());
+		let user = around.or_else(|| nodes.iter().find(|node| node.is_file()));
+		if user.is_some_and(|node| self.users.contains(node.id.as_str())) {
+			return None;
+		}
+		Some(match around {
+			Some(node) => format!("{} at {file}:{line}", node.label),
+			None => format!("{file}:{line}"),
+		})
+	}
+}
+
+/// A label or a question without what marks it as a method or a function.
+fn plain(label: &str) -> &str {
+	label.trim_start_matches('.').trim_end_matches("()")
+}
+
+pub(super) fn limited(places: impl Iterator<Item = String>) -> Vec<String> {
 	let mut places: Vec<_> = places.collect::<BTreeSet<_>>().into_iter().collect();
 	let left_out = places.len().saturating_sub(MOST_USES);
 	places.truncate(MOST_USES);

@@ -1392,7 +1392,7 @@ pub struct ToolRegistry {
 pub(crate) fn code_graph_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"code_graph",
-		"Where a function, type or file of this project is, what uses it and what it uses, as `{ matches: [{ is, used_by, uses }], found }`. Cheaper than reading files to see what a change affects. The index can lag behind edits of the last seconds, so check against the source before you change something. Use this first for project relationships. If the sandbox is unavailable, use grep.",
+		"Where a function, type or file of this project is, what uses it and what it uses, as `{ matches: [{ is, used_by, uses }], found, possible_uses?, note? }`. `used_by` comes from parsed code and misses calls made through a variable. `possible_uses` are other places whose text has the name: read those lines before you decide that they use it, or that nothing does. `note` says what the answer can't rule out. Cheaper than reading files to see what a change affects. The index can lag behind edits of the last seconds, so check against the source before you change something. Use this first for project relationships. If the sandbox is unavailable, use grep.",
 		json!({
 			"type": "object",
 			"properties": {

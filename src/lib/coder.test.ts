@@ -64,10 +64,25 @@ describe('worker permission cards in the coordinator (ADR 0163)', () => {
 				result: { status: 'answered', answers: [] },
 				is_error: false,
 			});
+		const cancel = (id: string) =>
+			send('/other', 'worker', { kind: 'tool_result', id, result: { status: 'skipped' }, is_error: false });
 		const stop = () => send('/other', 'worker', { kind: 'aborted' });
 		const finish = () => send('/other', 'worker', { kind: 'turn_complete' });
 		const fail = () => send('/other', 'worker', { kind: 'error', message: 'limit' });
-		return { coder, worker, ask, settle, stop, finish, fail };
+		/** A sub-agent in the background, and a tool of the turn's own still running. */
+		const runSubagentBeside = () => {
+			send('/other', 'worker', {
+				kind: 'subagent_spawned',
+				tool_call_id: 'task',
+				subagent_id: 'sub',
+				target_folder: '/other',
+				mode: 'agent',
+				worker: false,
+			});
+			send('/other', 'worker', { kind: 'tool_call', id: 'run', name: 'bash', args: {} });
+			return () => worker.rows.find((row) => row.id === 'run');
+		};
+		return { coder, worker, ask, settle, cancel, stop, finish, fail, runSubagentBeside };
 	}
 
 	const cardIds = (coder: CoderPanelState) => coder.workerPermissions.map((request) => request.card.id);
@@ -127,11 +142,60 @@ describe('worker permission cards in the coordinator (ADR 0163)', () => {
 		expect(worker.awaitingInput).toBe(false);
 	});
 
-	it('drops a card whose turn was stopped', async () => {
-		const { coder, ask, stop } = await chatWithWorker();
-		ask('host-command:1');
+	it("keeps a background sub-agent's card when only the worker's turn is stopped", async () => {
+		const { coder, worker, ask, settle, stop, runSubagentBeside } = await chatWithWorker();
+		const tool = runSubagentBeside();
+		ask('host-command:sub');
 		stop();
+
+		expect(tool()).toMatchObject({ hasResult: true, isError: true });
+		expect(cardIds(coder)).toEqual(['host-command:sub']);
+		expect(worker.rows.find((row) => row.id === 'host-command:sub')).toMatchObject({ hasResult: false });
+		expect(worker.awaitingInput).toBe(true);
+		expect(coder.isSessionAwaitingInputAnywhere('worker')).toBe(true);
+
+		settle('host-command:sub');
 		expect(cardIds(coder)).toEqual([]);
+		expect(worker.awaitingInput).toBe(false);
+	});
+
+	it('answers one card once, and leaves the other open', async () => {
+		const { coder, worker, ask, settle, stop } = await chatWithWorker();
+		ask('host-command:1');
+		ask('host-command:2');
+		stop();
+		settle('host-command:1');
+
+		expect(cardIds(coder)).toEqual(['host-command:2']);
+		expect(worker.rows.find((row) => row.id === 'host-command:1')).toMatchObject({
+			hasResult: true,
+			result: { status: 'answered' },
+		});
+		expect(worker.rows.filter((row) => row.id === 'host-command:1')).toHaveLength(1);
+		expect(worker.awaitingInput).toBe(true);
+	});
+
+	it('drops a card whose own turn was stopped', async () => {
+		const { coder, worker, ask, cancel, stop } = await chatWithWorker();
+		ask('host-command:1');
+		// The backend settles a cancelled card before it reports the stop.
+		cancel('host-command:1');
+		stop();
+
+		expect(cardIds(coder)).toEqual([]);
+		expect(worker.awaitingInput).toBe(false);
+		expect(worker.rows.find((row) => row.id === 'host-command:1')).toMatchObject({
+			hasResult: true,
+			result: { status: 'skipped' },
+		});
+	});
+
+	it('does not keep a plain question past a stopped turn', async () => {
+		const { worker, ask, stop } = await chatWithWorker();
+		ask('call-1');
+		stop();
+		expect(worker.awaitingInput).toBe(false);
+		expect(worker.rows.find((row) => row.id === 'call-1')).toMatchObject({ result: { aborted: true } });
 	});
 });
 

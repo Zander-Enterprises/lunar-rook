@@ -482,10 +482,13 @@ mod tests {
 		assert!(!rt.prompts.has_pending().await, "no card for it");
 	}
 
-	/// The real asker, in a real session: the card, the answer, and what a
-	/// yes for the chat changes for the next question.
-	#[tokio::test]
-	async fn a_yes_for_the_chat_is_asked_for_once() {
+	/// The real asker of a new chat; the folders live as long as the guards.
+	async fn asker_in_a_new_chat() -> (
+		super::super::CoderHandle,
+		Arc<SessionRuntime>,
+		OwnerAsker,
+		[tempfile::TempDir; 2],
+	) {
 		keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 		let folder_dir = tempfile::TempDir::new().unwrap();
 		let folder = camino::Utf8PathBuf::from_path_buf(moon_gate::canonical(folder_dir.path()).unwrap()).unwrap();
@@ -510,17 +513,30 @@ mod tests {
 			rt: rt.clone(),
 			sink,
 		};
+		(coder, rt, asker, [folder_dir, data_dir])
+	}
+
+	/// The id of the card `call` waits on, once it is parked.
+	async fn pending_card(rt: &SessionRuntime, call: &str) -> String {
+		let start = format!("{CARD_PREFIX}{call}:");
+		loop {
+			if let Some(card) = rt.prompts.pending_starting_with(&start).await {
+				return card;
+			}
+			tokio::task::yield_now().await;
+		}
+	}
+
+	/// The real asker, in a real session: the card, the answer, and what a
+	/// yes for the chat changes for the next question.
+	#[tokio::test]
+	async fn a_yes_for_the_chat_is_asked_for_once() {
+		let (coder, rt, asker, _dirs) = asker_in_a_new_chat().await;
 		let cancel = CancellationToken::new();
 		let answer = |call: &'static str, picked: &'static str| {
 			let rt = rt.clone();
 			async move {
-				let start = format!("{CARD_PREFIX}{call}:");
-				let card = loop {
-					if let Some(card) = rt.prompts.pending_starting_with(&start).await {
-						break card;
-					}
-					tokio::task::yield_now().await;
-				};
+				let card = pending_card(&rt, call).await;
 				rt.prompts.resolve(&card, answered(QUESTION, &[picked], "")).await;
 			}
 		};
@@ -568,6 +584,31 @@ mod tests {
 		assert!(shown.len() == 1 && shown[0].args.to_string().contains("/elsewhere/a.txt"));
 		assert!(rt.open_cards.lock().unwrap().is_empty(), "and no longer once answered");
 		assert!(!no.unwrap());
+	}
+
+	// The panel keeps an open card past a stopped turn, so a cancelled one
+	// must be settled by name.
+	#[tokio::test]
+	async fn a_cancelled_card_is_settled_and_takes_no_answer() {
+		let (coder, rt, asker, _dirs) = asker_in_a_new_chat().await;
+		let mut events = coder.subscribe();
+		let cancel = CancellationToken::new();
+		let stop = async {
+			let card = pending_card(&rt, "c1").await;
+			cancel.cancel();
+			card
+		};
+		let command = HostQuestion::Command("make");
+		let (asked, card) = tokio::join!(asker.ask("bash", "c1", command, &cancel), stop);
+		assert!(matches!(asked, Err(CoderError::Aborted)));
+
+		let results = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|envelope| match envelope.event {
+			CoderEvent::ToolResult { id, result, .. } => Some((id, result)),
+			_ => None,
+		});
+		assert_eq!(results.collect::<Vec<_>>(), [(card.clone(), settled(None))]);
+		assert!(rt.open_cards.lock().unwrap().is_empty());
+		assert!(!rt.prompts.resolve(&card, answered(QUESTION, &[YES], "")).await);
 	}
 
 	#[test]

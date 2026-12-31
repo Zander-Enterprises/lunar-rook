@@ -212,8 +212,8 @@ export function isPermissionCard(callId: string): boolean {
 	return callId.startsWith('host-command:');
 }
 
-/** Can outlive the turn: a sub-agent in the background asks through its
- *  session, and settles the card itself. */
+/** Can outlive the turn, stopped or not: a sub-agent in the background asks
+ *  through its session. The backend settles a card whose asker ends. */
 function isOpenPermission(row: CoderRow): row is ToolRow {
 	return isOpenCard(row) && isPermissionCard(row.id);
 }
@@ -4429,7 +4429,6 @@ export class CoderPanelState {
 			}
 			case 'aborted': {
 				session.busy = false;
-				session.awaitingInput = false;
 				// Finalize any tool rows that were mid-execution when
 				// the user stopped the turn. The runner short-circuits
 				// out of `finish_tool_call` on `CoderError::Aborted`
@@ -4438,16 +4437,18 @@ export class CoderPanelState {
 				// indefinitely (and keep the panel's per-second
 				// interval awake). Mark them errored, freeze the
 				// duration, and let the trailing `aborted` notice
-				// explain why.
+				// explain why. A permission card still open here has
+				// a live asker: a cancelled one is already settled.
 				const abortedAt = Date.now();
 				for (const row of session.rows) {
-					if (row.kind === 'tool' && !row.hasResult) {
+					if (row.kind === 'tool' && !row.hasResult && !isPermissionCard(row.id)) {
 						row.result = { aborted: true };
 						row.hasResult = true;
 						row.isError = true;
 						row.durationMs = Math.max(0, abortedAt - row.startedAt);
 					}
 				}
+				session.awaitingInput = session.rows.some(isOpenPermission);
 				session.rows.push({ kind: 'aborted', id: nextRowId('aborted') });
 				this.#flagSessionAttentionIfBackground(session, folder, folderPath, sessionId);
 				return;

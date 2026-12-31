@@ -9,6 +9,14 @@
 import { endedBackground, type BackgroundStatus } from './backgroundResult';
 import { forgetAll, ideFor, parsePairLink, type PairLink } from './e2e';
 import { BridgeSocket, clearConnection, loadConnection, type Connection } from './transport';
+import {
+	touchesWorkerCards,
+	workerAnswer,
+	workerCards,
+	type WorkerCard,
+	type WorkerChoice,
+	type WorkerPermission,
+} from './workerPermissions';
 
 /** The relay's answer to a device token it doesn't hold
  * (`moon-bridge` `check_token`). */
@@ -839,6 +847,10 @@ class CompanionState {
 	awaitingInput = $state(false);
 	/** The pending ask_user prompt, if awaitingInput. */
 	pendingPrompt = $state<PendingPrompt | null>(null);
+	/** Permission cards the open session's workers wait on, oldest first. */
+	workerCards = $state<WorkerCard[]>([]);
+	/** Keeps a slow, older card list from replacing a newer one. */
+	#workerCardsSeq = 0;
 	/** `(ide, workspace)` pairs the current socket already has an
 	 * event subscription for. Per-workspace, not per-socket — a
 	 * global boolean silently left every workspace after the first
@@ -1157,6 +1169,7 @@ class CompanionState {
 				} catch {
 					// Keep the in-memory transcript; the next send re-syncs.
 				}
+				void this.loadWorkerCards();
 				void this.loadSessionConfig();
 				void this.loadSessionBashTarget();
 			}
@@ -2598,6 +2611,7 @@ class CompanionState {
 			this.#deferredSubagentFinishes.clear();
 			this.awaitingInput = false;
 			this.pendingPrompt = null;
+			this.workerCards = [];
 			this.error = null;
 			void this.loadSessionConfig();
 			void this.loadSessionBashTarget();
@@ -2665,6 +2679,7 @@ class CompanionState {
 		this.sessionTodos = [];
 		this.awaitingInput = false;
 		this.pendingPrompt = null;
+		this.workerCards = [];
 		this.hasMoreHistory = false;
 		this.#oldestEventOrdinal = 0;
 		this.loadingOlder = false;
@@ -2677,6 +2692,7 @@ class CompanionState {
 			if (this.activeSession !== id) {
 				return;
 			}
+			void this.loadWorkerCards();
 			void this.loadSessionConfig();
 			void this.loadSessionBashTarget();
 			// A session that died mid-turn (restart, abort) gets the
@@ -2864,6 +2880,7 @@ class CompanionState {
 		}
 		this.awaitingInput = false;
 		this.pendingPrompt = null;
+		this.workerCards = [];
 		this.hasMoreHistory = false;
 		this.#oldestEventOrdinal = 0;
 		this.loadingOlder = false;
@@ -3212,6 +3229,50 @@ class CompanionState {
 		}
 	}
 
+	/** Ask the IDE which of the open session's worker cards still wait. */
+	async loadWorkerCards(): Promise<void> {
+		const workspace = this.activeWorkspace;
+		const ide = this.activeIde;
+		const sessionId = this.activeSession;
+		if (!workspace || !sessionId) {
+			return;
+		}
+		const seq = ++this.#workerCardsSeq;
+		try {
+			const list = await this.#call<WorkerPermission[]>(
+				workspace,
+				'coder_worker_permissions',
+				{ session_id: sessionId },
+				ide,
+			);
+			if (seq !== this.#workerCardsSeq || this.activeSession !== sessionId || this.activeWorkspace !== workspace) {
+				return;
+			}
+			this.workerCards = workerCards(list, workspace, ide);
+		} catch {
+			// An older IDE has no such method. A stale card is refused when answered.
+		}
+	}
+
+	/** Answer one worker card. A card that no longer waits is refused and goes. */
+	async answerWorkerCard(card: WorkerCard, choice: WorkerChoice): Promise<void> {
+		try {
+			const reply = await this.#call<{ accepted: boolean }>(
+				card.workspace,
+				'coder_respond_to_prompt',
+				workerAnswer(card, choice),
+				card.ide,
+			);
+			this.workerCards = this.workerCards.filter((shown) => shown.callId !== card.callId);
+			if (!reply.accepted) {
+				this.error = 'That card was already answered or is no longer waiting.';
+			}
+			await this.loadWorkerCards();
+		} catch (e) {
+			this.error = e instanceof Error ? e.message : String(e);
+		}
+	}
+
 	#ensureSubscribed(workspace: string, ide = ''): void {
 		if (!this.#socket || !this.connection) {
 			return;
@@ -3293,6 +3354,12 @@ class CompanionState {
 			if (envelope.ide !== this.activeIde || envelope.workspace !== this.activeWorkspace) {
 				return;
 			}
+		}
+
+		// A worker's card arrives under the worker's session, so look before
+		// the open-session filter below.
+		if (!fromReplay && this.activeSession && touchesWorkerCards(ev)) {
+			void this.loadWorkerCards();
 		}
 
 		// --- Per-session busy tracking (for the session list's

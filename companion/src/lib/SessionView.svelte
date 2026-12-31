@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import { describeBackground, parseBackgroundResult } from './backgroundResult';
 	import { app, type AskUserQuestion, type TranscriptRow } from './app.svelte';
+	import WorkerCards from './WorkerCards.svelte';
 	import { diffSections } from './diff';
 	import Markdown from './Markdown.svelte';
 	import QuoteBar from './QuoteBar.svelte';
@@ -1667,6 +1668,8 @@
 			{/if}
 		</div>
 	{/if}
+
+	<WorkerCards />
 
 	{#if app.pendingRevertRowId}
 		<div class="pending-revert-bar" role="status">

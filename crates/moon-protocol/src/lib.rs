@@ -13,6 +13,7 @@ pub mod coder_instructions;
 pub mod coder_mcp;
 pub mod coder_memory;
 pub mod coder_models;
+pub mod coder_permissions;
 pub mod coder_skills;
 pub mod coder_slack;
 pub mod container;

@@ -79,6 +79,7 @@ mod graph_mcp;
 mod job_tests;
 mod jobs;
 mod opencode;
+mod worker_permissions;
 
 /// Rewinding truncates moon-ide's transcript, which Claude Code's own
 /// session wouldn't follow (ADR 0135).

@@ -33,7 +33,10 @@
 //!   desktop's `#[tauri::command]`s hit the visible session instead).
 //! - `coder_respond_to_prompt` — answer an `ask_user` tool call
 //!   (Phase 14; the companion can now fully attend a coordinator
-//!   session that raises a prompt).
+//!   session that raises a prompt). With `folder` and `session_id` it
+//!   answers that session's card only.
+//! - `coder_worker_permissions` → `Vec<WorkerPermission>`: the permission
+//!   cards a chat's workers wait on.
 
 use std::sync::Arc;
 
@@ -658,8 +661,23 @@ impl BridgeRpcHandler for BridgeRpc {
 			}
 			"coder_respond_to_prompt" => {
 				let p: RespondToPromptParams = parse_params(params)?;
-				let accepted = self.coder.respond_to_prompt(&p.call_id, p.response).await;
+				// Named chat (a worker card answered elsewhere): that chat or nothing.
+				let accepted = match (p.folder.as_deref(), p.session_id.as_deref()) {
+					(Some(folder), Some(session_id)) => {
+						self
+							.coder
+							.respond_to_session_prompt(folder, session_id, &p.call_id, p.response)
+							.await
+					}
+					(None, None) => self.coder.respond_to_prompt(&p.call_id, p.response).await,
+					_ => return Err("bad params: `folder` and `session_id` go together".into()),
+				};
 				Ok(serde_json::json!({ "accepted": accepted }))
+			}
+			// The phone's view of its chat's worker cards (ADR 0163).
+			"coder_worker_permissions" => {
+				let p: SessionIdParams = parse_params(params)?;
+				to_value(&self.coder.worker_permissions(&p.session_id).await)
 			}
 			// --- Model / provider settings. Same bodies as the
 			// desktop picker's commands, so a provider switch from
@@ -1360,6 +1378,10 @@ struct DeleteSessionParams {
 
 #[derive(serde::Deserialize)]
 struct RespondToPromptParams {
+	#[serde(default)]
+	folder: Option<String>,
+	#[serde(default)]
+	session_id: Option<String>,
 	call_id: String,
 	response: moon_coder::PromptResponse,
 }
@@ -1472,6 +1494,7 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 	"coder_new_session",
 	"coder_delete_session",
 	"coder_respond_to_prompt",
+	"coder_worker_permissions",
 	"coder_resume_from_assistant",
 	"coder_revert_to_message",
 	"coder_get_model_settings",

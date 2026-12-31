@@ -203,7 +203,9 @@ requested surface:
   quoting what you said in the coordinator's steer queue (delivered
   with its next turn, [ADR 0043](decisions/0043-user-message-notifies-coordinator.md)
   / [0062](decisions/0062-parked-coordinator-notices.md)) and leaves
-  the worker hooked up, same as the desktop.
+  the worker hooked up, same as the desktop. Permission cards the open chat's
+  workers wait on show above its message box and are answered there
+  ([ADR 0183](decisions/0183-phone-worker-permissions.md)).
 - **Review a worktree session vs the default branch.** A session
   driving a git worktree (ADR 0028) shows a `⇄` button in its
   header; it opens a full-screen review of that checkout against

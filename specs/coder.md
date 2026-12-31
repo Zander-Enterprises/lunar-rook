@@ -1049,7 +1049,8 @@ A worker's card also shows above the composer of its coordinator's chat,
 with the worker's name, so the user can answer every worker from there
 ([ADR 0163](decisions/0163-worker-permissions-in-the-coordinator.md)).
 It is the same card in both places: one answer settles both. The model
-is still not told about it.
+is still not told about it. The phone does the same, from the IDE's list of
+waiting cards ([ADR 0183](decisions/0183-phone-worker-permissions.md)).
 
 File writes follow the same split
 ([ADR 0143](decisions/0143-writes-ask-outside-the-project.md)).

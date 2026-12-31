@@ -2336,17 +2336,13 @@ sent until one is. For reminders during a long task that shouldn't
 interrupt it.
 
 Next to it, a **mic** button dictates into the composer: click to
-record, click again to transcribe, Esc to discard. The text lands at
-the caret and is never sent by itself. Recording is desktop-local
-(`voice_*` commands shelling out to `pw-record`, else `arecord`, as
-16 kHz mono WAV; the mic is on the window's machine, the workspace may
-be remote; Linux only for now). Near-silent clips are dropped (Whisper
-invents text for silence). Transcription goes through the workspace
-core (`coder_transcribe`) to Whisper on HF Inference Providers
-(`openai/whisper-large-v3-turbo`) with the user's HF sign-in, so audio
-leaves the machine. Linking an audio library (cpal) was rejected: it
-needs ALSA headers at build time; local Whisper was rejected for a
-0.5–1.5 GB model download and CPU load.
+record, click again to transcribe, Esc to discard (also while starting
+and transcribing). The words go to the draft of the chat where recording
+began, at the caret when that chat is still on screen, and are never
+sent by themselves. Recording and transcription are both desktop-local
+(`voice_*` commands: `pw-record`, else `arecord`, then `rook-voice`), so
+no cloud sign-in or call is involved and a remote workspace changes
+nothing. See [ADR 0182](decisions/0182-local-dictation.md).
 
 Images in transcript markdown (`![alt](path)`) load from a
 workspace-relative path or any absolute path. Clicking one opens the

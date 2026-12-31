@@ -392,11 +392,11 @@ export const ipc = {
 		watch: () => local<number>('rook_watch'),
 		unwatch: (view: number) => local<void>('rook_unwatch', { view }),
 	},
-	/** Microphone capture for the composer's voice input; desktop-
-	 *  local (the mic is on this machine, the workspace may not be). */
+	/** Microphone and local speech recognition; desktop-local (the mic
+	 *  is on this machine, the workspace may not be). */
 	voice: {
 		start: () => local<void>('voice_start'),
-		/** Popup text or standard chat WAV, or '' when only silence was captured. */
+		/** The words said, or '' for silence or a cancel. */
 		stop: () => local<string>('voice_stop'),
 		cancel: () => local<void>('voice_cancel'),
 	},
@@ -594,8 +594,6 @@ export const ipc = {
 		listProviderModels: (id: string) => call<ProviderModelSummary[]>('coder_list_provider_models', { id }),
 		openrouterCredits: (id: string) => call<OpenRouterCredits>('coder_openrouter_credits', { id }),
 		chatgptUsage: (id: string) => call<ChatGptUsage>('coder_chatgpt_usage', { id }),
-		/** Speech-to-text for a base64 WAV clip from `voice.stop`. */
-		transcribe: (wavBase64: string) => call<string>('coder_transcribe', { wavBase64 }),
 		newProviderId: () => call<string>('coder_new_provider_id'),
 		probeProvider: (baseUrl: string, apiKey: string, kind: ProviderKind = 'custom') =>
 			call<ProviderProbeResult>('coder_probe_provider', {

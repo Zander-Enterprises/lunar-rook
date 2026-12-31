@@ -1,13 +1,10 @@
-//! Microphone capture for the composer's voice input.
-//!
-//! The assistant transcribes on this desktop. The standard chat keeps its WAV contract.
-use base64::Engine as _;
+//! Microphone capture and local transcription for every chat box's mic (ADR 0182).
 use std::time::Duration;
 
 use moon_protocol::MoonError;
 use rook_voice::Recognizer;
 use tokio::process::{Child, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{oneshot, Mutex};
 
 /// 16 kHz mono 16-bit: what Whisper consumes, and small (32 kB/s).
 const SAMPLE_RATE: &str = "16000";
@@ -16,15 +13,30 @@ const SAMPLE_RATE: &str = "16000";
 /// as silence: Whisper invents text ("Thank you.") for empty audio.
 const SILENCE_RMS: f64 = 100.0;
 
+/// A recorder that quits within this has no microphone to read.
+const STARTUP: Duration = Duration::from_millis(200);
+
+const NO_MICROPHONE: &str = "No sound reached Rook. Check that a microphone is connected.";
+
 struct Recording {
 	child: Child,
 	dir: tempfile::TempDir,
-	recognizer: Option<Recognizer>,
+	recognizer: Recognizer,
+	_microphone: std::fs::File,
+}
+
+#[derive(Default)]
+enum Slot {
+	#[default]
+	Idle,
+	Recording(Box<Recording>),
+	/// Holds the way to abandon the transcription; `None` once used.
+	Transcribing(Option<oneshot::Sender<()>>),
 }
 
 #[derive(Default)]
 pub struct Voice {
-	recording: Mutex<Option<Recording>>,
+	slot: Mutex<Slot>,
 }
 
 fn recorders(path: &str) -> [(&'static str, Vec<String>); 2] {
@@ -59,65 +71,117 @@ fn recorders(path: &str) -> [(&'static str, Vec<String>); 2] {
 	]
 }
 
-/// Start recording from the default input. Errors if a recording is
-/// already running.
-#[tauri::command]
-pub async fn voice_start(voice: tauri::State<'_, Voice>) -> Result<(), MoonError> {
-	let mut slot = voice.recording.lock().await;
-	if slot.is_some() {
-		return Err(MoonError::invalid("already recording"));
+impl Voice {
+	/// Record with the first of `programs` that is installed.
+	async fn start<F, P>(&self, recognizer: Recognizer, programs: F) -> Result<(), String>
+	where
+		F: FnOnce(&str) -> P,
+		P: IntoIterator<Item = (&'static str, Vec<String>)>,
+	{
+		let dir = tempfile::Builder::new()
+			.prefix("rook-voice-")
+			.tempdir()
+			.map_err(|err| format!("Could not create a recording directory: {err}"))?;
+		let programs: Vec<_> = programs(&dir.path().join("input.wav").to_string_lossy())
+			.into_iter()
+			.collect();
+		let mut slot = self.slot.lock().await;
+		if !matches!(*slot, Slot::Idle) {
+			return Err("Already recording.".into());
+		}
+		let microphone = recognizer.claim_microphone()?;
+		let mut child = spawn_recorder(programs)?;
+		if tokio::time::timeout(STARTUP, child.wait()).await.is_ok() {
+			return Err(NO_MICROPHONE.into());
+		}
+		*slot = Slot::Recording(Box::new(Recording {
+			child,
+			dir,
+			recognizer,
+			_microphone: microphone,
+		}));
+		Ok(())
 	}
-	let recognizer = crate::commands::rook_assistant::rook_assistant_requested()
-		.then(Recognizer::local)
-		.transpose()
-		.map_err(MoonError::internal)?;
-	let dir = tempfile::Builder::new()
-		.prefix("rook-voice-")
-		.tempdir()
-		.map_err(|err| MoonError::internal(format!("Could not create a recording directory: {err}")))?;
-	let path = dir.path().join("input.wav");
-	let path_str = path.to_string_lossy().into_owned();
-	for (program, args) in recorders(&path_str) {
-		match Command::new(program).args(&args).kill_on_drop(true).spawn() {
-			Ok(child) => {
-				*slot = Some(Recording { child, dir, recognizer });
-				return Ok(());
+
+	/// The words said, or an empty string for silence or a cancel.
+	async fn stop(&self) -> Result<String, String> {
+		let (cancel, cancelled) = oneshot::channel();
+		let recording = {
+			let mut slot = self.slot.lock().await;
+			match std::mem::replace(&mut *slot, Slot::Transcribing(Some(cancel))) {
+				Slot::Recording(recording) => recording,
+				other => {
+					*slot = other;
+					return Err("Not recording.".into());
+				}
 			}
-			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-			Err(err) => return Err(MoonError::internal(format!("could not start {program}: {err}"))),
+		};
+		// Dropping the transcription kills its processes and removes the recording.
+		let words = tokio::select! {
+			_ = cancelled => Ok(String::new()),
+			words = recording.transcribe() => words,
+		};
+		*self.slot.lock().await = Slot::Idle;
+		words
+	}
+
+	/// Drop a recording or its transcription.
+	async fn cancel(&self) {
+		let mut slot = self.slot.lock().await;
+		if let Slot::Transcribing(cancel) = &mut *slot {
+			if let Some(cancel) = cancel.take() {
+				let _ = cancel.send(());
+			}
+			return;
+		}
+		if let Slot::Recording(mut recording) = std::mem::take(&mut *slot) {
+			let _ = recording.child.kill().await;
 		}
 	}
-	Err(MoonError::internal(
-		"no recorder found: install PipeWire (pw-record) or alsa-utils (arecord)",
-	))
 }
 
-/// Stop recording and return popup text or a normal chat WAV, or an empty
-/// string when nothing above silence was captured.
+impl Recording {
+	async fn transcribe(mut self) -> Result<String, String> {
+		// A recorder that quit by itself lost the microphone.
+		let quit = !matches!(self.child.try_wait(), Ok(None));
+		finish(&mut self.child).await;
+		let path = self.dir.path().join("input.wav");
+		let bytes = tokio::fs::read(&path).await.unwrap_or_default();
+		match wav_rms(&bytes) {
+			Some(rms) if !quit && rms < SILENCE_RMS => Ok(String::new()),
+			Some(_) if !quit => self.recognizer.transcribe(&path).await,
+			_ => Err(NO_MICROPHONE.into()),
+		}
+	}
+}
+
+fn spawn_recorder(programs: Vec<(&'static str, Vec<String>)>) -> Result<Child, String> {
+	for (program, args) in programs {
+		match Command::new(program).args(&args).kill_on_drop(true).spawn() {
+			Ok(child) => return Ok(child),
+			Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+			Err(err) => return Err(format!("Could not start {program}: {err}")),
+		}
+	}
+	Err("No recorder found: install PipeWire (pw-record) or alsa-utils (arecord).".into())
+}
+
+/// Start recording from the default input.
+#[tauri::command]
+pub async fn voice_start(voice: tauri::State<'_, Voice>) -> Result<(), MoonError> {
+	let recognizer = Recognizer::local().map_err(MoonError::internal)?;
+	voice.start(recognizer, recorders).await.map_err(MoonError::internal)
+}
+
+/// Stop recording and transcribe it on this PC.
 #[tauri::command]
 pub async fn voice_stop(voice: tauri::State<'_, Voice>) -> Result<String, MoonError> {
-	let Some(mut recording) = voice.recording.lock().await.take() else {
-		return Err(MoonError::invalid("not recording"));
-	};
-	finish(&mut recording.child).await;
-	let path = recording.dir.path().join("input.wav");
-	let bytes = tokio::fs::read(&path).await;
-	let bytes = bytes.map_err(|err| MoonError::internal(format!("could not read the recording: {err}")))?;
-	if wav_rms(&bytes).is_none_or(|rms| rms < SILENCE_RMS) {
-		return Ok(String::new());
-	}
-	if let Some(recognizer) = recording.recognizer {
-		return recognizer.transcribe(&path).await.map_err(MoonError::internal);
-	}
-	Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+	voice.stop().await.map_err(MoonError::internal)
 }
 
-/// Drop a running recording without returning it.
 #[tauri::command]
 pub async fn voice_cancel(voice: tauri::State<'_, Voice>) -> Result<(), MoonError> {
-	if let Some(mut recording) = voice.recording.lock().await.take() {
-		let _ = recording.child.kill().await;
-	}
+	voice.cancel().await;
 	Ok(())
 }
 
@@ -139,7 +203,7 @@ async fn finish(child: &mut Child) {
 	}
 }
 
-/// RMS of a 16-bit PCM WAV's samples; `None` when it isn't one.
+/// RMS of a 16-bit PCM WAV's samples; `None` when it isn't one or holds none.
 fn wav_rms(bytes: &[u8]) -> Option<f64> {
 	if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
 		return None;
@@ -159,7 +223,7 @@ fn wav_rms(bytes: &[u8]) -> Option<f64> {
 				.map(|pair| f64::from(i16::from_le_bytes(*pair)));
 			let (sum, count) = samples.fold((0.0, 0usize), |(sum, count), s| (sum + s * s, count + 1));
 			if count == 0 {
-				return Some(0.0);
+				return None;
 			}
 			return Some((sum / count as f64).sqrt());
 		}
@@ -196,5 +260,129 @@ mod tests {
 		assert!(wav_rms(&quiet).unwrap() < SILENCE_RMS);
 		assert!(wav_rms(&loud).unwrap() > SILENCE_RMS);
 		assert_eq!(wav_rms(b"not a wav"), None);
+		assert_eq!(wav_rms(&wav(&[])), None);
+	}
+
+	/// Stand-ins for the recorder and the recognizer, in a throwaway folder.
+	#[cfg(target_os = "linux")]
+	struct StandIn(tempfile::TempDir);
+
+	#[cfg(target_os = "linux")]
+	impl StandIn {
+		/// `recognize` is the body of the stand-in `whisper-cli`.
+		fn new(recognize: &str) -> Self {
+			let root = tempfile::tempdir().unwrap();
+			std::fs::write(root.path().join("speech.wav"), wav(&[3000, -2500, 4000, -3500])).unwrap();
+			std::fs::write(root.path().join("ggml-base.bin"), "stand-in").unwrap();
+			// Written by a child process, so no parallel test can hold it open for writing (ETXTBSY).
+			let status = std::process::Command::new("sh")
+				.args(["-c", "printf '#!/bin/sh\n%s\n' \"$0\" > \"$1\" && chmod 700 \"$1\""])
+				.arg(recognize)
+				.arg(root.path().join("whisper-cli"))
+				.status()
+				.unwrap();
+			assert!(status.success());
+			Self(root)
+		}
+
+		/// Writes the sample, notes where, then records until stopped.
+		async fn start(&self, voice: &Voice) -> Result<(), String> {
+			let root = self.0.path().to_path_buf();
+			let recognizer = Recognizer::at(&root).unwrap();
+			voice
+				.start(recognizer, move |path: &str| {
+					let script = r#"cp "$0" "$1"; echo "$1" > "$2"; exec sleep 60"#;
+					let args = vec![
+						"-c".into(),
+						script.into(),
+						root.join("speech.wav").to_string_lossy().into_owned(),
+						path.into(),
+						root.join("recorded").to_string_lossy().into_owned(),
+					];
+					[("sh", args)]
+				})
+				.await
+		}
+
+		fn recording_path(&self) -> std::path::PathBuf {
+			let noted = std::fs::read_to_string(self.0.path().join("recorded")).unwrap();
+			noted.trim().into()
+		}
+	}
+
+	#[cfg(target_os = "linux")]
+	#[tokio::test]
+	async fn a_recording_is_transcribed_and_removed() {
+		let stand_in = StandIn::new("echo one two");
+		let voice = Voice::default();
+		stand_in.start(&voice).await.unwrap();
+		assert_eq!(voice.stop().await.unwrap(), "one two");
+		assert!(!stand_in.recording_path().exists());
+	}
+
+	#[cfg(target_os = "linux")]
+	#[tokio::test]
+	async fn cancel_while_recording_removes_the_recording() {
+		let stand_in = StandIn::new("echo one two");
+		let voice = Voice::default();
+		stand_in.start(&voice).await.unwrap();
+		voice.cancel().await;
+		assert!(!stand_in.recording_path().exists());
+		assert!(voice.stop().await.is_err());
+		stand_in.start(&voice).await.unwrap();
+		voice.cancel().await;
+	}
+
+	#[cfg(target_os = "linux")]
+	#[tokio::test]
+	async fn cancel_while_transcribing_stops_the_program() {
+		let stand_in = StandIn::new(r#"echo $$ > "$(dirname "$0")/pid"; exec sleep 60"#);
+		let voice = std::sync::Arc::new(Voice::default());
+		stand_in.start(&voice).await.unwrap();
+		let stopping = tokio::spawn({
+			let voice = voice.clone();
+			async move { voice.stop().await }
+		});
+		let pid_file = stand_in.0.path().join("pid");
+		let pid = wait_for(|| {
+			std::fs::read_to_string(&pid_file)
+				.ok()
+				.filter(|pid| pid.ends_with('\n'))
+		})
+		.await;
+		voice.cancel().await;
+		assert_eq!(stopping.await.unwrap().unwrap(), "");
+		assert!(!stand_in.recording_path().exists());
+		// Gone, or a zombie the runtime has yet to reap.
+		let stat = format!("/proc/{}/stat", pid.trim());
+		wait_for(|| {
+			let running = std::fs::read_to_string(&stat).is_ok_and(|stat| !stat.contains(") Z "));
+			(!running).then_some(())
+		})
+		.await;
+	}
+
+	#[cfg(target_os = "linux")]
+	#[tokio::test]
+	async fn a_recorder_that_quits_at_once_names_the_microphone() {
+		let stand_in = StandIn::new("echo one two");
+		let voice = Voice::default();
+		let recognizer = Recognizer::at(stand_in.0.path()).unwrap();
+		let error = voice
+			.start(recognizer, |_: &str| [("false", Vec::new())])
+			.await
+			.unwrap_err();
+		assert_eq!(error, NO_MICROPHONE);
+	}
+
+	#[cfg(target_os = "linux")]
+	async fn wait_for<T>(mut ready: impl FnMut() -> Option<T>) -> T {
+		for _ in 0..500 {
+			if let Some(value) = ready() {
+				return value;
+			}
+			tokio::time::sleep(Duration::from_millis(10)).await;
+		}
+		panic!("timed out waiting for the stand-in");
 	}
 }

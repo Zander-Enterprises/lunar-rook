@@ -8,6 +8,7 @@
 	import { formatError } from '../protocol';
 	import { sessionRequest, type SessionRequest } from '../rook-assistant';
 	import { lookRequest } from '../canopy-look';
+	import { dictation, mergeWords } from '../dictation.svelte';
 	import CanopyPermissions from './CanopyPermissions.svelte';
 	import RookAssistant from './RookAssistant.svelte';
 	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
@@ -29,8 +30,9 @@
 	let open = $state(false);
 	let ready = $state(false);
 	let error = $state('');
-	let recording = $state(false);
-	let converting = $state(false);
+	const voicePhase = $derived(dictation.phaseFor('popup'));
+	const recording = $derived(voicePhase === 'recording');
+	const converting = $derived(voicePhase !== 'idle' && !recording);
 	const locked = $derived(converting || recording || sending);
 	// Only subscribe to the scratch bucket after the runtime has created it.
 	// During startup the panel returns a temporary, empty session.
@@ -65,12 +67,7 @@
 	async function show(visible: boolean) {
 		open = visible;
 		if (!visible) {
-			if (recording) {
-				recording = false;
-				await ipc.voice.cancel().catch((err) => {
-					error = formatError(err);
-				});
-			}
+			dictation.stopListening('popup');
 			sessions = false;
 			request = null;
 		}
@@ -148,38 +145,34 @@
 				error = formatError(err);
 			});
 		return () => {
+			dictation.stopListening('popup');
 			observer.disconnect();
 			void off.then((fn) => fn());
 		};
 	});
-	async function dictate() {
-		if (converting) {
+	// The words go to the chat on screen when recording began.
+	function dictate() {
+		if (recording) {
+			void dictation.finish();
 			return;
 		}
-		converting = true;
-		error = '';
-		try {
-			if (!recording) {
-				await ipc.voice.start();
-				if (!open) {
-					await ipc.voice.cancel();
-					return;
-				}
-				recording = true;
-			} else {
-				recording = false;
-				const words = await ipc.voice.stop();
-				if (!words) {
-					workspace.flash("Didn't hear anything.");
-				}
-				coder.draft = [coder.draft, words].filter(Boolean).join(' ');
-				input?.focus();
-			}
-		} catch (err) {
-			error = formatError(err);
-		} finally {
-			converting = false;
+		if (converting) {
+			void dictation.cancel();
+			return;
 		}
+		error = '';
+		const chat = coder.currentSession;
+		void dictation.start({
+			surface: 'popup',
+			chat,
+			add: (words) => {
+				chat.draft = mergeWords(chat.draft, words);
+				input?.focus();
+			},
+			report: (message) => {
+				error = message;
+			},
+		});
 	}
 	async function send() {
 		if (!ready || locked || !coder.draft.trim()) {
@@ -225,9 +218,8 @@
 			return;
 		}
 		e.preventDefault();
-		if (recording) {
-			recording = false;
-			void ipc.voice.cancel();
+		if (dictation.phase !== 'idle') {
+			void dictation.cancel();
 			return;
 		}
 		if (sessions) {
@@ -375,11 +367,11 @@
 			>
 			<button
 				class="mic"
-				aria-label={recording ? 'Finish dictation' : 'Dictate locally'}
-				title={recording ? 'Finish dictation' : 'Dictate locally'}
+				aria-label={recording ? 'Finish dictation' : converting ? 'Cancel dictation' : 'Dictate locally'}
+				title={recording ? 'Finish dictation' : converting ? 'Cancel dictation' : 'Dictate locally'}
 				aria-pressed={recording}
-				disabled={!ready || converting || sending}
-				onclick={() => void dictate()}><MicIcon size={19} /></button
+				disabled={!ready || voicePhase === 'cancelling' || sending}
+				onclick={dictate}><MicIcon size={19} /></button
 			>
 			{#if coder.busy && !coder.draft.trim()}
 				<button class="send" title="Stop answer" aria-label="Stop answer" onclick={() => void coder.abort()}

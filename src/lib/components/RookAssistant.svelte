@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { confirm } from '@tauri-apps/plugin-dialog';
 	import { coder } from '../coder.svelte';
+	import { dictation, mergeWords } from '../dictation.svelte';
 	import { ipc } from '../ipc';
 	import { formatError } from '../protocol';
 	import { subscribe } from '../transport';
@@ -99,7 +100,8 @@
 	}
 	let drafts = $state<Record<string, string>>({});
 	let busy = $state(false);
-	let recording = $state(false);
+	const voicePhase = $derived(dictation.phaseFor('sessions'));
+	const recording = $derived(voicePhase !== 'idle');
 	let disposed = false;
 	const matches = $derived(findSessions(machines, search, runningOnly));
 	const running = $derived(findSessions(machines, '', true).length);
@@ -201,35 +203,26 @@
 			disposed = true;
 			document.removeEventListener('visibilitychange', shown);
 			void watching.then((stop) => stop());
-			if (recording) {
-				void ipc.voice.cancel();
+			// The drafts go with this view, so nothing could receive the words.
+			if (dictation.phaseFor('sessions') !== 'idle') {
+				void dictation.cancel();
 			}
 		};
 	});
 
-	async function dictate(key: string) {
-		busy = true;
-		try {
-			if (!recording) {
-				await ipc.voice.start();
-				if (disposed) {
-					await ipc.voice.cancel();
-					return;
-				}
-				recording = true;
-				return;
-			}
-			recording = false;
-			const text = await ipc.voice.stop();
-			drafts[key] = [drafts[key], text].filter(Boolean).join(' ');
-			if (!text) {
-				workspace.flash("Didn't hear anything");
-			}
-		} catch (err) {
-			workspace.flash(formatError(err));
-		} finally {
-			busy = false;
+	function dictate(key: string) {
+		if (recording) {
+			void dictation.finish();
+			return;
 		}
+		void dictation.start({
+			surface: 'sessions',
+			chat: key,
+			add: (words) => {
+				drafts[key] = mergeWords(drafts[key] ?? '', words);
+			},
+			report: (message) => workspace.flash(message),
+		});
 	}
 
 	async function manage(target: Target, kind: 'send' | 'stop') {
@@ -403,18 +396,12 @@
 									type="button"
 									title="Dictate locally"
 									aria-label="Dictate locally"
-									aria-pressed={recording}
-									disabled={busy || refreshing}
-									onclick={() => void dictate(key)}><MicIcon />{recording ? ' Finish' : ''}</button
+									aria-pressed={voicePhase === 'recording'}
+									disabled={busy || refreshing || (recording && voicePhase !== 'recording')}
+									onclick={() => dictate(key)}><MicIcon />{voicePhase === 'recording' ? ' Finish' : ''}</button
 								>
 								{#if recording}
-									<button
-										type="button"
-										onclick={() => {
-											recording = false;
-											void ipc.voice.cancel();
-										}}>Discard</button
-									>
+									<button type="button" onclick={() => void dictation.cancel()}>Discard</button>
 								{:else}
 									<button
 										type="button"

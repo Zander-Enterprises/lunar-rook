@@ -66,13 +66,13 @@
 	import CoderPlanStrip from './CoderPlanStrip.svelte';
 	import SessionRenameInput from './SessionRenameInput.svelte';
 	import ContextMenu from './ContextMenu.svelte';
+	import DictationButton from './DictationButton.svelte';
 	import QuoteComment from './QuoteComment.svelte';
 	import ReplyQuoteChip from './ReplyQuoteChip.svelte';
 	import ReplyQuoteList from './ReplyQuoteList.svelte';
 	import { QuoteDrafts } from '../quoteDrafts.svelte';
 	import { composePrompt, extractReplyQuotes, type ReplyQuote } from '../replyQuotes';
 	import type { ContextMenuItem } from './contextMenu';
-	import MicIcon from './icons/MicIcon.svelte';
 	import EyeIcon from './icons/EyeIcon.svelte';
 	import PlayIcon from './icons/PlayIcon.svelte';
 	import RocketIcon from './icons/RocketIcon.svelte';
@@ -612,81 +612,6 @@
 	const GO_PROMPT = 'Go';
 	const SHIP_IT_PROMPT = 'Ship it';
 	const SHOW_ME_PROMPT = 'Show me';
-
-	// Voice input: the desktop side records, the workspace core
-	// transcribes, and the text lands at the composer's caret (never
-	// sent by itself).
-	let voiceState = $state<'idle' | 'recording' | 'transcribing'>('idle');
-
-	async function toggleVoice(): Promise<void> {
-		if (voiceState === 'transcribing') {
-			return;
-		}
-		if (voiceState === 'idle') {
-			try {
-				await ipc.voice.start();
-				voiceState = 'recording';
-			} catch (err) {
-				workspace.flash(`Couldn't start recording: ${formatError(err)}`);
-			}
-			return;
-		}
-		voiceState = 'transcribing';
-		try {
-			const wav = await ipc.voice.stop();
-			if (wav === '') {
-				workspace.flash("Didn't hear anything");
-				return;
-			}
-			insertDictation(await ipc.coder.transcribe(wav));
-		} catch (err) {
-			workspace.flash(`Voice input failed: ${formatError(err)}`);
-		} finally {
-			voiceState = 'idle';
-		}
-	}
-
-	function cancelVoice(): void {
-		voiceState = 'idle';
-		void ipc.voice.cancel();
-	}
-
-	// Through `insertText` so the dictation is one native undo step.
-	function insertDictation(text: string): void {
-		if (text === '' || composer === undefined) {
-			return;
-		}
-		const el = composer;
-		const start = el.selectionStart ?? el.value.length;
-		const end = el.selectionEnd ?? el.value.length;
-		const before = el.value.slice(0, start);
-		const after = el.value.slice(end);
-		const lead = before === '' || /\s$/.test(before) ? '' : ' ';
-		const trail = after === '' || /^\s/.test(after) ? '' : ' ';
-		el.focus();
-		el.setSelectionRange(start, end);
-		if (!document.execCommand('insertText', false, lead + text + trail)) {
-			const next = before + lead + text + trail + after;
-			el.value = next;
-			coder.draft = next;
-		}
-	}
-
-	$effect(() => {
-		if (voiceState !== 'recording') {
-			return;
-		}
-		const onKey = (event: KeyboardEvent) => {
-			if (event.key !== 'Escape') {
-				return;
-			}
-			event.preventDefault();
-			event.stopPropagation();
-			cancelVoice();
-		};
-		window.addEventListener('keydown', onKey, true);
-		return () => window.removeEventListener('keydown', onKey, true);
-	});
 
 	// The nudge buttons never take focus: one that kept it after a
 	// click was re-sent by the next Enter or Space, meant for something
@@ -3594,29 +3519,7 @@
 					>
 						Later
 					</button>
-					<!-- Transcription runs on the Hugging Face account. -->
-					{#if coder.identity}
-						<button
-							type="button"
-							class="voice"
-							class:recording={voiceState === 'recording'}
-							disabled={voiceState === 'transcribing'}
-							title={voiceState === 'recording'
-								? 'Stop and transcribe into the composer (Esc to discard)'
-								: voiceState === 'transcribing'
-									? 'Transcribing…'
-									: 'Dictate into the composer'}
-							aria-pressed={voiceState === 'recording'}
-							onclick={() => void toggleVoice()}
-						>
-							<MicIcon size={12} />
-							{#if voiceState === 'recording'}
-								Listening…
-							{:else if voiceState === 'transcribing'}
-								Transcribing…
-							{/if}
-						</button>
-					{/if}
+					<DictationButton {composer} />
 					<span class="composer-end">
 						{#if coder.modelSettings !== null}
 							<button
@@ -6375,41 +6278,6 @@
 	.stop:disabled {
 		opacity: 0.6;
 		cursor: default;
-	}
-	.voice {
-		flex: none;
-		white-space: nowrap;
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 0 6px;
-		background: transparent;
-		color: var(--m-fg-muted);
-		border: none;
-		border-radius: var(--m-radius-md);
-		font: inherit;
-		font-size: var(--m-text-sm);
-		cursor: pointer;
-		height: var(--m-icon-btn);
-		min-width: var(--m-icon-btn);
-		justify-content: center;
-	}
-	.voice:hover:not(:disabled) {
-		color: var(--m-fg);
-		background: var(--m-bg-3);
-	}
-	.voice:disabled {
-		cursor: progress;
-	}
-	.voice.recording {
-		color: var(--m-danger);
-		animation: voice-pulse 1.2s ease-in-out infinite;
-		background: color-mix(in srgb, var(--m-danger) 14%, transparent);
-	}
-	@keyframes voice-pulse {
-		50% {
-			opacity: 0.55;
-		}
 	}
 	.ship-it {
 		flex: none;

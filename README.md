@@ -232,7 +232,7 @@ Press Super+R, or run `moon-desktop --assistant`, on Linux to show or hide Canop
 
 Review requests from live Rook sessions on this PC above the input. Check the workspace, session and action before choosing **Allow once** or **Deny**. Both the popup and the workspace process need a version with [local permissions](specs/decisions/0166-canopy-local-permissions.md).
 
-**Sessions** can also show configured SSH workspaces running a matching `moon-remote`. For optional local dictation, run `bash scripts/setup-rook-voice.sh` once and review the transcript before sending. See [the popup design](specs/decisions/0165-rook-assistant.md).
+**Sessions** can also show configured SSH workspaces running a matching `moon-remote`. Every chat box's microphone dictates on this PC: run `bash scripts/setup-rook-voice.sh` once, and review the words before sending. See [local dictation](specs/decisions/0182-local-dictation.md).
 
 ## License
 

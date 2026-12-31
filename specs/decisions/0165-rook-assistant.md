@@ -1,6 +1,6 @@
 # ADR 0165 — Rook assistant popup and local speech
 
-Extended by [ADR 0170](0170-canopy-oversees-sessions.md): the popup's chat oversees sessions with a digest instead of a preview.
+Extended by [ADR 0170](0170-canopy-oversees-sessions.md): the popup's chat oversees sessions with a digest instead of a preview. [ADR 0182](0182-local-dictation.md) gives every chat box this local speech path.
 
 ## Context
 

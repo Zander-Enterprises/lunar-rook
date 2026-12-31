@@ -6080,7 +6080,7 @@ impl CoderHandle {
 		// sub-agent's own (mode + target folder + original task).
 		messages[0] = ChatMessage::System {
 			content: crate::subagent::build_subagent_system_prompt(mode, &target_entry, &task, subagent_id)
-				+ &self.state.tools.skills.prompt_section(),
+				+ &crate::subagent::shared_prompt_sections(&self.state.tools, &target_entry).await,
 		};
 		// Re-inherit the parent session's live host-mode flag and
 		// per-session overrides; a parent that's no longer mounted

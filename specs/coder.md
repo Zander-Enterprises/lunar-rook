@@ -2112,6 +2112,10 @@ single-wrapped `SubagentEvent`s as depth-1 runs, so the pop-out hosts
 a collapsed card under the outer transcript's `task` row and "← Back"
 unwinds one level at a time.
 
+A sub-agent doesn't get the base instructions. Whatever its prompt, it is told
+the one rule from them about asking `code_graph` first, unless its folder has no
+project and so no such tool ([ADR 0169](decisions/0169-graph-first-for-every-agent.md)).
+
 ### Folder targeting
 
 Sub-agents target one already-bound folder (basename, or absolute

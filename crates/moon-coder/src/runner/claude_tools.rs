@@ -169,6 +169,9 @@ mod tests {
 		assert_eq!(config.pointer("/mcpServers/rook/type"), Some(&json!("sdk")));
 		assert!(prompt().contains("mcp__rook__spawn_worker") && prompt().contains("`model`"));
 		assert!(prompt().contains("is `mcp__rook__code_graph`"));
+		// Claude sees it from the first message, without a search for tools.
+		let graph = listed(&crate::tools::code_graph_definition());
+		assert_eq!(graph["_meta"]["anthropic/alwaysLoad"], true);
 		assert_eq!(own_name("mcp__rook__spawn_worker"), Some("spawn_worker"));
 		assert_eq!(own_name("mcp__other__spawn_worker"), None);
 		for name in IN_VIEW.into_iter().filter(|name| *name != "code_graph") {

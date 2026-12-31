@@ -30,7 +30,13 @@ fn calls(name: &str, arguments: Value) -> Value {
 }
 
 /// Every conversation the model was sent, newest last.
-type Asked = Arc<Mutex<Vec<Value>>>;
+type Asked = Arc<Mutex<Vec<Request>>>;
+
+/// What the model was sent.
+struct Request {
+	messages: Value,
+	tools: Vec<String>,
+}
 
 async fn model_server(answers: Vec<Value>) -> (String, Asked) {
 	routed_model_server(answers, Vec::new()).await
@@ -69,7 +75,12 @@ async fn answer_one(mut stream: tokio::net::TcpStream, asked: Asked, answers: An
 	let delta = if is_title {
 		says("A title")
 	} else {
-		asked.lock().unwrap().push(body["messages"].clone());
+		let tools = body["tools"].as_array().into_iter().flatten();
+		let tools = tools.filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned));
+		asked.lock().unwrap().push(Request {
+			messages: body["messages"].clone(),
+			tools: tools.collect(),
+		});
 		let messages = body["messages"].as_array().into_iter().flatten();
 		let mut told = messages.filter(|message| message["role"] == "user");
 		let is_sub_agent = told
@@ -204,7 +215,7 @@ impl Scene {
 
 	/// The conversation as the model last got it, as text.
 	fn last_asked(&self) -> String {
-		self.asked.lock().unwrap().last().unwrap().to_string()
+		self.asked.lock().unwrap().last().unwrap().messages.to_string()
 	}
 }
 
@@ -706,6 +717,45 @@ mod native_counting {
 		assert!(scene.coder.continue_subagent(&sub_agent, "More.".into()).await.unwrap());
 		let usage = counted(&scene, |usage| usage.reads == 4).await;
 		assert_eq!((usage.reads, usage.followed), (4, 3 + is_on), "{usage:?}");
+	}
+
+	/// A chat, an agent it starts and a research one that this starts.
+	#[tokio::test]
+	async fn every_kind_of_agent_has_the_graph_at_once_and_is_told_to_ask_it_first() {
+		let start = |task: &str, mode: &str| {
+			let args = json!({ "task": format!("{SUB_TASK}: {task}"), "mode": mode });
+			calls("task", args)
+		};
+		let chat = vec![start("outer", "agent"), says("Started.")];
+		let sub_agents = vec![start("inner", "research"), says("Read."), says("Done.")];
+		let mut scene = native(chat, sub_agents).await;
+		let mut events = scene.coder.subscribe();
+		let seen = scene.send("Look.", None).await;
+		assert!(is_complete(&seen), "{seen:?}");
+		tokio::time::timeout(Duration::from_secs(30), async {
+			let mut ended = 0;
+			while ended < 2 {
+				let event = events.recv().await.unwrap().event;
+				ended += usize::from(matches!(event, CoderEvent::SubagentFinished { .. }));
+			}
+		})
+		.await
+		.unwrap();
+
+		let asked = scene.asked.lock().unwrap();
+		let system = |request: &Request| request.messages[0]["content"].to_string();
+		let is_sub_agent = |request: &&Request, kind: &str| system(request).contains(kind);
+		let outer = asked
+			.iter()
+			.find(|request| is_sub_agent(request, "You are an agent sub-agent"));
+		let inner = asked
+			.iter()
+			.find(|request| is_sub_agent(request, "You are a research sub-agent"));
+		for request in [&asked[0], outer.unwrap(), inner.unwrap()] {
+			assert!(request.tools.contains(&"code_graph".into()), "{:?}", request.tools);
+			let told = system(request).matches("call `code_graph` first").count();
+			assert_eq!(told, 1, "{}", system(request));
+		}
 	}
 
 	#[tokio::test]

@@ -576,7 +576,7 @@ async fn run_subagent_in_dir(
 		.system_prompt_override
 		.clone()
 		.unwrap_or_else(|| build_subagent_system_prompt(spec.mode, &spec.folder, &spec.task, &spec.id))
-		+ &tools.skills.prompt_section();
+		+ &shared_prompt_sections(tools, &spec.folder).await;
 	let messages: Vec<ChatMessage> = vec![
 		ChatMessage::System { content: system_prompt },
 		ChatMessage::user(spec.task.clone()),
@@ -1934,6 +1934,20 @@ Don't create git worktrees yourself (`git worktree add`): when the work needs it
 
 Return a single coherent text result when you finish. The parent will see only that string and a short transcript of your tool calls; do not address them as "you" or assume shared context.
 "#;
+
+/// What every sub-agent is told after its own prompt. The graph's rule goes
+/// where its tool does.
+pub(crate) async fn shared_prompt_sections(tools: &ToolRegistry, folder: &WorkspaceFolderEntry) -> String {
+	let skills = tools.skills.prompt_section();
+	let root = Utf8Path::new(&folder.folder.path);
+	match crate::runner::graph_definition_for(root).await {
+		Some(_) => format!(
+			"\n## Finding your way\n\n{}\n{skills}",
+			crate::instructions::graph_rule()
+		),
+		None => skills,
+	}
+}
 
 pub(crate) fn build_subagent_system_prompt(
 	mode: CoderMode,

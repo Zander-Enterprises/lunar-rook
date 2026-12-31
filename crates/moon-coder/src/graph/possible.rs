@@ -53,8 +53,7 @@ pub(super) fn add(told: &mut Value, index: &Index, name: &str, found: Option<Con
 		.iter()
 		.filter_map(|hit| known.unless_known(&hit.path, hit.line));
 	let places = limited(places);
-	// The search doesn't say that it stopped when one file filled it.
-	if found.truncated || found.hits.len() >= MOST_HITS {
+	if found.truncated {
 		told["note"] = json!(CUT_SHORT);
 	} else if places.is_empty() && !has_use(told) {
 		told["note"] = json!(NO_USE_FOUND);

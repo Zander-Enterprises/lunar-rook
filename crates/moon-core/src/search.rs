@@ -387,7 +387,8 @@ pub fn search_content(root: &Utf8Path, opts: &ContentSearchOptions) -> MoonResul
 				match_start: m_start,
 				match_end: m_end,
 			});
-			Ok(local_hits.len() < max_matches)
+			// One past the limit shows that hits were left out.
+			Ok(local_hits.len() <= max_matches)
 		});
 
 		if let Err(err) = searcher.search_path(&matcher, path, sink) {
@@ -631,6 +632,38 @@ mod tests {
 		let r = search_content(&root(&dir), &opts).unwrap();
 		assert_eq!(r.hits.len(), 2);
 		assert!(!r.truncated);
+	}
+
+	/// Searches files holding `counts[i]` matching lines each, keeping at most 3.
+	fn search_three_of(counts: &[usize]) -> ContentSearchResult {
+		let dir = TempDir::new().unwrap();
+		for (index, count) in counts.iter().enumerate() {
+			std::fs::write(dir.path().join(format!("{index}.txt")), "needle\n".repeat(*count)).unwrap();
+		}
+		let opts = ContentSearchOptions {
+			query: "needle".into(),
+			max_matches: 3,
+			..Default::default()
+		};
+		search_content(&root(&dir), &opts).unwrap()
+	}
+
+	#[test]
+	fn content_search_says_it_left_hits_out() {
+		for counts in [&[4][..], &[9], &[3, 1], &[2, 2], &[1, 1, 1, 1]] {
+			let r = search_three_of(counts);
+			assert_eq!(r.hits.len(), 3, "{counts:?}");
+			assert!(r.truncated, "{counts:?}");
+		}
+	}
+
+	#[test]
+	fn content_search_with_exactly_the_limit_is_complete() {
+		for counts in [&[3][..], &[2, 1], &[1, 1, 1], &[3, 0]] {
+			let r = search_three_of(counts);
+			assert_eq!(r.hits.len(), 3, "{counts:?}");
+			assert!(!r.truncated, "{counts:?}");
+		}
 	}
 
 	#[test]

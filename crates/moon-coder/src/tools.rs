@@ -7288,6 +7288,21 @@ mod tests {
 		}
 
 		#[tokio::test]
+		async fn grep_says_there_is_more_when_one_file_fills_the_limit() {
+			let one = TempDir::new().unwrap();
+			let one_path = camino::Utf8PathBuf::from_path_buf(one.path().to_path_buf()).unwrap();
+			std::fs::write(one_path.join("many.txt"), "needle\n".repeat(4)).unwrap();
+			let (registry, tools) = build_registry(&[one_path.as_path()]).await;
+			let cx = make_cx(&registry, 0).await;
+			let out = tools
+				.grep(&serde_json::json!({ "pattern": "needle", "max_matches": 3 }), &cx)
+				.await
+				.expect("grep");
+			assert_eq!(out["count"], 3);
+			assert_eq!(out["truncated"], true);
+		}
+
+		#[tokio::test]
 		async fn relative_path_inside_active_folder_passes_through() {
 			let one = TempDir::new().unwrap();
 			let one_path = camino::Utf8PathBuf::from_path_buf(one.path().to_path_buf()).unwrap();

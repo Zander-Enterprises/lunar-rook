@@ -15,10 +15,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncReadExt;
 
+use super::claude_process::{ClaudeProcess, Heard, Setup};
 use super::*;
 use crate::inference::{AssistantResponse, FunctionCall, ImageAttachment, ToolCall};
+use crate::jobs::JobStatus;
 use crate::sessions::ClaudeCodeSession;
 use moon_protocol::coder_models::{ChatGptUsage, ChatGptUsageWindow};
 
@@ -28,7 +30,6 @@ const SETTLE_AFTER_RESULT: Duration = Duration::from_secs(3);
 /// How long an interrupted `claude` gets to wind down before it is
 /// killed.
 const INTERRUPT_GRACE: Duration = Duration::from_secs(5);
-const STEER_POLL: Duration = Duration::from_millis(400);
 
 /// Settings handed to every `claude` process: its commands and its file
 /// edits always ask, so each one comes here to be judged by the gate.
@@ -280,7 +281,20 @@ pub(super) async fn run_claude_code_turn(
 			.clone();
 		(pinned, resuming, unanswered_user_messages(&session.messages))
 	};
-	if prompt.is_empty() {
+	let setup = Setup {
+		session_id: pinned.session_id.clone(),
+		cwd: cwd.clone(),
+		model: model.trim().to_owned(),
+	};
+	let kept = kept_process(state, rt, sink, &setup).await;
+	if let Some(claude) = kept.as_ref().filter(|claude| claude.goes_on()) {
+		// Only what is new to it. Sent again, a message the user stopped would run
+		// after all.
+		let session = rt.session.lock().await;
+		let known = claude.knows.min(session.messages.len());
+		prompt = unanswered_user_messages(&session.messages[known..]);
+	}
+	if prompt.is_empty() && kept.is_none() {
 		return Ok(());
 	}
 	if !resuming {
@@ -299,6 +313,8 @@ pub(super) async fn run_claude_code_turn(
 		"stream-json",
 		"--verbose",
 		"--include-partial-messages",
+		// Says which messages it took up.
+		"--replay-user-messages",
 		// Questions the permission rules raise come here instead of
 		// being refused (ADR 0135).
 		"--permission-prompt-tool",
@@ -360,27 +376,17 @@ pub(super) async fn run_claude_code_turn(
 		args.extend(grants.get(&pinned.session_id).map(Grants::args).unwrap_or_default());
 	}
 
-	let mut child = crate::claude_cli::command(&program)
-		.args(&args)
-		.current_dir(&cwd)
-		.spawn()
-		.map_err(|err| CoderError::Internal(format!("could not start Claude Code: {err}")))?;
-	let mut stdin = child
-		.stdin
-		.take()
-		.ok_or_else(|| CoderError::Internal("claude: stdin not piped".into()))?;
-	let stdout = child
-		.stdout
-		.take()
-		.ok_or_else(|| CoderError::Internal("claude: stdout not piped".into()))?;
-	let stderr_tail = collect_stderr(child.stderr.take());
-
-	let mut sent = 0usize;
-	for message in &prompt {
-		write_line(&mut stdin, &user_line(message)).await?;
-		sent += 1;
-	}
-
+	let mut claude = match kept {
+		Some(claude) => claude,
+		None => {
+			let child = crate::claude_cli::command(&program)
+				.args(&args)
+				.current_dir(&cwd)
+				.spawn()
+				.map_err(|err| CoderError::Internal(format!("could not start Claude Code: {err}")))?;
+			ClaudeProcess::new(child, setup, &rt.claude)?
+		}
+	};
 	let mut turn = TurnTranslator::new(
 		state.clone(),
 		rt.clone(),
@@ -388,74 +394,17 @@ pub(super) async fn run_claude_code_turn(
 		folder_entry.clone(),
 		provider_id.to_owned(),
 	);
-	let mut lines = BufReader::new(stdout).lines();
-	let mut steer_poll = tokio::time::interval(STEER_POLL);
-	steer_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-	let mut settle_deadline: Option<tokio::time::Instant> = None;
-	let mut interrupted_at: Option<Instant> = None;
-
-	let outcome = loop {
-		let settle = async {
-			match settle_deadline {
-				Some(at) => tokio::time::sleep_until(at).await,
-				None => std::future::pending().await,
-			}
-		};
-		tokio::select! {
-			line = lines.next_line() => {
-				let line = match line {
-					Ok(Some(line)) => line,
-					Ok(None) => break turn.exited(interrupted_at.is_some(), &stderr_tail),
-					Err(err) => break Err(CoderError::Internal(format!("claude: reading its output failed: {err}"))),
-				};
-				let Ok(message) = serde_json::from_str::<Value>(&line) else {
-					continue;
-				};
-				// Any output means Claude Code is still at work.
-				settle_deadline = None;
-				if message.get("type").and_then(Value::as_str) == Some("control_request") {
-					let reply = answer_control_request(state, rt, sink, &cancel, &pinned.session_id, &folder_entry, &message).await;
-					write_line(&mut stdin, &reply).await?;
-					continue;
-				}
-				let takes_messages = takes_messages(&message);
-				if let Some(result) = turn.handle(&message).await {
-					if interrupted_at.is_some() {
-						break Err(CoderError::Aborted);
-					}
-					if let Err(err) = result {
-						break Err(err);
-					}
-					if turn.results >= sent {
-						settle_deadline = Some(tokio::time::Instant::now() + SETTLE_AFTER_RESULT);
-					}
-				}
-				if takes_messages && interrupted_at.is_none() {
-					sent += pass_on_steers(rt, sink, &mut stdin).await?;
-				}
-			}
-			_ = settle => break Ok(()),
-			// Done answering: there is no next step to wait for.
-			_ = steer_poll.tick(), if settle_deadline.is_some() && interrupted_at.is_none() => {
-				let passed_on = pass_on_steers(rt, sink, &mut stdin).await?;
-				if passed_on > 0 {
-					sent += passed_on;
-					settle_deadline = None;
-				}
-			}
-			_ = cancel.cancelled(), if interrupted_at.is_none() => {
-				interrupted_at = Some(Instant::now());
-				let _ = write_line(&mut stdin, &json!({
-					"type": "control_request",
-					"request_id": format!("moon-interrupt-{}", current_time_ms()),
-					"request": { "subtype": "interrupt" },
-				})).await;
-			}
-			_ = tokio::time::sleep(INTERRUPT_GRACE), if interrupted_at.is_some() => {
-				break Err(CoderError::Aborted);
-			}
-		}
+	let mut talk = Talk {
+		state,
+		rt,
+		sink,
+		cancel: &cancel,
+		claude_session: &pinned.session_id,
+		folder: &folder_entry,
+		interrupted: None,
+		settles_at: None,
 	};
+	let outcome = talk.hold(&mut claude, &mut turn, model.trim(), &prompt).await;
 	turn.finish_assistant().await;
 	// A first turn that never got Claude Code to start its session
 	// leaves nothing to resume: the next one creates it again.
@@ -463,12 +412,196 @@ pub(super) async fn run_claude_code_turn(
 		rt.session.lock().await.header.claude_code = None;
 		persist_header(rt).await;
 	}
-	drop(stdin);
-	if outcome.is_err() {
-		let _ = child.start_kill();
-	}
-	let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+	let_go(state, rt, sink, claude, &outcome).await;
 	outcome
+}
+
+/// The `claude` that stayed for its jobs, when it can take this turn too.
+async fn kept_process(
+	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
+	setup: &Setup,
+) -> Option<ClaudeProcess> {
+	let kept = rt.claude.recall().await?;
+	if kept.fits(setup) {
+		return Some(kept);
+	}
+	// It works in another folder, where the chat was before.
+	let cut_short = rt.jobs.running(JobRunner::Claude);
+	jobs::settle_all(state, rt, sink, &cut_short, JobStatus::Lost).await;
+	kept.stop(&rt.claude).await;
+	jobs::deliver_owed(state, rt, sink.session_id()).await;
+	None
+}
+
+/// One conversation with a `claude`: a turn's part of its life.
+struct Talk<'a> {
+	state: &'a Arc<CoderState>,
+	rt: &'a Arc<SessionRuntime>,
+	sink: &'a FolderEventSink,
+	cancel: &'a CancellationToken,
+	claude_session: &'a str,
+	folder: &'a Arc<WorkspaceFolderEntry>,
+	/// Set once the user stopped the turn: how long Claude has to wind down.
+	interrupted: Option<tokio::time::Instant>,
+	/// When a `claude` that doesn't tell its state counts as done.
+	settles_at: Option<tokio::time::Instant>,
+}
+
+impl Talk<'_> {
+	/// Sends `prompt` and follows the answer to its end. Without a prompt it
+	/// follows what Claude goes on with by itself.
+	async fn hold(
+		&mut self,
+		claude: &mut ClaudeProcess,
+		turn: &mut TurnTranslator,
+		model: &str,
+		prompt: &[(String, Vec<ImageAttachment>)],
+	) -> Result<(), CoderError> {
+		claude.use_model(model).await?;
+		for message in prompt {
+			claude.say(user_line(message)).await?;
+		}
+		let mut answer = Ok(());
+		loop {
+			if claude.is_done() {
+				if self.interrupted.is_some() {
+					return Err(CoderError::Aborted);
+				}
+				if self.pass_on_steers(claude).await? == 0 {
+					return answer;
+				}
+			}
+			tokio::select! {
+				heard = claude.hear() => {
+					let (message, is_held_back) = match heard {
+						Heard::Message(message) => (message, false),
+						Heard::HeldBack(message) => (message, true),
+						Heard::StopJob(id) => {
+							claude.stop_job(&id).await?;
+							continue;
+						}
+						Heard::Ended => return answer.and(turn.exited(self.interrupted.is_some(), &claude.stderr)),
+					};
+					if let Some(result) = self.take(claude, turn, &message, is_held_back).await? {
+						answer = result;
+						if !claude.tells_state {
+							self.result_of_a_silent_one(&mut answer)?;
+						}
+					}
+				}
+				() = at(self.settles_at) => {
+					claude.forget_unseen();
+					return answer;
+				}
+				() = self.cancel.cancelled(), if self.interrupted.is_none() => {
+					self.interrupted = Some(tokio::time::Instant::now() + INTERRUPT_GRACE);
+					// One that can't be written to is about to be heard ending.
+					let _ = claude.interrupt().await;
+				}
+				() = at(self.interrupted) => {
+					claude.is_stuck = true;
+					return Err(CoderError::Aborted);
+				}
+			}
+		}
+	}
+
+	/// Acts on one message; `Some` when it ended an answer.
+	async fn take(
+		&mut self,
+		claude: &mut ClaudeProcess,
+		turn: &mut TurnTranslator,
+		message: &Value,
+		is_held_back: bool,
+	) -> Result<Option<Result<(), CoderError>>, CoderError> {
+		// What was held back was followed when it came.
+		if !is_held_back {
+			jobs::take_in(self.state, self.rt, self.sink, claude.note(message)).await;
+		}
+		let kind = message.get("type").and_then(Value::as_str);
+		if matches!(kind, Some("control_request" | "assistant" | "user" | "stream_event")) {
+			self.settles_at = None;
+		}
+		if claude.is_silent_about_a_message() {
+			self.settles_at = Some(tokio::time::Instant::now() + SETTLE_AFTER_RESULT);
+		}
+		if kind == Some("control_request") {
+			let reply = answer_control_request(
+				self.state,
+				self.rt,
+				self.sink,
+				self.cancel,
+				self.claude_session,
+				self.folder,
+				message,
+			)
+			.await;
+			claude.write(&reply).await?;
+			return Ok(None);
+		}
+		let result = turn.handle(message).await;
+		if takes_messages(message) && self.interrupted.is_none() {
+			self.pass_on_steers(claude).await?;
+		}
+		Ok(result)
+	}
+
+	/// An older `claude` says nothing of its state after an answer. It counts
+	/// as done unless it soon goes on with a message sent while it was busy.
+	fn result_of_a_silent_one(&mut self, answer: &mut Result<(), CoderError>) -> Result<(), CoderError> {
+		if self.interrupted.is_some() {
+			return Err(CoderError::Aborted);
+		}
+		std::mem::replace(answer, Ok(()))?;
+		self.settles_at = Some(tokio::time::Instant::now() + SETTLE_AFTER_RESULT);
+		Ok(())
+	}
+
+	/// Hands the queued steers to Claude Code; returns how many.
+	async fn pass_on_steers(&self, claude: &mut ClaudeProcess) -> Result<usize, CoderError> {
+		let messages = drain_steers(self.rt, self.sink).await;
+		for message in &messages {
+			claude.say(user_line(message)).await?;
+		}
+		Ok(messages.len())
+	}
+}
+
+pub(super) async fn at(time: Option<tokio::time::Instant>) {
+	match time {
+		Some(time) => tokio::time::sleep_until(time).await,
+		None => std::future::pending().await,
+	}
+}
+
+/// After a turn: `claude` stays while its jobs run, and ends otherwise.
+async fn let_go(
+	state: &Arc<CoderState>,
+	rt: &Arc<SessionRuntime>,
+	sink: &FolderEventSink,
+	mut claude: ClaudeProcess,
+	outcome: &Result<(), CoderError>,
+) {
+	claude.knows = rt.session.lock().await.messages.len();
+	jobs::claude_was_told(rt, claude.untold()).await;
+	let running = rt.jobs.running(JobRunner::Claude);
+	let has_more_to_say = !running.is_empty() || !claude.untold().is_empty();
+	if !claude.is_gone() && has_more_to_say {
+		return claude_process::park(state, rt, sink, claude);
+	}
+	let was_stuck = claude.is_stuck;
+	match outcome {
+		Ok(()) => claude.close(&rt.claude).await,
+		Err(_) => claude.stop(&rt.claude).await,
+	}
+	jobs::settle_all(state, rt, sink, &running, JobStatus::Lost).await;
+	// The user stopped this turn, so it doesn't start again over them. The
+	// next one tells of them.
+	if !was_stuck {
+		jobs::deliver_owed(state, rt, sink.session_id()).await;
+	}
 }
 
 pub(super) async fn persist_header(rt: &Arc<SessionRuntime>) {
@@ -512,19 +645,6 @@ fn takes_messages(message: &Value) -> bool {
 			.is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use")),
 		_ => false,
 	}
-}
-
-/// Hands the queued steers to Claude Code; returns how many.
-async fn pass_on_steers(
-	rt: &Arc<SessionRuntime>,
-	sink: &FolderEventSink,
-	stdin: &mut tokio::process::ChildStdin,
-) -> Result<usize, CoderError> {
-	let messages = drain_steers(rt, sink).await;
-	for message in &messages {
-		write_line(stdin, &user_line(message)).await?;
-	}
-	Ok(messages.len())
 }
 
 /// Turns steers queued during the turn into user messages (events and
@@ -890,19 +1010,6 @@ fn own_answers(questions: &[Value], answers: &[Value]) -> Value {
 		out.insert(text.to_owned(), json!(chosen.join(", ")));
 	}
 	Value::Object(out)
-}
-
-async fn write_line(stdin: &mut tokio::process::ChildStdin, value: &Value) -> Result<(), CoderError> {
-	let mut line = value.to_string();
-	line.push('\n');
-	stdin
-		.write_all(line.as_bytes())
-		.await
-		.map_err(|err| CoderError::Internal(format!("claude: writing to it failed: {err}")))?;
-	stdin
-		.flush()
-		.await
-		.map_err(|err| CoderError::Internal(format!("claude: writing to it failed: {err}")))
 }
 
 /// Keeps the last few kilobytes of stderr for error messages.
@@ -1467,7 +1574,7 @@ fn moon_tool(name: &str, input: &Value) -> (String, Value) {
 	}
 }
 
-fn tool_result_text(content: Option<&Value>) -> String {
+pub(super) fn tool_result_text(content: Option<&Value>) -> String {
 	match content {
 		Some(Value::String(text)) => text.clone(),
 		Some(Value::Array(blocks)) => blocks
@@ -1481,7 +1588,7 @@ fn tool_result_text(content: Option<&Value>) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
 	use super::*;
 
 	/// A stand-in `claude` that logs how it was started and replays
@@ -1633,7 +1740,9 @@ cat > /dev/null
 	/// Sets up a workspace whose active provider is a Claude plan, with
 	/// `script` standing in for `claude`.
 	#[cfg(unix)]
-	async fn claude_workspace(script: &str) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
+	pub(in crate::runner) async fn claude_workspace(
+		script: &str,
+	) -> (CoderHandle, Utf8PathBuf, Vec<tempfile::TempDir>, SessionSummary) {
 		let made = new_claude_workspace(script).await;
 		made.0.state.inference.cloud().allow().unwrap();
 		made
@@ -1689,7 +1798,7 @@ cat > /dev/null
 	}
 
 	#[cfg(unix)]
-	async fn wait_for(
+	pub(in crate::runner) async fn wait_for(
 		events: &mut broadcast::Receiver<CoderEventEnvelope>,
 		pred: impl Fn(&CoderEvent) -> bool,
 	) -> Vec<CoderEvent> {
@@ -1857,7 +1966,7 @@ cat > /dev/null
 		coder.send("not this".into(), Vec::new()).await.unwrap();
 		coder.send("also this".into(), Vec::new()).await.unwrap();
 		// Until Claude Code's next step the user can take one back.
-		tokio::time::sleep(STEER_POLL * 2).await;
+		tokio::time::sleep(Duration::from_millis(800)).await;
 		let mut queued = Vec::new();
 		while let Ok(envelope) = events.try_recv() {
 			if let CoderEvent::UserMessage {

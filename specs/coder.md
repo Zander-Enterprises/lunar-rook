@@ -2153,13 +2153,21 @@ nothing to wake it.
 
 - **Completion message.** A settled sub-agent, and a `notify: true`
   process that exits, send the session
-  `<background_result kind="subagent|process" id="…" status="done|error" [exit_code="…"]>…</background_result>`
+  `<background_result kind="subagent|process" id="…" status="done|error|timed_out|lost" [exit_code="…"]>…</background_result>`
   (the report, or the command plus its output tail) — queued into the
   running turn, or waking an idle session. A turn parked on `ask_user`
   keeps its question: the result waits in the queue and reaches the
   model with the answer (a composer send, by contrast, skips the
   question). The panel renders it as a collapsed result card. Stopped work sends nothing; plain detached
   processes never wake anyone.
+- **Every job is on record** in the chat's file, for Rook's own jobs and
+  Claude Code's alike ([ADR 0177](decisions/0177-workers-resume-after-jobs.md)):
+  how it ended, and whether the agent was told. After a restart, one that
+  was running is `lost`: the chat is told once and looks into it, and no
+  command is run again. A chat that can't go on by itself says so.
+- **Waiting is not finished.** A worker that ended its turn with jobs
+  running has them in `waiting_for` (`observe_worker`, `list_workers`), and
+  its coordinator is told so.
 - **`check(id)` / `stop(id)`** are shared by both kinds. `check`
   never blocks ([ADR 0106](decisions/0106-never-wait-on-background-work.md)):
   to wait, the model ends its turn and the result wakes it; for

@@ -874,7 +874,7 @@ async fn run_subagent_wrapped(
 		}
 	}
 	// Kill + reap any detached processes the sub-agent left running.
-	background.cleanup().await;
+	background.cleanup(false).await;
 	// Reap the sub-agent's MCP server instances immediately — its
 	// keyed slot (SESSION_HINT = sub-agent id) has no further
 	// turns coming, so there's nothing to keep a browser warm for.

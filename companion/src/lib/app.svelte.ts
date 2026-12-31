@@ -6,6 +6,7 @@
 // the full event stream (thinking, tool calls with args, diffs, token
 // usage, sub-agents, compaction, session metadata).
 
+import { endedBackground, type BackgroundStatus } from './backgroundResult';
 import { forgetAll, ideFor, parsePairLink, type PairLink } from './e2e';
 import { BridgeSocket, clearConnection, loadConnection, type Connection } from './transport';
 
@@ -280,7 +281,7 @@ export type TranscriptRow =
 			 *  flips it to its terminal state (ADR 0075). Absent on
 			 *  replay — the event is live-only, so a reopened session
 			 *  shows the plain detached preview with no live claim. */
-			bgStatus: { state: 'running' } | { state: 'exited'; exitCode: number | null } | { state: 'killed' } | null;
+			bgStatus: BackgroundStatus | null;
 	  }
 	| {
 			kind: 'ask_user';
@@ -3655,6 +3656,14 @@ class CompanionState {
 				}
 				break;
 			}
+			case 'background_process_started': {
+				const callId = str(ev, 'tool_call_id');
+				const toolRow = rows.find((r) => r.kind === 'tool' && r.id === callId);
+				if (toolRow?.kind === 'tool') {
+					toolRow.bgStatus = { state: 'running' };
+				}
+				break;
+			}
 			case 'background_process_exited': {
 				// Live-only settlement notice for a detached `bash`
 				// process (ADR 0075): natural exit, `stop`
@@ -3664,9 +3673,11 @@ class CompanionState {
 				const toolRow = rows.find((r) => r.kind === 'tool' && r.id === callId);
 				if (toolRow && toolRow.kind === 'tool' && toolRow.bgStatus?.state === 'running') {
 					const exitCode = ev['exit_code'];
-					toolRow.bgStatus = bool(ev, 'killed')
-						? { state: 'killed' }
-						: { state: 'exited', exitCode: typeof exitCode === 'number' ? exitCode : null };
+					toolRow.bgStatus = endedBackground({
+						killed: bool(ev, 'killed'),
+						lost: bool(ev, 'lost'),
+						exit_code: typeof exitCode === 'number' ? exitCode : null,
+					});
 				}
 				break;
 			}

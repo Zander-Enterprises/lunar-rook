@@ -17,6 +17,7 @@
 
 pub mod anthropic;
 pub mod auth;
+mod awake;
 pub mod browser_tabs;
 mod chatgpt;
 mod chatgpt_auth;
@@ -33,6 +34,7 @@ pub mod hub_sync;
 mod images;
 pub mod inference;
 mod instructions;
+pub mod jobs;
 mod kept_list;
 pub mod look;
 pub mod mcp;

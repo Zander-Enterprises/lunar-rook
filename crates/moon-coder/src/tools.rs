@@ -43,6 +43,7 @@ use crate::error::CoderError;
 use crate::graph::{Chat, ChatFiles, CodeGraphs};
 use crate::inference::ToolDefinition;
 use crate::instructions::Instructions;
+use crate::jobs::{Job, JobRunner, JobStatus};
 use crate::mcp::{McpManager, McpMount, McpRoot, McpSpawnKind, McpSpawnTarget};
 use crate::sandbox::{has_its_own, WorkspaceSandbox};
 use crate::skills::Skills;
@@ -609,18 +610,26 @@ impl FormatQueue {
 /// `SubagentEvent` so the pop-out sees the same updates).
 type BgEventSink = Arc<dyn Fn(crate::event::CoderEvent) + Send + Sync>;
 
-/// Wake callback for `notify` processes (ADR 0102): the runner turns
-/// the notice into a `<background_result>` message for the session.
-pub type BgWakeSink = Arc<dyn Fn(ProcessNotice) + Send + Sync>;
+/// Hears of the jobs of a chat: the runner keeps them on record, and tells
+/// the chat how they ended (ADR 0177).
+pub type JobSink = Arc<dyn Fn(JobNews) + Send + Sync>;
 
-/// A `notify` process that exited on its own, with nobody waiting on
-/// it.
+/// What a [`JobSink`] hears.
 #[derive(Debug, Clone)]
-pub struct ProcessNotice {
-	pub id: String,
-	pub cmd: String,
-	pub exit_code: Option<i32>,
-	pub tail: String,
+pub enum JobNews {
+	Started(Job),
+	/// Where the job's output goes, when that is known only later.
+	Writes {
+		id: String,
+		path: String,
+	},
+	Ended {
+		id: String,
+		status: JobStatus,
+		exit_code: Option<i32>,
+		/// The end of its output.
+		tail: String,
+	},
 }
 
 /// A running `notify` process, for the session's active-work strip.
@@ -637,9 +646,8 @@ pub struct BackgroundProcessRegistry {
 	/// Event sink for settlement notifications. Set by the runner
 	/// right after construction.
 	event_sink: Mutex<Option<BgEventSink>>,
-	/// Session wake for `notify` processes. Unset in sub-agent runs,
-	/// which have no idle session to wake.
-	wake: Mutex<Option<BgWakeSink>>,
+	/// Unset in sub-agent runs, whose jobs end with them.
+	job_sink: Mutex<Option<JobSink>>,
 }
 
 struct BackgroundProcess {
@@ -682,10 +690,10 @@ impl BackgroundProcessRegistry {
 		}
 	}
 
-	/// Attach the session wake used by `notify` processes.
-	pub fn set_wake(&self, wake: BgWakeSink) {
-		if let Ok(mut guard) = self.wake.lock() {
-			*guard = Some(wake);
+	/// Attach the listener that keeps the chat's jobs on record.
+	pub fn set_job_sink(&self, sink: JobSink) {
+		if let Ok(mut guard) = self.job_sink.lock() {
+			*guard = Some(sink);
 		}
 	}
 
@@ -719,29 +727,34 @@ impl BackgroundProcessRegistry {
 				tool_call_id: proc.tool_call_id.clone(),
 				id: proc.id.clone(),
 				killed,
+				lost: false,
 				exit_code: proc.exit_code,
 			});
 		}
 		drop(sink_guard);
-		if killed || proc.stopped || !proc.notify {
-			return;
-		}
-		let Ok(wake_guard) = self.wake.lock() else {
+		let status = match killed || proc.stopped {
+			true => JobStatus::Cancelled,
+			false => JobStatus::of_exit(&proc.cmd, proc.exit_code),
+		};
+		self.tell(JobNews::Ended {
+			id: proc.id.clone(),
+			status,
+			exit_code: proc.exit_code,
+			tail: read_tail(&proc.log_path, BG_DEFAULT_TAIL_BYTES),
+		});
+	}
+
+	fn tell(&self, news: JobNews) {
+		let Ok(sink) = self.job_sink.lock() else {
 			return;
 		};
-		if let Some(wake) = wake_guard.as_ref() {
-			wake(ProcessNotice {
-				id: proc.id.clone(),
-				cmd: proc.cmd.clone(),
-				exit_code: proc.exit_code,
-				tail: read_tail(&proc.log_path, BG_DEFAULT_TAIL_BYTES),
-			});
+		if let Some(sink) = sink.as_ref() {
+			sink(news);
 		}
 	}
 
-	/// Watch a `notify` process so its exit is seen (and wakes the
-	/// session) even when nothing polls it. Holds only a weak
-	/// reference: dropping the registry still kills the child.
+	/// Watch a process so its exit is seen even when nothing polls it. Holds
+	/// only a weak reference: dropping the registry still kills the child.
 	fn watch(self: &Arc<Self>, id: String) {
 		let weak = Arc::downgrade(self);
 		tokio::spawn(async move {
@@ -792,15 +805,12 @@ impl BackgroundProcessRegistry {
 		}
 	}
 
-	/// Allocate the next id for a background process. Process-global
-	/// monotonic counter (`bg_0`, `bg_1`, …) rather than per-registry:
-	/// the log file path derives from the id, and per-registry
-	/// counters had two concurrent sessions clobbering each other's
-	/// `/tmp/moon-coder-bg/bg_0.log`.
+	/// A new id for a background process. Never used before, also not by an
+	/// earlier or another Rook: the chat's record of its jobs and the log
+	/// file go by it.
 	fn next_id(&self) -> String {
-		static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-		let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		format!("bg_{n}")
+		let unique = uuid::Uuid::new_v4().simple().to_string();
+		format!("bg_{}", &unique[..8])
 	}
 
 	/// Spawn a detached process: the child's stdout+stderr are
@@ -809,7 +819,7 @@ impl BackgroundProcessRegistry {
 	/// The process runs until it exits, `stop` (or the UI's
 	/// stop affordance) kills it, or the registry itself goes away
 	/// (session deletion, sub-agent settle, IDE shutdown — ADR 0085).
-	fn spawn(
+	pub(crate) fn spawn(
 		self: &Arc<Self>,
 		id: String,
 		tool_call_id: String,
@@ -836,6 +846,8 @@ impl BackgroundProcessRegistry {
 			.stdout(stdout)
 			.stderr(stderr)
 			.kill_on_drop(true);
+		#[cfg(unix)]
+		command.process_group(0);
 		let child = command
 			.spawn()
 			.map_err(|err| CoderError::tool_failed("bash", format!("spawn failed: {err}")))?;
@@ -845,8 +857,8 @@ impl BackgroundProcessRegistry {
 		};
 		guard.push(BackgroundProcess {
 			id: id.clone(),
-			tool_call_id,
-			cmd,
+			tool_call_id: tool_call_id.clone(),
+			cmd: cmd.clone(),
 			target,
 			log_path: log_path.clone(),
 			child: Some(child),
@@ -856,9 +868,20 @@ impl BackgroundProcessRegistry {
 			stopped: false,
 		});
 		drop(guard);
-		if notify {
-			self.watch(id.clone());
-		}
+		self.tell(JobNews::Started(Job {
+			id: id.clone(),
+			tool_call_id: tool_call_id.clone(),
+			command: cmd,
+			runner: JobRunner::Rook,
+			status: JobStatus::Running,
+			exit_code: None,
+			output_file: Some(log_path.to_string_lossy().into_owned()),
+			wakes: notify,
+			reported: false,
+			owner: crate::jobs::this_rook(),
+			started_at_ms: crate::sessions::current_time_ms(),
+		}));
+		self.watch(id.clone());
 		Ok((id, log_path, pid))
 	}
 
@@ -930,7 +953,7 @@ impl BackgroundProcessRegistry {
 				}
 				_ => {
 					// Still running (or try_wait errored) — kill it.
-					let _ = child.start_kill();
+					kill_job(child);
 					let status = tokio::time::timeout(Duration::from_secs(5), child.wait())
 						.await
 						.ok()
@@ -967,13 +990,14 @@ impl BackgroundProcessRegistry {
 		}))
 	}
 
-	/// Kill + reap every still-running process and delete log files.
+	/// Kill + reap every still-running process. Their logs go too, unless the
+	/// agent is to look at them later (`keep_logs`).
 	/// Called when the registry's owner is done for good: a sub-agent
 	/// run settling, or IDE shutdown for session registries. **Not**
 	/// called at a top-level turn's end any more (ADR 0085) — an
 	/// interrupted turn isn't the end of the conversation, and
 	/// killing the model's long build on Esc threw its work away.
-	pub async fn cleanup(&self) {
+	pub async fn cleanup(&self, keep_logs: bool) {
 		let entries = {
 			let Ok(mut guard) = self.entries.lock() else {
 				return;
@@ -995,7 +1019,7 @@ impl BackgroundProcessRegistry {
 					}
 					_ => {
 						killed = true;
-						let _ = child.start_kill();
+						kill_job(child);
 						// Reap with a short timeout so a stuck
 						// process doesn't hang turn-end
 						// indefinitely.
@@ -1017,11 +1041,14 @@ impl BackgroundProcessRegistry {
 						tool_call_id: proc.tool_call_id.clone(),
 						id: proc.id.clone(),
 						killed,
+						lost: false,
 						exit_code: proc.exit_code,
 					});
 				}
 			}
-			let _ = std::fs::remove_file(&proc.log_path);
+			if !keep_logs {
+				let _ = std::fs::remove_file(&proc.log_path);
+			}
 		}
 	}
 
@@ -1107,7 +1134,7 @@ impl BackgroundProcessRegistry {
 const BG_WATCH_INTERVAL_MS: u64 = 1_000;
 
 /// Default + cap for `check`'s `tail_bytes` parameter.
-const BG_DEFAULT_TAIL_BYTES: usize = 8_000;
+pub(crate) const BG_DEFAULT_TAIL_BYTES: usize = 8_000;
 const BG_MAX_TAIL_BYTES: usize = 64_000;
 
 /// Live-stream callback for [`drain_pipe`]: receives decoded text
@@ -1218,6 +1245,16 @@ async fn drain_pipe<R: tokio::io::AsyncRead + Unpin>(
 	flush(&mut pending, true);
 }
 
+/// Kills a job with all it started: the shell alone would leave its commands
+/// running.
+fn kill_job(child: &mut tokio::process::Child) {
+	#[cfg(unix)]
+	if let Some(group) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
+		crate::mcp::kill_process_group(group, libc::SIGKILL);
+	}
+	let _ = child.start_kill();
+}
+
 /// Generate a host-side log file path for a background process.
 fn background_log_path(id: &str) -> PathBuf {
 	let mut path = std::env::temp_dir();
@@ -1228,7 +1265,7 @@ fn background_log_path(id: &str) -> PathBuf {
 
 /// Read the last `max_bytes` of a file as a UTF-8 string. If the
 /// file is smaller than `max_bytes`, returns the entire contents.
-fn read_tail(path: &Path, max_bytes: usize) -> String {
+pub(crate) fn read_tail(path: &Path, max_bytes: usize) -> String {
 	let Ok(metadata) = std::fs::metadata(path) else {
 		return String::new();
 	};
@@ -7820,7 +7857,8 @@ mod tests {
 
 	mod background_registry {
 		use crate::event::CoderEvent;
-		use crate::tools::BackgroundProcessRegistry;
+		use crate::jobs::JobStatus;
+		use crate::tools::{BackgroundProcessRegistry, JobNews};
 		use std::sync::{Arc, Mutex};
 
 		/// One settlement event, flattened for assertions:
@@ -7866,7 +7904,7 @@ mod tests {
 			let got = events.lock().unwrap().clone();
 			assert_eq!(got, vec![("call-1".to_string(), false, Some(0))]);
 			// Idempotent: a later cleanup doesn't re-report.
-			registry.cleanup().await;
+			registry.cleanup(false).await;
 			assert_eq!(events.lock().unwrap().len(), 1);
 		}
 
@@ -7886,7 +7924,7 @@ mod tests {
 					false,
 				)
 				.unwrap();
-			registry.cleanup().await;
+			registry.cleanup(false).await;
 			let got = events.lock().unwrap().clone();
 			assert_eq!(got.len(), 1);
 			assert_eq!(got[0].0, "call-9");
@@ -7917,8 +7955,8 @@ mod tests {
 			assert!(got[0].1, "expected killed=true, got {got:?}");
 		}
 
-		/// Collect the wake notices a registry sends.
-		fn wake_collector() -> (crate::tools::BgWakeSink, Arc<Mutex<Vec<crate::tools::ProcessNotice>>>) {
+		/// Collect what a registry says of its jobs.
+		fn wake_collector() -> (crate::tools::JobSink, Arc<Mutex<Vec<crate::tools::JobNews>>>) {
 			let notices = Arc::new(Mutex::new(Vec::new()));
 			let notices_clone = notices.clone();
 			let wake = Arc::new(move |notice| notices_clone.lock().unwrap().push(notice));
@@ -7945,7 +7983,7 @@ mod tests {
 		async fn notify_process_wakes_on_exit_without_polling() {
 			let registry = Arc::new(BackgroundProcessRegistry::default());
 			let (wake, notices) = wake_collector();
-			registry.set_wake(wake);
+			registry.set_job_sink(wake);
 			// Fixed ids, not `next_id`: other tests hardcode `bg_0`
 			// and share the log directory.
 			let id = "bg_notify_exit".to_string();
@@ -7959,12 +7997,20 @@ mod tests {
 					true,
 				)
 				.unwrap();
-			wait_until(|| !notices.lock().unwrap().is_empty()).await;
+			wait_until(|| notices.lock().unwrap().len() == 2).await;
 			let got = notices.lock().unwrap().clone();
-			assert_eq!(got.len(), 1);
-			assert_eq!(got[0].id, id);
-			assert_eq!(got[0].exit_code, Some(3));
-			assert!(got[0].tail.contains("hello"));
+			let [JobNews::Started(job), JobNews::Ended {
+				id: ended,
+				status,
+				exit_code,
+				tail,
+			}] = &got[..]
+			else {
+				panic!("{got:?}");
+			};
+			assert!(job.id == id && job.wakes && job.status == JobStatus::Running);
+			assert_eq!((ended, status, exit_code), (&id, &JobStatus::Failed, &Some(3)));
+			assert!(tail.contains("hello"));
 			assert!(registry.active_notify().is_empty());
 		}
 
@@ -7972,7 +8018,7 @@ mod tests {
 		async fn stopped_notify_process_does_not_wake() {
 			let registry = Arc::new(BackgroundProcessRegistry::default());
 			let (wake, notices) = wake_collector();
-			registry.set_wake(wake);
+			registry.set_job_sink(wake);
 
 			// A stopped one never reports.
 			let stopped = "bg_notify_stopped".to_string();
@@ -7991,7 +8037,15 @@ mod tests {
 			assert!(registry.active_notify().is_empty());
 
 			tokio::time::sleep(std::time::Duration::from_millis(1_500)).await;
-			assert!(notices.lock().unwrap().is_empty(), "{:?}", notices.lock().unwrap());
+			let got = notices.lock().unwrap().clone();
+			let ends: Vec<_> = got
+				.iter()
+				.filter_map(|news| match news {
+					JobNews::Ended { status, .. } => Some(*status),
+					_ => None,
+				})
+				.collect();
+			assert_eq!(ends, [JobStatus::Cancelled]);
 		}
 	}
 

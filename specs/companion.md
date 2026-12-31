@@ -812,7 +812,7 @@ Prose, not commitments — revisit when someone asks:
   instead of an empty stdout block, a `detached · running` chip sits
   on the collapsed row while the process is live, and the live-only
   `background_process_exited` event flips it to `detached · exit N`
-  / `detached · killed`. Replayed rows show the plain detached
+  / `detached · killed` / `detached · lost`. Replayed rows show the plain detached
   preview with no live claim (the event is never persisted).
 - **Copy-markdown on user bubbles** (incl. coordinator-authored
   messages) and **per-workspace last-project memory**: the phone

@@ -30,6 +30,7 @@ import {
 import { screen } from './screen.svelte';
 import { subscribe, type Unsubscribe } from './transport';
 import { SvelteMap } from 'svelte/reactivity';
+import { endedBackground, type BackgroundStatus } from './backgroundResult';
 import { ipc } from './ipc';
 import {
 	formatError,
@@ -142,7 +143,7 @@ export type CoderRow =
 			 *  flips it to its terminal state. Absent on replay (the
 			 *  event is live-only), so a reopened session shows the
 			 *  plain detached body with no live claim. */
-			bgStatus: { state: 'running' } | { state: 'exited'; exitCode: number | null } | { state: 'killed' } | null;
+			bgStatus: BackgroundStatus | null;
 			/** Output a running foreground `bash` has printed so far,
 			 *  accumulated from live `tool_output_delta` events (ADR
 			 *  0085), stdout and stderr interleaved in arrival order
@@ -518,8 +519,8 @@ class SessionViewState {
 
 	/** Ids of this session's running `notify: true` background
 	 *  processes (ADR 0102), seen live: added by the detached `bash`
-	 *  result, removed by `background_process_exited`. Not rebuilt on
-	 *  replay (the exit event is live-only). */
+	 *  result or `background_process_started`, removed by
+	 *  `background_process_exited`. */
 	pendingNotify = $state<string[]>([]);
 
 	/** "Is this session doing work?" — a turn in flight, or
@@ -4306,6 +4307,19 @@ export class CoderPanelState {
 				}
 				return;
 			}
+			case 'background_process_started': {
+				// Claude Code's background commands; a replay tells of those
+				// that still run.
+				const toolRow = findRowById(session.rows, event.tool_call_id);
+				if (toolRow?.kind === 'tool') {
+					toolRow.bgStatus = { state: 'running' };
+				}
+				if (!session.pendingNotify.includes(event.id)) {
+					session.pendingNotify = [...session.pendingNotify, event.id];
+				}
+				this.backgroundVersion += 1;
+				return;
+			}
 			case 'background_process_exited': {
 				// Live-only settlement notice for a detached `bash`
 				// process (ADR 0034): natural exit, `stop`
@@ -4313,9 +4327,7 @@ export class CoderPanelState {
 				// still-running child.
 				const toolRow = findRowById(session.rows, event.tool_call_id);
 				if (toolRow?.kind === 'tool' && toolRow.bgStatus?.state === 'running') {
-					toolRow.bgStatus = event.killed
-						? { state: 'killed' }
-						: { state: 'exited', exitCode: event.exit_code ?? null };
+					toolRow.bgStatus = endedBackground(event);
 				}
 				if (session.pendingNotify.includes(event.id)) {
 					session.pendingNotify = session.pendingNotify.filter((id) => id !== event.id);
@@ -5003,7 +5015,7 @@ function applyInnerEventToRows(rows: CoderRow[], event: CoderEvent): void {
 		case 'background_process_exited': {
 			const row = findRowById(rows, event.tool_call_id);
 			if (row?.kind === 'tool' && row.bgStatus?.state === 'running') {
-				row.bgStatus = event.killed ? { state: 'killed' } : { state: 'exited', exitCode: event.exit_code ?? null };
+				row.bgStatus = endedBackground(event);
 			}
 			return;
 		}

@@ -301,6 +301,7 @@ const CUSTOM_TYPE_SUBAGENT_FINISHED: &str = "moon_subagent_finished";
 const CUSTOM_TYPE_USAGE: &str = "moon_usage";
 const CUSTOM_TYPE_ERROR: &str = "moon_error";
 const CUSTOM_TYPE_TURN_DIFF: &str = "moon_turn_diff";
+const CUSTOM_TYPE_JOB: &str = "moon_job";
 const CUSTOM_TYPE_WORKER_DETACHED: &str = "moon_worker_detached";
 const CUSTOM_TYPE_SUMMARY: &str = "moon_summary";
 
@@ -632,6 +633,10 @@ pub(crate) fn record_to_pi_wire(
 		),
 		SessionRecord::Error { message } => pi_message_envelope(
 			pi_custom_message(CUSTOM_TYPE_ERROR, serde_json::json!({ "message": message })),
+			timestamp_ms,
+		),
+		SessionRecord::Job(job) => pi_message_envelope(
+			pi_custom_message(CUSTOM_TYPE_JOB, serde_json::to_value(job).unwrap_or_default()),
 			timestamp_ms,
 		),
 		SessionRecord::TurnDiff { files, diff } => pi_message_envelope(
@@ -1352,6 +1357,7 @@ fn parse_pi_custom(msg: &serde_json::Value) -> Option<SessionRecord> {
 				.unwrap_or_default()
 				.to_string(),
 		}),
+		CUSTOM_TYPE_JOB => serde_json::from_value(details).ok().map(SessionRecord::Job),
 		CUSTOM_TYPE_TURN_DIFF => Some(SessionRecord::TurnDiff {
 			files: details
 				.get("files")
@@ -1661,6 +1667,9 @@ pub enum SessionRecord {
 	/// Empty `diff` when nothing changed (read-only turn, or the
 	/// agent's writes were identical to the baseline).
 	TurnDiff { files: Vec<String>, diff: String },
+	/// A background job as it was after its latest change (ADR 0177). Not
+	/// chat history: the agent is told of the end in a message of its own.
+	Job(crate::jobs::Job),
 	/// Snapshot of the sessions-list fold (`title` / `last_error` /
 	/// `interrupted`), appended when a turn settles so
 	/// [`list_sessions`] can answer from a tail read instead of

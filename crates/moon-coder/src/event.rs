@@ -182,6 +182,10 @@ pub enum CoderEvent {
 		duration_ms: Option<u64>,
 	},
 
+	/// Claude Code put a command in the background (ADR 0177). Rook's own
+	/// `bash` says so in its result instead. Live-only.
+	BackgroundProcessStarted { tool_call_id: String, id: String },
+
 	/// A detached background process (a `bash` call with
 	/// `detach: true`, ADR 0034) settled: it exited on its own,
 	/// `stop` killed it, or the turn-end cleanup reaped it.
@@ -197,6 +201,8 @@ pub enum CoderEvent {
 		tool_call_id: String,
 		id: String,
 		killed: bool,
+		/// Nobody saw how it ended (ADR 0177).
+		lost: bool,
 		exit_code: Option<i32>,
 	},
 

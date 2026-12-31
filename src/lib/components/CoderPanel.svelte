@@ -45,7 +45,7 @@
 	import ToolBodyWebFetch from './ToolBodyWebFetch.svelte';
 	import ToolBodyOpenBrowser from './ToolBodyOpenBrowser.svelte';
 	import ToolBodyOpenTerminal from './ToolBodyOpenTerminal.svelte';
-	import { parseBackgroundResult, type BackgroundResultMessage } from '../backgroundResult';
+	import { describeBackground, parseBackgroundResult, type BackgroundResultMessage } from '../backgroundResult';
 	import { noticeSummary, parseWorkerNotice } from '../workerNotice';
 	import { hintFor, isHuggingFaceHost, parseHttpError } from '../coderError';
 	import ToolBodyWebSearch from './ToolBodyWebSearch.svelte';
@@ -2128,7 +2128,13 @@
 
 	function backgroundResultLabel(result: BackgroundResultMessage): string {
 		if (result.kind === 'subagent') {
-			return result.status === 'error' ? 'sub-agent failed' : 'sub-agent report';
+			return result.status === 'done' ? 'sub-agent report' : 'sub-agent failed';
+		}
+		if (result.status === 'lost') {
+			return 'lost track of a job';
+		}
+		if (result.status === 'timed_out') {
+			return 'process timed out';
 		}
 		return result.status === 'error' ? `process exit ${result.exitCode ?? '?'}` : 'process done';
 	}
@@ -3894,7 +3900,7 @@
 		<div class="row subagent-report">
 			<details>
 				<summary>
-					<span class="subagent-report-tag" class:error={backgroundResult.status === 'error'}
+					<span class="subagent-report-tag" class:error={backgroundResult.status !== 'done'}
 						>{backgroundResultLabel(backgroundResult)}</span
 					>
 					<span class="subagent-report-id">{backgroundResult.id}</span>
@@ -4210,13 +4216,9 @@
 							? 'running…'
 							: row.isError
 								? 'error'
-								: row.bgStatus?.state === 'running'
-									? 'detached · running'
-									: row.bgStatus?.state === 'exited'
-										? `detached · exit ${row.bgStatus.exitCode ?? '?'}`
-										: row.bgStatus?.state === 'killed'
-											? 'detached · killed'
-											: (testSummary([row]) ?? 'ok')}</span
+								: row.bgStatus !== null
+									? describeBackground(row.bgStatus)
+									: (testSummary([row]) ?? 'ok')}</span
 					>
 					<!-- Live elapsed counter while running, precise
 						 final duration once the tool settles. Reads
@@ -4269,6 +4271,8 @@
 										· exit {row.bgStatus.exitCode ?? '?'}
 									{:else if row.bgStatus?.state === 'killed'}
 										· killed
+									{:else if row.bgStatus?.state === 'lost'}
+										· lost track of it
 									{/if}
 								</div>
 								<!-- Live tail (ADR 0085): polls the session's

@@ -345,7 +345,7 @@ async fn graph_server(
 }
 
 /// What the model is told of where it works.
-const SANDBOX_NOTE: &str = "You work in the sandbox of the user's app. The project's files and the network are there; the user's other files, sign-ins and SSH keys are not. Agent files such as AGENTS.md, and .git/hooks and .git/config, are read-only for commands. To change one of those, or a file outside the project, use the write or edit tool: the user is asked, and the app then writes the file for you.";
+const SANDBOX_NOTE: &str = "You work in the sandbox of the user's app. The project's files and the network are there; the user's other files, sign-ins and SSH keys are not. Agent files such as AGENTS.md, and .git/hooks and .git/config, are read-only for commands. To change one of those, or a file outside the project, use the write or edit tool: the user is asked, and the app then writes the file for you. A command you leave in the background ends with your turn, so run what you need the result of in the foreground.";
 
 /// Starts OpenCode in the app's sandbox, and never outside of it.
 async fn start(

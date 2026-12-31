@@ -909,7 +909,7 @@ fn pgid_alive(pgid: i32) -> bool {
 }
 
 #[cfg(unix)]
-fn kill_process_group(pgid: i32, signal: i32) {
+pub(crate) fn kill_process_group(pgid: i32, signal: i32) {
 	if pgid <= 0 {
 		return;
 	}

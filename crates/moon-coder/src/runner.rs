@@ -48,6 +48,7 @@ use crate::folder_summary::FolderSummaryService;
 use crate::inference::{
 	AssistantResponse, ChatMessage, FunctionCall, ImageAttachment, InferenceClient, StreamEvent, TokenUsage,
 };
+use crate::jobs::{JobLedger, JobRunner};
 use crate::memory::{Heard, Memory};
 use crate::models::{self, CoderModels, ResolvedProvider, SharedCoderModels};
 use crate::prompts::{ask_user_tool_definition, PromptOutcome, PromptResponse, QuestionAnswer};
@@ -68,8 +69,12 @@ use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use serde_json::json;
 
 mod claude_code;
+mod claude_process;
 mod claude_tools;
 mod graph_mcp;
+#[cfg(all(test, unix))]
+mod job_tests;
+mod jobs;
 mod opencode;
 
 /// Rewinding truncates moon-ide's transcript, which Claude Code's own
@@ -227,6 +232,7 @@ struct CoderState {
 	/// not counted — they're fire-and-forget helpers the parent
 	/// collects later, not something the user is waiting on.
 	running_turns: watch::Sender<usize>,
+	awake: crate::awake::Awake,
 	/// Claude plan usage per Claude Code provider, as its last
 	/// `rate_limit_event`s reported it (ADR 0135). In memory: the
 	/// next turn reports it again.
@@ -620,6 +626,12 @@ struct SessionRuntime {
 	/// with the runtime (`kill_on_drop`) or at IDE shutdown via
 	/// [`CoderHandle::kill_all_background_processes`].
 	background: Arc<crate::tools::BackgroundProcessRegistry>,
+	/// All background jobs of this chat, whoever runs them (ADR 0177).
+	jobs: JobLedger,
+	/// The `claude` kept between turns for the jobs it runs.
+	claude: claude_process::ClaudeSlot,
+	/// Rook closes: nothing starts a turn any more.
+	is_closing: std::sync::atomic::AtomicBool,
 	/// What the user allowed for the rest of this chat (ADR 0147).
 	host_grants: tokio::sync::watch::Sender<host_command::ChatGrants>,
 	/// The other projects this chat has read from (ADR 0154).
@@ -651,6 +663,9 @@ impl SessionRuntime {
 			prompts: crate::prompts::PromptRegistry::default(),
 			force_host_bash: Arc::new(std::sync::atomic::AtomicBool::new(force_host)),
 			background: Arc::new(crate::tools::BackgroundProcessRegistry::default()),
+			jobs: JobLedger::default(),
+			claude: claude_process::ClaudeSlot::default(),
+			is_closing: Default::default(),
 			host_grants: Default::default(),
 			shown: Default::default(),
 			open_cards: Default::default(),
@@ -1121,7 +1136,7 @@ struct Session {
 /// steer was queued, so [`Coder::unqueue_steer`] can pop the
 /// exact entry the user pointed at and [`drain_pending_steers`]
 /// can emit a matching [`CoderEvent::SteerDrained`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct PendingSteer {
 	id: String,
 	text: String,
@@ -1134,6 +1149,31 @@ struct PendingSteer {
 	/// the drained `UserMessage` events — and the persisted
 	/// record — keep the mark.
 	from_coordinator: bool,
+	/// Sent to make an idle chat go on. It still does when the turn it was
+	/// queued behind fails.
+	wakes: bool,
+	/// The job whose end it tells.
+	job: Option<String>,
+}
+
+/// Who a message sent to a chat by its id is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MessageOrigin {
+	User,
+	Coordinator,
+	/// Rook, about something the chat waits for.
+	Rook,
+	/// Rook, about the end of this job.
+	Job(String),
+}
+
+impl MessageOrigin {
+	fn job(&self) -> Option<String> {
+		match self {
+			MessageOrigin::Job(id) => Some(id.clone()),
+			_ => None,
+		}
+	}
 }
 
 impl Session {
@@ -1548,6 +1588,7 @@ impl CoderHandle {
 				tools,
 				events,
 				running_turns,
+				awake: crate::awake::Awake::default(),
 				claude_usage: std::sync::Mutex::new(HashMap::new()),
 				claude_grants: std::sync::Mutex::new(HashMap::new()),
 				turn_settled,
@@ -3717,7 +3758,10 @@ impl CoderHandle {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
 		}
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
+		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), header.id.clone());
+		jobs::cancel_all(&self.state, &rt, &sink).await;
 		let reverted = sessions::truncate_before_user_record(&dir, &header, user_ordinal).await?;
+		jobs::keep_all_as_told(&rt).await;
 
 		// Drop the mounted runtime so `open_session` takes its
 		// rebuild-from-disk path (the fast-path otherwise leaves
@@ -3768,7 +3812,10 @@ impl CoderHandle {
 			return Err(CoderError::Internal(CLAUDE_CODE_NO_REWIND.into()));
 		}
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
+		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), header.id.clone());
+		jobs::cancel_all(&self.state, &rt, &sink).await;
 		let reverted = sessions::truncate_before_user_record(&dir, &header, user_ordinal).await?;
+		jobs::keep_all_as_told(&rt).await;
 
 		// Drop the mounted runtime so the reload rebuilds from the
 		// now-shorter JSONL, then remount via the observe path (no
@@ -3955,6 +4002,7 @@ impl CoderHandle {
 		}
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
 		let resumed = sessions::truncate_before_assistant_record(&dir, &header, assistant_ordinal).await?;
+		jobs::keep_all(&rt).await;
 
 		// Load the surviving records from disk (the JSONL was just
 		// rewritten by the truncation) and rebuild `messages` from
@@ -4413,6 +4461,7 @@ impl CoderHandle {
 				// chat history sent to the model. The diff is a review
 				// artifact, not a message.
 				SessionRecord::TurnDiff { .. } => {}
+				SessionRecord::Job(_) => {}
 				// SummaryState indexes the sessions list — never chat
 				// history.
 				SessionRecord::SummaryState { .. } => {}
@@ -5034,6 +5083,7 @@ impl CoderHandle {
 		// writing into, and the frontend reconciles deltas on top
 		// of the replayed transcript without conflict (the wire
 		// shape is idempotent at the row-id level).
+		let mut recovered = None;
 		if !already_mounted {
 			let session = Session {
 				header,
@@ -5060,7 +5110,14 @@ impl CoderHandle {
 				observed_worktree_branch: None,
 			};
 			let rt = Arc::new(SessionRuntime::new(session));
-			fs.insert_runtime(id.clone(), rt).await;
+			for record in &records {
+				if let SessionRecord::Job(job) = record {
+					rt.jobs.add(job.clone());
+				}
+			}
+			let unwatched = jobs::unwatched(&rt);
+			fs.insert_runtime(id.clone(), rt.clone()).await;
+			recovered = Some((rt, unwatched));
 		}
 		if focus {
 			fs.set_visible(id.clone()).await;
@@ -5304,6 +5361,18 @@ impl CoderHandle {
 		if let Some(rt) = fs.runtime(&id).await {
 			let open = rt.open_cards.lock().map(|open| open.clone()).unwrap_or_default();
 			replay_events.extend(OpenCard::replay(&open));
+			// Not those of a chat just read from disk: they may be lost.
+			if already_mounted {
+				replay_events.extend(
+					rt.jobs
+						.waited_for()
+						.into_iter()
+						.map(|job| CoderEvent::BackgroundProcessStarted {
+							tool_call_id: job.tool_call_id,
+							id: job.id,
+						}),
+				);
+			}
 		}
 		replay_events.push(CoderEvent::TurnComplete);
 		// Focus: broadcast the batch for the desktop panel's reduce
@@ -5350,21 +5419,31 @@ impl CoderHandle {
 		if !resume_ask_user_calls.is_empty() {
 			if let Some(rt) = fs.runtime(&id).await {
 				let cancel = CancellationToken::new();
-				{
+				let is_free = {
 					let mut turn = rt.turn.lock().await;
-					turn.cancel = Some(cancel.clone());
+					let is_free = turn.cancel.is_none();
+					if is_free {
+						turn.cancel = Some(cancel.clone());
+					}
+					is_free
+				};
+				if is_free {
+					spawn_turn_loop(
+						self.state.clone(),
+						rt,
+						sink,
+						folder_path.to_path_buf(),
+						cancel,
+						false,
+						Some(resume_ask_user_calls),
+					);
 				}
-				let state = self.state.clone();
-				spawn_turn_loop(
-					state,
-					rt,
-					sink,
-					folder_path.to_path_buf(),
-					cancel,
-					false,
-					Some(resume_ask_user_calls),
-				);
 			}
+		}
+		// Last, so that a question taken up again has the turn, and news waits for it.
+		if let Some((rt, unwatched)) = recovered {
+			let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), summary.id.clone());
+			tokio::spawn(jobs::recover(self.state.clone(), rt, sink, unwatched));
 		}
 		Ok((summary, observed_replay))
 	}
@@ -5432,6 +5511,7 @@ impl CoderHandle {
 			if let Some(token) = rt.turn.lock().await.cancel.as_ref() {
 				token.cancel();
 			}
+			jobs::drop_all(&self.state, &rt, &id).await;
 		}
 		// Tear down the session's detached sub-agents ([ADR 0053]):
 		// cancel live runs and drop cached reports — nothing can
@@ -5500,10 +5580,10 @@ impl CoderHandle {
 		// do X", "actually scratch that, just summarise"). Other
 		// sessions (in the same folder or other folders) can have
 		// their own turns running simultaneously — see ADR 0016.
+		let cancel = CancellationToken::new();
 		{
-			let turn = rt.turn.lock().await;
+			let mut turn = rt.turn.lock().await;
 			if turn.cancel.is_some() {
-				drop(turn);
 				// If the turn is parked on an `ask_user` prompt, a
 				// composer send is the user's "skip the questions and
 				// keep driving" gesture: resolve the parked prompt
@@ -5530,6 +5610,7 @@ impl CoderHandle {
 					images: images.clone(),
 					queued_at_ms,
 					from_coordinator: false,
+					..PendingSteer::default()
 				});
 				session.header.updated_at_ms = queued_at_ms;
 				drop(session);
@@ -5544,11 +5625,6 @@ impl CoderHandle {
 				});
 				return Ok(target);
 			}
-		}
-
-		let cancel = CancellationToken::new();
-		{
-			let mut turn = rt.turn.lock().await;
 			turn.cancel = Some(cancel.clone());
 		}
 
@@ -5741,19 +5817,29 @@ impl CoderHandle {
 		for token in self.state.detached_tasks.read().await.live_tokens_of(&id) {
 			token.cancel();
 		}
-		if let Some((rt, _)) = self.state.runtime_for_session(&id).await {
+		if let Some((rt, folder)) = self.state.runtime_for_session(&id).await {
 			rt.background.stop_notifying().await;
+			let sink = FolderEventSink::new(self.state.events.clone(), folder.to_string(), id);
+			for job in rt.jobs.running(JobRunner::Claude) {
+				jobs::stop_claudes(&self.state, &rt, &sink, &job).await;
+			}
 		}
 	}
 
-	/// A session's running `notify` processes, for the panel's
-	/// active-work strip. Sub-agents come from the panel's own
-	/// sub-agent state.
+	/// The jobs a session waits for, for the panel's active-work strip.
+	/// Sub-agents come from the panel's own sub-agent state.
 	pub async fn active_background_processes(&self, session_id: &str) -> Vec<crate::tools::ActiveProcess> {
 		let Some((rt, _)) = self.state.runtime_for_session(session_id).await else {
 			return Vec::new();
 		};
-		rt.background.active_notify()
+		let waited_for = rt.jobs.waited_for().into_iter();
+		waited_for
+			.map(|job| crate::tools::ActiveProcess {
+				id: job.id,
+				tool_call_id: job.tool_call_id,
+				cmd: job.command,
+			})
+			.collect()
 	}
 
 	/// "Go now" on a queued steer: the user typed a message mid-
@@ -5908,6 +5994,8 @@ impl CoderHandle {
 			let mut session = rt.session.lock().await;
 			pop_pending_steer(&mut session, id)?
 		};
+		// The user took the news of a job back, so nobody is to be told.
+		jobs::told(rt, popped.job.as_slice()).await;
 		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), session_id);
 		sink.send(CoderEvent::SteerDrained { id: id.to_string() });
 		Some(UnqueuedSteer {
@@ -6196,7 +6284,9 @@ impl CoderHandle {
 		};
 		self.notify_coordinator_of_user_message(session_id, &text, queued).await;
 		let asked = text.clone();
-		let target = self.send_to_inner(session_id, text, images, false).await?;
+		let target = self
+			.send_to_inner(session_id, text, images, MessageOrigin::User)
+			.await?;
 		self
 			.remember(Utf8Path::new(&target.coder_root), session_id, &asked)
 			.await;
@@ -6311,7 +6401,10 @@ impl CoderHandle {
 	/// message is queued as a steer (same as a user steering a
 	/// visible session).
 	pub async fn send_to(&self, session_id: &str, text: String, images: Vec<ImageAttachment>) -> Result<(), CoderError> {
-		self.send_to_inner(session_id, text, images, false).await.map(|_| ())
+		self
+			.send_to_inner(session_id, text, images, MessageOrigin::Rook)
+			.await
+			.map(|_| ())
 	}
 
 	/// [`Self::send_to`] for coordinator → worker traffic
@@ -6330,7 +6423,10 @@ impl CoderHandle {
 		text: String,
 		images: Vec<ImageAttachment>,
 	) -> Result<(), CoderError> {
-		self.send_to_inner(session_id, text, images, true).await.map(|_| ())
+		self
+			.send_to_inner(session_id, text, images, MessageOrigin::Coordinator)
+			.await
+			.map(|_| ())
 	}
 
 	async fn send_to_inner(
@@ -6338,8 +6434,9 @@ impl CoderHandle {
 		session_id: &str,
 		text: String,
 		images: Vec<ImageAttachment>,
-		from_coordinator: bool,
+		origin: MessageOrigin,
 	) -> Result<SendTarget, CoderError> {
+		let from_coordinator = origin == MessageOrigin::Coordinator;
 		let images = crate::images::reencode_all(images).await;
 		self.ensure_can_send().await?;
 		let Some((rt, folder_path)) = self.state.runtime_for_session(session_id).await else {
@@ -6358,10 +6455,10 @@ impl CoderHandle {
 		};
 		// Steer-vs-spawn branch mirrors `send`. A worker whose turn
 		// is in flight gets the message queued as a steer.
+		let cancel = CancellationToken::new();
 		{
-			let turn = rt.turn.lock().await;
+			let mut turn = rt.turn.lock().await;
 			if turn.cancel.is_some() {
-				drop(turn);
 				// Unlike a composer send, an automated message (a
 				// `<background_result>`, a worker notice) doesn't skip a
 				// parked `ask_user`: the user is still answering it. It
@@ -6380,6 +6477,8 @@ impl CoderHandle {
 					images: images.clone(),
 					queued_at_ms,
 					from_coordinator,
+					wakes: matches!(origin, MessageOrigin::Rook | MessageOrigin::Job(_)),
+					job: origin.job(),
 				});
 				session.header.updated_at_ms = queued_at_ms;
 				drop(session);
@@ -6398,10 +6497,6 @@ impl CoderHandle {
 				});
 				return Ok(target);
 			}
-		}
-		let cancel = CancellationToken::new();
-		{
-			let mut turn = rt.turn.lock().await;
 			turn.cancel = Some(cancel.clone());
 		}
 		// Bind / prep the session: first `send_to` allocates the
@@ -6479,6 +6574,7 @@ impl CoderHandle {
 				let mut session = rt.session.lock().await;
 				session.persisted_records = session.persisted_records.saturating_add(1);
 			}
+			jobs::told(&rt, origin.job().as_slice()).await;
 		}
 		if let Some(summary) = &summary_to_announce {
 			sink.send(CoderEvent::SessionLoaded {
@@ -6542,9 +6638,12 @@ impl CoderHandle {
 	/// isn't mounted.
 	pub async fn observe_session(&self, session_id: &str) -> Option<WorkerSnapshot> {
 		let (rt, folder_path) = self.state.runtime_for_session(session_id).await?;
-		let session = rt.session.lock().await;
+		// Before the session: a turn that ends holds its own lock while it
+		// waits for the session's.
 		let running = rt.turn.lock().await.cancel.is_some();
+		let session = rt.session.lock().await;
 		let needs_input = rt.prompts.has_pending().await;
+		let waiting_for: Vec<String> = rt.jobs.waited_for().into_iter().map(|job| job.command).collect();
 		// The parked `ask_user`'s questions, recovered from the
 		// assistant message that raised it. The prompt registry only
 		// holds the call id + oneshot; the args (question ids, option
@@ -6591,6 +6690,7 @@ impl CoderHandle {
 				.unwrap_or_default(),
 			turns: turns as u32,
 			running,
+			waiting_for,
 			needs_input,
 			pending_prompt,
 			last_assistant,
@@ -6881,19 +6981,28 @@ impl CoderHandle {
 				"no mounted runtime for session {session_id}"
 			)));
 		};
-		rt.background.read(id, tail_bytes.clamp(1, 64_000))
+		let tail_bytes = tail_bytes.clamp(1, 64_000);
+		match rt.jobs.get(id).filter(|job| job.runner == JobRunner::Claude) {
+			Some(job) => Ok(jobs::view(&job, tail_bytes)),
+			None => rt.background.read(id, tail_bytes),
+		}
 	}
 
 	/// Kill one of a session's detached background processes — the
 	/// panel's stop affordance (ADR 0085). Same semantics as the
 	/// model's `stop` tool.
 	pub async fn stop_background_process(&self, session_id: &str, id: &str) -> Result<Value, CoderError> {
-		let Some((rt, _)) = self.state.runtime_for_session(session_id).await else {
+		let Some((rt, folder)) = self.state.runtime_for_session(session_id).await else {
 			return Err(CoderError::Internal(format!(
 				"no mounted runtime for session {session_id}"
 			)));
 		};
-		rt.background.stop(id).await
+		let Some(job) = rt.jobs.get(id).filter(|job| job.runner == JobRunner::Claude) else {
+			return rt.background.stop(id).await;
+		};
+		let sink = FolderEventSink::new(self.state.events.clone(), folder.to_string(), session_id.to_owned());
+		jobs::stop_claudes(&self.state, &rt, &sink, &job).await;
+		Ok(json!({ "id": id, "killed": !job.status.is_final() }))
 	}
 
 	/// Kill + reap every mounted session's detached background
@@ -6905,9 +7014,14 @@ impl CoderHandle {
 		let folders: Vec<Arc<FolderSession>> = self.state.sessions_by_folder.read().await.values().cloned().collect();
 		for fs in folders {
 			let runtimes: Vec<Arc<SessionRuntime>> = fs.runtimes.read().await.values().cloned().collect();
-			for rt in runtimes {
-				rt.background.cleanup().await;
-			}
+			// All at once: each may take seconds to end, and the user waits.
+			let endings = runtimes.iter().map(|rt| async {
+				let session_id = rt.session.lock().await.header.id.clone();
+				let folder = rt.session.lock().await.header.cwd.clone();
+				let sink = FolderEventSink::new(self.state.events.clone(), folder, session_id);
+				jobs::leave_all(&self.state, rt, &sink).await;
+			});
+			futures_util::future::join_all(endings).await;
 		}
 	}
 
@@ -7337,6 +7451,10 @@ pub struct WorkerSnapshot {
 	pub turns: u32,
 	/// Whether the worker currently has a turn in flight.
 	pub running: bool,
+	/// The background jobs it goes on after. With one of these, a worker
+	/// that isn't `running` has not finished its task.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub waiting_for: Vec<String>,
 	/// Whether the worker is parked on an `ask_user` prompt waiting
 	/// for an answer (from the orchestrator or the user).
 	pub needs_input: bool,
@@ -7842,19 +7960,15 @@ fn spawn_turn_loop(
 					{
 						let sink = sink_for_turn.clone();
 						background.set_event_sink(Arc::new(move |event| sink.send(event)));
-						// `notify` processes wake the session (ADR 0102).
-						let state = state.clone();
-						let session_id = sink_for_turn.session_id.clone();
-						background.set_wake(Arc::new(move |notice| {
-							let handle = CoderHandle { state: state.clone() };
-							let session_id = session_id.clone();
-							tokio::spawn(async move {
-								// Best-effort: the session may have been deleted.
-								let _ = handle
-									.send_to(&session_id, process_result_message(&notice), Vec::new())
-									.await;
-							});
-						}));
+						background.set_job_sink(jobs::listener(&state, &rt_for_turn, &sink_for_turn.session_id));
+					}
+					// Taken up here, before anything can fail: what is left
+					// afterwards is new, so a chat that can't go on doesn't
+					// try the same thing for ever.
+					rt_for_turn.claude.take_up();
+					jobs::deliver_missed(&state, &rt_for_turn, &sink_for_turn.session_id).await;
+					if resume.is_none() {
+						drain_pending_steers(&rt_for_turn, &sink_for_turn).await;
 					}
 					// Capture the baseline SHA at turn start for per-turn
 					// diff attribution (ADR 0030) — a snapshot of the
@@ -7993,7 +8107,8 @@ fn spawn_turn_loop(
 						break result;
 					}
 					let mut turn = rt_for_turn.turn.lock().await;
-					if rt_for_turn.session.lock().await.pending_steers.is_empty() {
+					let has_steers = !rt_for_turn.session.lock().await.pending_steers.is_empty();
+					if !has_steers && !rt_for_turn.claude.goes_on() {
 						turn.cancel = None;
 						break result;
 					}
@@ -8055,6 +8170,11 @@ fn spawn_turn_loop(
 						}
 					}
 				}
+				// A job that ended while this turn failed or was stopped.
+				if result.is_err() {
+					let next = sink_for_turn.session_id().to_owned();
+					tokio::spawn(jobs::go_on(state.clone(), next));
+				}
 				if auto_rename_after && state.models.read().await.auto_title {
 					let source = state.source_of(folder_for_turn.as_str()).await;
 					spawn_auto_rename(state.clone(), rt_for_turn.clone(), sink_for_turn, source);
@@ -8102,7 +8222,10 @@ async fn has_background_work(state: &CoderState, rt: &SessionRuntime, session_id
 			return true;
 		}
 	}
-	!rt.background.active_notify().is_empty()
+	// Claude Code doesn't say which of its jobs are servers that never end, so
+	// they don't keep the user from hearing that a turn is over.
+	let waited_for = rt.jobs.waited_for();
+	waited_for.iter().any(|job| job.runner == JobRunner::Rook)
 }
 
 async fn publish_turn_settled(state: &CoderState, rt: &SessionRuntime, result: &Result<(), CoderError>) {
@@ -9558,11 +9681,7 @@ async fn handle_task_detached(
 		// waking it. Skipped for aborts: somebody stopped the run on
 		// purpose.
 		if let Some(text) = subagent_report_message(&subagent_id_for_run, &finish) {
-			let handle = CoderHandle {
-				state: state_for_run.clone(),
-			};
-			// Best-effort: the parent session may have been deleted.
-			let _ = handle.send_to(&parent_session_id_for_run, text, Vec::new()).await;
+			jobs::wake(&state_for_run, &parent_session_id_for_run, text).await;
 		}
 		// Persist the finish into the parent's JSONL, mirroring the
 		// synchronous path so a reloaded parent settles the card
@@ -9638,20 +9757,6 @@ async fn save_image_snapshot(snap: &Utf8Path, bytes: &[u8]) {
 	if let Err(err) = tokio::fs::write(snap.as_std_path(), bytes).await {
 		tracing::debug!(%err, "could not save a session image copy");
 	}
-}
-
-/// The wake text for a `notify` process that exited (ADR 0102).
-fn process_result_message(notice: &crate::tools::ProcessNotice) -> String {
-	let status = if notice.exit_code == Some(0) { "done" } else { "error" };
-	let exit_code = notice
-		.exit_code
-		.map_or_else(|| "unknown".to_owned(), |code| code.to_string());
-	format!(
-		"<background_result kind=\"process\" id=\"{}\" status=\"{status}\" exit_code=\"{exit_code}\">\n$ {}\n{}\n</background_result>",
-		notice.id,
-		notice.cmd,
-		notice.tail.trim_end()
-	)
 }
 
 /// Whether a `check` / `stop` call's `id` names one of this session's
@@ -10207,12 +10312,23 @@ async fn handle_spawn_worker(
 /// §events-as-messages). Runs for the orchestrator's lifetime; exits
 /// when the broadcast channel closes.
 fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
-	let handle = CoderHandle { state: state.clone() };
-	let mut rx = handle.subscribe();
+	let mut rx = state.events.subscribe();
 	tokio::spawn(async move {
 		loop {
-			let recv = rx.recv().await;
-			let Ok(envelope) = recv else { continue };
+			let envelope = match rx.recv().await {
+				Ok(envelope) => envelope,
+				// What was missed may be a worker that finished.
+				Err(broadcast::error::RecvError::Lagged(missed)) => {
+					tracing::warn!(missed, orchestrator_id, "worker updates were missed");
+					if !has_idle_worker(&state, &orchestrator_id).await {
+						continue;
+					}
+					let notice = "Rook missed some updates of your workers. Use `list_workers` to see how each one stands.";
+					jobs::wake(&state, &orchestrator_id, notice.to_owned()).await;
+					continue;
+				}
+				Err(broadcast::error::RecvError::Closed) => return,
+			};
 			let worker_id = envelope.session_id.clone();
 			// Is this envelope from one of our attached workers? A
 			// user message into a worker doesn't unhook it (ADR
@@ -10239,16 +10355,23 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 						// workers are still going without polling.
 						let label = worker_label(&state, &worker_id).await;
 						let remaining = state.coordinator_workers.read().await.attached_count(&orchestrator_id);
-						let _ = handle
-							.send_to(
-								&orchestrator_id,
-								format!(
-									"Worker {label} completed a turn. Use `observe_worker` to see its current state. \
-									 ({remaining} worker(s) still on your fleet — `list_workers` for the full picture.)"
-								),
-								Vec::new(),
-							)
-							.await;
+						// One that waits is not done, and must not be read so.
+						let waiting = match state.runtime_for_session(&worker_id).await {
+							Some((worker, _)) => jobs::waiting_line(&worker.jobs.waited_for()),
+							None => None,
+						};
+						let notice = match waiting {
+							Some(waiting) => format!(
+								"Worker {label} ended a turn while it has {waiting}. It goes on by itself when they end, \
+								 and you are told then: until it does, its task may not be finished. Only a server that \
+								 never ends is no reason to wait; `observe_worker` shows what it said."
+							),
+							None => format!(
+								"Worker {label} completed a turn. Use `observe_worker` to see its current state. \
+								 ({remaining} worker(s) still on your fleet — `list_workers` for the full picture.)"
+							),
+						};
+						jobs::wake(&state, &orchestrator_id, notice).await;
 					}
 					// Only the user may answer a permission card, and the
 					// panel shows them that it waits.
@@ -10258,16 +10381,11 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 					CoderEvent::Error { message } => {
 						let label = worker_label(&state, &worker_id).await;
 						let message = truncate_for_notice(message, WORKER_PROMPT_NOTICE_MAX);
-						let _ = handle
-							.send_to(
-								&orchestrator_id,
-								format!(
-									"Worker {label} stopped with an error and is not working on: {message}\n\
-									 Tell the user, or carry on another way."
-								),
-								Vec::new(),
-							)
-							.await;
+						let notice = format!(
+							"Worker {label} stopped with an error and is not working on: {message}\n\
+							 Tell the user, or carry on another way."
+						);
+						jobs::wake(&state, &orchestrator_id, notice).await;
 					}
 					CoderEvent::ToolCall { name, args, .. } if name == "ask_user" => {
 						// Carry the questions inline so the coordinator
@@ -10275,18 +10393,13 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 						// round-trip on `observe_worker` first.
 						let label = worker_label(&state, &worker_id).await;
 						let questions = truncate_for_notice(&args.to_string(), WORKER_PROMPT_NOTICE_MAX);
-						let _ = handle
-							.send_to(
-								&orchestrator_id,
-								format!(
-									"Worker {label} is paused on an `ask_user` prompt and waits for an answer:\n\
-									 {questions}\n\
-									 Answer it with `respond_to_worker_prompt` (answers keyed by question id), \
-									 or leave it for the user only if it is genuinely their call."
-								),
-								Vec::new(),
-							)
-							.await;
+						let notice = format!(
+							"Worker {label} is paused on an `ask_user` prompt and waits for an answer:\n\
+							 {questions}\n\
+							 Answer it with `respond_to_worker_prompt` (answers keyed by question id), \
+							 or leave it for the user only if it is genuinely their call."
+						);
+						jobs::wake(&state, &orchestrator_id, notice).await;
 					}
 					_ => {}
 				}
@@ -10316,21 +10429,34 @@ fn spawn_dispatch_feeder(state: Arc<CoderState>, orchestrator_id: String) {
 			let snapshot = worker_branch_snapshot(&state, &worker_id).await;
 			let label = worker_label(&state, &worker_id).await;
 			let state_line = snapshot.map(|s| format!(" Final state: {s}.")).unwrap_or_default();
-			let _ = handle
-				.send_to(
-					&orchestrator_id,
-					format!(
-						"Worker {label} was disconnected by the user and its in-flight turn has now finished. \
-						 It is no longer attached to you: its updates won't reach you any more and your control \
-						 tools (steer / abort / commit / merge / respond) refuse it. Its session, branch, and \
-						 worktree are untouched — the user owns it from here. Don't wait on it; adjust your \
-						 plan.{state_line}"
-					),
-					Vec::new(),
-				)
-				.await;
+			let notice = format!(
+				"Worker {label} was disconnected by the user and its in-flight turn has now finished. \
+				 It is no longer attached to you: its updates won't reach you any more and your control \
+				 tools (steer / abort / commit / merge / respond) refuse it. Its session, branch, and \
+				 worktree are untouched — the user owns it from here. Don't wait on it; adjust your \
+				 plan.{state_line}"
+			);
+			jobs::wake(&state, &orchestrator_id, notice).await;
 		}
 	});
+}
+
+/// Whether a worker of this coordinator isn't in a turn, and so may have
+/// finished without the coordinator having heard.
+async fn has_idle_worker(state: &Arc<CoderState>, orchestrator_id: &str) -> bool {
+	let workers = state.coordinator_workers.read().await.workers_of(orchestrator_id);
+	for (worker_id, attached) in workers {
+		if !attached {
+			continue;
+		}
+		let Some((worker, _)) = state.runtime_for_session(&worker_id).await else {
+			continue;
+		};
+		if worker.turn.lock().await.cancel.is_none() {
+			return true;
+		}
+	}
+	false
 }
 
 /// `observe_worker` — fetch a compact snapshot of a worker's state.
@@ -11400,7 +11526,7 @@ async fn retire_one_worker(
 	worker_id: &str,
 ) -> Result<(), CoderError> {
 	let orchestrator_id = sink.session_id().to_string();
-	if let Some((rt, _)) = state.runtime_for_session(worker_id).await {
+	if let Some((rt, folder)) = state.runtime_for_session(worker_id).await {
 		ensure_worker_idle(&rt, tool, worker_id).await?;
 		let worktree_root = rt.session.lock().await.header.worktree_root.clone();
 		if let Some(root) = worktree_root {
@@ -11410,6 +11536,12 @@ async fn retire_one_worker(
 					format!("worker `{worker_id}` still has a bound worktree at `{root}`"),
 				));
 			}
+		}
+		// One the user disconnected is theirs, and so are its jobs.
+		let ownership = state.coordinator_workers.read().await.ownership_of(worker_id);
+		if ownership.is_none_or(|(_, attached)| attached) {
+			let worker_sink = FolderEventSink::new(state.events.clone(), folder.to_string(), worker_id.to_owned());
+			jobs::cancel_all(state, &rt, &worker_sink).await;
 		}
 	}
 	state
@@ -12556,6 +12688,7 @@ async fn park_coordinator_notice(rt: &Arc<SessionRuntime>, sink: &FolderEventSin
 			images: Vec::new(),
 			queued_at_ms,
 			from_coordinator: false,
+			..PendingSteer::default()
 		});
 		session.header.updated_at_ms = queued_at_ms;
 	}
@@ -12622,6 +12755,7 @@ async fn notice_worktree_branch_drift(state: &Arc<CoderState>, rt: &Arc<SessionR
 		images: Vec::new(),
 		queued_at_ms,
 		from_coordinator: false,
+		..PendingSteer::default()
 	});
 	sink.send(CoderEvent::UserMessage {
 		id: steer_id,
@@ -12693,6 +12827,7 @@ async fn drain_pending_steers(rt: &Arc<SessionRuntime>, sink: &FolderEventSink) 
 			tracing::warn!(error = %err, "failed to persist steered user message");
 			continue;
 		}
+		jobs::told(rt, steer.job.as_slice()).await;
 		let mut session = rt.session.lock().await;
 		session.persisted_records = session.persisted_records.saturating_add(1);
 	}
@@ -13472,6 +13607,8 @@ fn emit_replay_events(out: &mut Vec<CoderEvent>, record: SessionRecord, created_
 			// appeared. A metadata record — doesn't shape `messages`.
 			out.push(CoderEvent::TurnDiff { files, diff });
 		}
+		// The panel asks for the running jobs itself.
+		SessionRecord::Job(_) => {}
 		// Sessions-list index record — the replay doesn't render a
 		// row for it and it doesn't shape `messages`.
 		SessionRecord::SummaryState { .. } => {}
@@ -13742,6 +13879,7 @@ fn subagent_replay_inners(record: SessionRecord, created_at_ms: i64) -> Vec<Code
 		| SessionRecord::SubagentSpawned { .. }
 		| SessionRecord::SubagentFinished { .. }
 		| SessionRecord::TurnDiff { .. }
+		| SessionRecord::Job(_)
 		| SessionRecord::SummaryState { .. } => Vec::new(),
 	}
 }
@@ -14164,15 +14302,13 @@ pub(crate) fn new_message_id() -> String {
 #[cfg(test)]
 mod tests {
 	#[test]
-	fn process_result_message_names_status_exit_code_and_tail() {
-		let notice = crate::tools::ProcessNotice {
-			id: "bg_4".into(),
-			cmd: "pnpm test".into(),
-			exit_code: Some(1),
-			tail: "2 failed\n".into(),
-		};
+	fn a_jobs_result_names_status_exit_code_and_tail() {
+		let mut job = crate::jobs::tests::job("bg_4");
+		job.command = "pnpm test".into();
+		job.status = crate::jobs::JobStatus::Failed;
+		job.exit_code = Some(1);
 		assert_eq!(
-			super::process_result_message(&notice),
+			crate::jobs::result_message(&job, "2 failed\n"),
 			"<background_result kind=\"process\" id=\"bg_4\" status=\"error\" exit_code=\"1\">\n$ pnpm test\n2 failed\n</background_result>"
 		);
 	}
@@ -15468,6 +15604,7 @@ mod tests {
 				images: Vec::new(),
 				queued_at_ms: 0,
 				from_coordinator: false,
+				..PendingSteer::default()
 			},
 			PendingSteer {
 				id: "steer-2".into(),
@@ -15475,6 +15612,7 @@ mod tests {
 				images: Vec::new(),
 				queued_at_ms: 0,
 				from_coordinator: false,
+				..PendingSteer::default()
 			},
 		];
 		let rt = Arc::new(SessionRuntime::new(session));
@@ -15573,6 +15711,7 @@ mod tests {
 				images: Vec::new(),
 				queued_at_ms: 0,
 				from_coordinator: false,
+				..PendingSteer::default()
 			},
 			PendingSteer {
 				id: "b".into(),
@@ -15583,6 +15722,7 @@ mod tests {
 				}],
 				queued_at_ms: 0,
 				from_coordinator: false,
+				..PendingSteer::default()
 			},
 			PendingSteer {
 				id: "c".into(),
@@ -15590,6 +15730,7 @@ mod tests {
 				images: Vec::new(),
 				queued_at_ms: 0,
 				from_coordinator: false,
+				..PendingSteer::default()
 			},
 		];
 
@@ -15612,6 +15753,7 @@ mod tests {
 			images: Vec::new(),
 			queued_at_ms: 0,
 			from_coordinator: false,
+			..PendingSteer::default()
 		}];
 		assert!(pop_pending_steer(&mut session, "missing").is_none());
 		assert_eq!(session.pending_steers.len(), 1);

@@ -80,6 +80,8 @@ pub(crate) fn command(program: &str) -> Command {
 	}
 	// It looks at the project with Git on the PC, outside the sandbox.
 	command.envs(moon_core::git::settings());
+	// It says when it is at work and when it is done.
+	command.env("CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS", "1");
 	command
 		.stdin(Stdio::piped())
 		.stdout(Stdio::piped())

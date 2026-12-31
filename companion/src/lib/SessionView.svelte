@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { tick } from 'svelte';
-	import { parseBackgroundResult } from './backgroundResult';
+	import { describeBackground, parseBackgroundResult } from './backgroundResult';
 	import { app, type AskUserQuestion, type TranscriptRow } from './app.svelte';
 	import { diffSections } from './diff';
 	import Markdown from './Markdown.svelte';
@@ -1165,12 +1165,12 @@
 		{#if row.kind === 'user'}
 			{@const bg = parseBackgroundResult(row.text)}
 			{#if bg}
-				<details class="bg-result" class:error={bg.status === 'error'} title={whenTitle(row.at)}>
+				<details class="bg-result" class:error={bg.status !== 'done'} title={whenTitle(row.at)}>
 					<summary>
 						<span class="bg-kind">{bg.kind === 'process' ? 'Background process' : 'Sub-agent result'}</span>
 						{#if bg.id}<span class="bg-id">{bg.id}</span>{/if}
-						<span class="bg-status" class:error={bg.status === 'error'}>
-							{#if bg.kind === 'process' && bg.exitCode !== null}exit {bg.exitCode}{:else}{bg.status}{/if}
+						<span class="bg-status" class:error={bg.status !== 'done'}>
+							{#if bg.kind === 'process' && bg.exitCode !== null && bg.status !== 'lost'}exit {bg.exitCode}{:else}{bg.status}{/if}
 						</span>
 					</summary>
 					<div class="bg-result-body">
@@ -1311,10 +1311,7 @@
 					<span class="pip" class:live={row.status === 'running' || row.bgStatus?.state === 'running'}></span>
 					<span class="tool-name">{toolSummary(row.name, row.args)}</span>
 					{#if liveTail}<span class="tool-live-line">{liveTail}</span>{/if}
-					{#if row.bgStatus?.state === 'running'}<span class="tool-bg">detached · running</span
-						>{:else if row.bgStatus?.state === 'exited'}<span class="tool-bg"
-							>detached · exit {row.bgStatus.exitCode ?? '?'}</span
-						>{:else if row.bgStatus?.state === 'killed'}<span class="tool-bg">detached · killed</span>{/if}
+					{#if row.bgStatus}<span class="tool-bg">{describeBackground(row.bgStatus)}</span>{/if}
 					{#if dur}<span class="tool-dur">{dur}</span>{/if}
 					{#if row.status === 'done'}<span class="tool-check">✓</span>{:else if row.status === 'error'}<span
 							class="tool-check">✗</span
@@ -1350,10 +1347,8 @@
 					{@const preview = toolResultPreview(row.name, row.result)}
 					{@const fullText = isFull ? toolResultFull(row.name, row.result) : ''}
 					<div class="tool-result-preview">
-						{isFull ? fullText : preview}{#if row.bgStatus?.state === 'running'}
-							{'\n'}still running…{:else if row.bgStatus?.state === 'exited'}
-							{'\n'}exit {row.bgStatus.exitCode ?? '?'}{:else if row.bgStatus?.state === 'killed'}
-							{'\n'}killed{/if}
+						{isFull ? fullText : preview}{#if row.bgStatus}
+							{'\n'}{describeBackground(row.bgStatus)}{/if}
 					</div>
 					{#if preview.endsWith('...') || row.result.length > 320}
 						<button type="button" class="ghost show-full-btn" onclick={() => toggleFull(fullKey)}

@@ -4,4 +4,4 @@
  * A kind of work an agent hands off, which the user can choose models for
  * (ADR 0150).
  */
-export type ModelJob = "coding" | "research" | "3d" | "images" | "visuals";
+export type ModelJob = "coding" | "research" | "3d" | "images" | "visuals" | "review";

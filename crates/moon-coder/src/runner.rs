@@ -28,8 +28,12 @@ pub use canopy::Refusal as CanopyRefusal;
 mod host_command;
 mod notice;
 mod overseer;
+mod pr_cleanup;
 mod resume_goals;
+mod review;
+mod review_card;
 mod session_state;
+mod task_flow;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -60,11 +64,13 @@ use crate::providers::{self, ProviderKeyring};
 use crate::sessions::{
 	self, current_time_ms, new_named_session_id, new_session_id, session_title_from_prompt, sessions_dir,
 	subagent_session_dir, BashTargetOverride, LoadedSession, SessionHeader, SessionRecord, SessionSummary,
-	SESSION_SCHEMA_VERSION,
+	TrashedWorktree, SESSION_SCHEMA_VERSION,
 };
 use crate::subagent::{build_subagent_spec, run_subagent, task_tool_definition};
 use crate::tools::{ask_to_add_folder, CoderMode, HostAsker, ToolContext, ToolRegistry};
 use host_command::{is_host_command_card, owner_asker};
+#[cfg(test)]
+use moon_core::review_merge::{LookUpError, PullRequestState};
 use moon_core::WorkspaceFolderEntry;
 use moon_protocol::assistant::CanopyKind;
 use moon_protocol::coder_instructions::BaseInstructions;
@@ -72,9 +78,12 @@ use moon_protocol::coder_models::{CoderProviderLock, JobModels, ModelJob, Subage
 use moon_protocol::coder_skills::{OfferedSkill, Skill};
 use serde_json::json;
 
+mod added_worktrees;
+mod agent_folders;
 mod claude_code;
 mod claude_process;
 mod claude_tools;
+mod forge_ask;
 #[cfg(all(test, unix))]
 mod goal_tests;
 mod goals;
@@ -215,6 +224,13 @@ pub struct CoderHandle {
 	state: Arc<CoderState>,
 }
 
+#[cfg(test)]
+type TestTrash = Box<dyn Fn(&Utf8Path) -> Result<(), String> + Send + Sync>;
+
+/// Is given the pull request and the commit, as the forge would be.
+#[cfg(test)]
+type TestMerge = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
+
 /// Inner shared state. Each field is independently lockable / cloneable
 /// so the spawned turn future can take exactly the handles it needs
 /// without aliasing a single big lock.
@@ -323,6 +339,32 @@ struct CoderState {
 	resuming: std::sync::Mutex<HashSet<String>>,
 	/// Set once the goals of the workspace were taken up.
 	goals_resumed: std::sync::atomic::AtomicBool,
+	/// Held while a work folder goes to the trash, comes back or is entered, so
+	/// that no turn starts in a folder that is going away (ADR 0200).
+	worktree_gate: Mutex<()>,
+	/// Held while a review is started, so one commit gets one reviewer.
+	review_gate: Mutex<()>,
+	/// Folders the editor holds unsaved text of, which the disk cannot show.
+	unsaved_editor: std::sync::RwLock<HashSet<String>>,
+	/// Stands in for the system trash, which tests never touch.
+	#[cfg(test)]
+	test_trash: std::sync::OnceLock<TestTrash>,
+	/// Stands in for the forge: tests merge nothing.
+	#[cfg(test)]
+	test_merge: std::sync::OnceLock<TestMerge>,
+	/// The forge's word on a pull request; unset says it is open, on the branch
+	/// and commit a remote has.
+	#[cfg(test)]
+	test_forge: std::sync::Mutex<Option<Result<PullRequestState, LookUpError>>>,
+	/// The stand-in forge's answer to the next question only.
+	#[cfg(test)]
+	test_forge_first: std::sync::Mutex<Option<Result<PullRequestState, LookUpError>>>,
+	/// How often the stand-in forge was asked.
+	#[cfg(test)]
+	test_asked: std::sync::atomic::AtomicUsize,
+	/// For the clean-up's tests, which a reviewer's chat would get in the way of.
+	#[cfg(test)]
+	reviews_off: std::sync::atomic::AtomicBool,
 }
 
 /// In-memory orchestrator → worker links (ADR 0030). Not persisted:
@@ -500,6 +542,8 @@ enum DetachedFinish {
 /// finish is cached so `check` can still return the report after
 /// the completion callback delivered it (ADR 0091 / 0106).
 struct DetachedEntry {
+	/// Where the sub-agent's tools run.
+	folder: String,
 	cancel: CancellationToken,
 	finish: Mutex<Option<DetachedFinish>>,
 }
@@ -526,8 +570,15 @@ struct DetachedTaskRegistry {
 impl DetachedTaskRegistry {
 	/// Register a freshly-spawned detached run under its parent.
 	/// Returns the shared entry the spawned task settles into.
-	fn register(&mut self, parent_session_id: &str, subagent_id: &str, cancel: CancellationToken) -> Arc<DetachedEntry> {
+	fn register(
+		&mut self,
+		parent_session_id: &str,
+		subagent_id: &str,
+		folder: String,
+		cancel: CancellationToken,
+	) -> Arc<DetachedEntry> {
 		let entry = Arc::new(DetachedEntry {
+			folder,
 			cancel,
 			finish: Mutex::new(None),
 		});
@@ -647,6 +698,14 @@ struct SessionRuntime {
 	jobs: JobLedger,
 	/// What the chat works towards (ADR 0178).
 	goal: std::sync::Mutex<Option<crate::goal::Goal>>,
+	/// Counts the turns and watches of the work folder's clean-up; only the last one acts.
+	cleanup_watch: std::sync::atomic::AtomicU64,
+	/// When the running turn began.
+	turn_started: std::sync::Mutex<Option<std::time::SystemTime>>,
+	/// Trashed folders of its own this loaded chat has been told about.
+	told_trashed: std::sync::Mutex<HashSet<String>>,
+	/// A reviewer's commit under review as its running turn began.
+	turn_review_head: std::sync::Mutex<Option<String>>,
 	/// Counts the watches over a chat that waits; only the last one acts.
 	goal_watch: std::sync::atomic::AtomicU64,
 	/// The goal tells the coordinator of the turn that just ended.
@@ -690,6 +749,10 @@ impl SessionRuntime {
 			background: Arc::new(crate::tools::BackgroundProcessRegistry::default()),
 			jobs: JobLedger::default(),
 			goal: Default::default(),
+			cleanup_watch: Default::default(),
+			turn_started: Default::default(),
+			told_trashed: Default::default(),
+			turn_review_head: Default::default(),
 			goal_watch: Default::default(),
 			goal_speaks: Default::default(),
 			claude: claude_process::ClaudeSlot::default(),
@@ -1259,6 +1322,11 @@ impl Session {
 				notes: Vec::new(),
 				claude_code: None,
 				open_code: None,
+				pull_request: None,
+				trashed_worktree: None,
+				review: None,
+				added_worktrees: Vec::new(),
+				made_worktree: None,
 				archived: false,
 			},
 			session_dir: None,
@@ -1658,6 +1726,21 @@ impl CoderHandle {
 				detached_tasks: Arc::new(RwLock::new(DetachedTaskRegistry::default())),
 				resuming: Default::default(),
 				goals_resumed: Default::default(),
+				worktree_gate: Default::default(),
+				review_gate: Default::default(),
+				unsaved_editor: Default::default(),
+				#[cfg(test)]
+				test_trash: Default::default(),
+				#[cfg(test)]
+				test_merge: Default::default(),
+				#[cfg(test)]
+				test_forge: Default::default(),
+				#[cfg(test)]
+				test_forge_first: Default::default(),
+				#[cfg(test)]
+				test_asked: Default::default(),
+				#[cfg(test)]
+				reviews_off: Default::default(),
 			}),
 		})
 	}
@@ -3126,6 +3209,7 @@ impl CoderHandle {
 			blank.header.id = new_named_session_id(&slug);
 		}
 		blank.header.worktree_root = Some(wt_entry.folder.path.clone());
+		blank.header.made_worktree.clone_from(&blank.header.worktree_root);
 		blank.header.worktree_branch = Some(branch);
 		let summary = blank.summary();
 		let id = blank.header.id.clone();
@@ -3574,6 +3658,7 @@ impl CoderHandle {
 					"this session already runs in a worktree".to_string(),
 				));
 			}
+			session.header.made_worktree = Some(worktree_root.clone());
 			session.header.worktree_root = Some(worktree_root);
 			session.header.worktree_branch = Some(branch);
 			(session.session_dir.clone(), session.summary(), session.header.clone())
@@ -3635,8 +3720,7 @@ impl CoderHandle {
 		Ok(
 			session
 				.header
-				.worktree_branch
-				.clone()
+				.folder_branch()
 				.or(session.header.committed_branch.clone()),
 		)
 	}
@@ -4357,7 +4441,10 @@ impl CoderHandle {
 	/// `edit_file` whose `find` no longer matches the current file)
 	/// propagates as `Err` for the panel to surface.
 	pub async fn rerun_tool_call(&self, tool_call_id: String) -> Result<RerunToolOutcome, CoderError> {
-		let (rt, _, _) = self.state.active_visible_runtime().await?;
+		let (rt, session_id, folder_path) = self.state.active_visible_runtime().await?;
+		// A reapplied change belongs in the chat's own folder, trashed or not.
+		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), session_id);
+		pr_cleanup::reopen(&self.state, &rt, &sink).await?;
 		let (tool_name, args) = {
 			let session = rt.session.lock().await;
 			find_recorded_tool_call(&session.messages, &tool_call_id)
@@ -6315,6 +6402,13 @@ impl CoderHandle {
 		rt.prompts.resolve(call_id, PromptOutcome::Answered(response)).await
 	}
 
+	/// The editor's report of which folders have unsaved files, replacing the
+	/// last one. Such a folder is not cleaned up (ADR 0200).
+	pub fn set_unsaved_folders(&self, folders: Vec<String>) {
+		let mut unsaved = self.state.unsaved_editor.write().unwrap_or_else(|err| err.into_inner());
+		*unsaved = folders.into_iter().collect();
+	}
+
 	/// Broadcast `WorkspaceFoldersChanged` outside a coder turn — the
 	/// bridge's folder-management RPC uses this so every attached UI
 	/// (the desktop folder bar, other phones) refreshes its snapshot
@@ -6822,8 +6916,7 @@ impl CoderHandle {
 			title: session.header.title.clone(),
 			branch: session
 				.header
-				.worktree_branch
-				.clone()
+				.folder_branch()
 				.or(session.header.committed_branch.clone())
 				.unwrap_or_default(),
 			turns: turns as u32,
@@ -7421,13 +7514,24 @@ async fn add_project_worktree(
 		&Utf8Path::new(&project.folder.path).join(moon_core::WORKTREES_DIR_NAME),
 		&branch.replace('/', "-"),
 	);
+	add_project_worktree_at(state, project, &worktree_path, spec).await
+}
+
+/// The same at a path of the caller's choosing.
+async fn add_project_worktree_at(
+	state: &CoderState,
+	project: &WorkspaceFolderEntry,
+	worktree_path: &Utf8Path,
+	spec: moon_core::host::WorktreeBranch,
+) -> Result<Arc<WorkspaceFolderEntry>, CoderError> {
+	let branch = spec.name().to_string();
 	if let Some(dir) = worktree_path.parent() {
 		std::fs::create_dir_all(dir.as_std_path())?;
 	}
-	project.host.git_worktree_add(&worktree_path, spec).await?;
+	project.host.git_worktree_add(worktree_path, spec).await?;
 	let entry = state
 		.workspaces
-		.add_worktree_folder(worktree_path, project.folder.path.clone(), branch)
+		.add_worktree_folder(worktree_path.to_owned(), project.folder.path.clone(), branch)
 		.await?;
 	Ok(entry)
 }
@@ -7519,6 +7623,8 @@ async fn handle_enter_worktree(
 	use crate::worktree_tool::ENTER_WORKTREE;
 	use moon_protocol::workspace::FolderOrigin;
 
+	// No clean-up may trash a folder while it is being entered.
+	let _gate = state.worktree_gate.lock().await;
 	let target = crate::worktree_tool::parse_enter_worktree_args(args)?;
 	if let crate::worktree_tool::EnterWorktreeTarget::Existing(branch) = &target {
 		if main_checkout_branch(state, sink.folder()).await.as_deref() == Some(branch.as_str()) {
@@ -7542,6 +7648,9 @@ async fn handle_enter_worktree(
 		let mut session = rt.session.lock().await;
 		session.header.worktree_root = Some(worktree_root.clone());
 		session.header.worktree_branch = Some(branch.clone());
+		if created {
+			session.header.made_worktree = Some(worktree_root.clone());
+		}
 		(
 			session.header.id.clone(),
 			session.session_dir.clone(),
@@ -8079,6 +8188,8 @@ fn spawn_turn_loop(
 				// steer-drain re-loop) decrements exactly once, even on
 				// panic.
 				let _running_guard = running_guard;
+				// An earlier turn's clean-up does not act on what this one does.
+				rt_for_turn.cleanup_watch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 				// Loop wrapper closes the race between `run_turn` returning
 				// `Ok(())` and the spawn task clearing `turn.cancel`: a steer
 				// queued in that window lands in `pending_steers` but would
@@ -8112,6 +8223,10 @@ fn spawn_turn_loop(
 					if resume.is_none() {
 						drain_pending_steers(&rt_for_turn, &sink_for_turn).await;
 					}
+					// A work folder in the trash comes back first (ADR 0200).
+					let returned = pr_cleanup::reopen(&state, &rt_for_turn, &sink_for_turn).await;
+					review_card::note_turn_start(&rt_for_turn).await;
+					added_worktrees::start_turn(&rt_for_turn).await;
 					// Capture the baseline SHA at turn start for per-turn
 					// diff attribution (ADR 0030) — a snapshot of the
 					// working tree that takes no git lock (ADR 0092), with
@@ -8159,6 +8274,7 @@ fn spawn_turn_loop(
 					};
 					let cloud = service.as_ref().map(|_| state.inference.cloud().clone());
 					let turn = async {
+						returned?;
 						// Those programs bring their own file and shell tools.
 						if state.overseer.get().is_some() && (open_code.is_some() || delegated.is_some()) {
 							return Err(CoderError::Internal(
@@ -8300,6 +8416,15 @@ fn spawn_turn_loop(
 					sink_for_turn.send(CoderEvent::WorkspaceFoldersChanged);
 				}
 				let next = goals::after_turn(&state, &rt_for_turn, &sink_for_turn).await;
+				if let Err(err) = &result {
+					review::turn_failed(&state, &rt_for_turn, &err.to_string()).await;
+				}
+				// A failed or stopped turn leaves the work folder as it is, except a
+				// reviewer's: an untouched checkout goes however its turn ended.
+				let has_finished = result.is_ok() && !cancel_outer.is_cancelled();
+				if has_finished || review::is_reviewer(&state, sink_for_turn.session_id()).await {
+					pr_cleanup::after_turn(&state, &rt_for_turn, &sink_for_turn);
+				}
 				// Settle the sessions-list index: append the
 				// `SummaryState` trailer so the next list-load reads the
 				// tail instead of re-parsing the transcript. On a
@@ -8579,10 +8704,12 @@ async fn run_turn(
 	// may, unless it is itself someone's attached worker (ADR 0125 —
 	// one level, no chains). Snapshot at turn start: an attach or a
 	// disconnect mid-turn applies to the next one.
-	let manages_workers = CoderHandle { state: state.clone() }
-		.attached_coordinator_of(&sink.session_id)
-		.await
-		.is_none();
+	let is_reviewer = review::is_reviewer(state, &sink.session_id).await;
+	let manages_workers = !is_reviewer
+		&& CoderHandle { state: state.clone() }
+			.attached_coordinator_of(&sink.session_id)
+			.await
+			.is_none();
 	// The bash-target override is live, not a snapshot: the runtime's
 	// flag is shared into the context, so the host/container toggle
 	// re-routes the next tool dispatch of an in-flight turn (a long
@@ -8624,6 +8751,10 @@ async fn run_turn(
 	if manages_workers {
 		let offered = state.models.read().await.offered();
 		tool_defs.extend(crate::coordinator::worker_tool_definitions(&offered));
+	}
+	if is_reviewer {
+		review::limit_tools(&mut tool_defs);
+		tool_defs.push(review_card::definition());
 	}
 	// Canopy's chat gets the overseer tools instead of all of the above.
 	if state.overseer.get().is_some() {
@@ -9441,6 +9572,8 @@ async fn dispatch_tool_calls(
 			handle_todo_write(rt, &args).await
 		} else if call.function.name == crate::goal::TOOL {
 			goals::report(state, rt, sink, &args).await
+		} else if call.function.name == review_card::TOOL {
+			review_card::finish(state, rt, sink, cancel, &call.id, &args).await
 		} else if call.function.name == crate::worktree_tool::ENTER_WORKTREE {
 			// Re-point the rest of the turn — later calls in this batch
 			// and every following round-trip — at the worktree, and
@@ -9557,6 +9690,8 @@ async fn handle_task(
 	spec.host_asker = cx.host_asker();
 	let mut worktree = crate::worktree_tool::parse_optional_worktree_target("task", args.get("worktree"))?;
 	let mut worktree_note = None;
+	// Recorded only for a folder this call made: the clean-up sweeps no other.
+	let mut made_folder = None;
 	// Asking for the branch the project's main checkout already has
 	// means "work there": git can't check one branch out twice, and
 	// the caller wants the current checkout, not a copy.
@@ -9585,6 +9720,7 @@ async fn handle_task(
 			note["branch"] = json!(branch);
 		}
 		attach_container_mount_note(state, &project_path, &mut note).await;
+		made_folder = created.then(|| entry.folder.path.clone());
 		spec.folder = entry;
 		worktree_note = Some(note);
 	}
@@ -9592,7 +9728,7 @@ async fn handle_task(
 	// spawn, return a handle. The report reaches the parent through
 	// the completion callback or `check`.
 	spec.detach = true;
-	let mut result = handle_task_detached(state, sink, tool_call_id, spec, job).await?;
+	let mut result = handle_task_detached(state, sink, tool_call_id, spec, job, made_folder).await?;
 	if let Some(note) = worktree_note {
 		result["worktree"] = note;
 	}
@@ -9752,6 +9888,7 @@ async fn handle_task_detached(
 	tool_call_id: &str,
 	spec: crate::subagent::Subagent,
 	job: Option<ModelJob>,
+	made_folder: Option<String>,
 ) -> Result<Value, CoderError> {
 	let subagent_id = spec.id.clone();
 	let parent_session_id = spec.parent_session_id.clone();
@@ -9759,11 +9896,12 @@ async fn handle_task_detached(
 	// The user-level abort walks the registry and cancels this
 	// token directly, so "stop everything" still stops it.
 	let cancel = CancellationToken::new();
-	let entry = state
-		.detached_tasks
-		.write()
-		.await
-		.register(&parent_session_id, &subagent_id, cancel.clone());
+	let entry = state.detached_tasks.write().await.register(
+		&parent_session_id,
+		&subagent_id,
+		spec.folder.folder.path.clone(),
+		cancel.clone(),
+	);
 	// Persist the spawn into the parent's JSONL (same shape as the
 	// synchronous path) so the collapsed card + pop-out rebuild on
 	// reload, and the parent's `SubagentFinished` record lands when
@@ -9776,7 +9914,7 @@ async fn handle_task_detached(
 				subagent_id: subagent_id.clone(),
 				target_folder: spec.folder.folder.path.clone(),
 				mode: spec.mode.as_wire().to_string(),
-				worktree_root: None,
+				worktree_root: made_folder,
 				worker: false,
 				detached: true,
 			},
@@ -10945,7 +11083,7 @@ async fn handle_respond_to_worker_prompt(state: &Arc<CoderState>, args: &Value) 
 		.ok_or_else(|| CoderError::invalid_args("respond_to_worker_prompt", "no pending prompt call id"))?;
 	// A host-command card (ADR 0142) is the owner's to answer. An agent
 	// that could answer it would be approving its own worker's command.
-	if is_host_command_card(&call_id) {
+	if is_host_command_card(&call_id) || review_card::is_card(&call_id) {
 		return Err(CoderError::invalid_args(
 			"respond_to_worker_prompt",
 			"the worker is waiting for the user's own yes to something on their machine; only the user can answer that",
@@ -11621,7 +11759,7 @@ async fn close_one_worker(
 		));
 	};
 	ensure_worker_idle(&rt, TOOL, worker_id).await?;
-	let branch = rt.session.lock().await.header.worktree_branch.clone();
+	let branch = rt.session.lock().await.header.folder_branch();
 	let worktree_removed = remove_worker_worktree(state, sink, TOOL, worker_id, parsed.force).await?;
 	let mut branch_deleted = false;
 	if let (true, Some(name)) = (parsed.delete_branch, &branch) {
@@ -11677,7 +11815,7 @@ async fn remove_worker_worktree(
 		// project, so that folder's host runs the prune.
 		if let Some(parent) = state.workspaces.folder_for_path(worker_folder.as_str()).await {
 			if let Err(err) = parent.host.git_worktree_forget(Utf8Path::new(&worktree_path)).await {
-				tracing::warn!(error = %err, worktree = %worktree_path, "git worktree prune failed for an unbound checkout");
+				tracing::warn!(error = %err, worktree = %worktree_path, "could not forget the worktree for an unbound checkout");
 			}
 		}
 		handle.clear_worktree_sessions(&worktree_path).await;
@@ -11790,7 +11928,7 @@ async fn prune_missing_worktrees(state: &Arc<CoderState>) -> Vec<String> {
 		}
 		if let Some(parent) = state.workspaces.folder_for_path(parent_path).await {
 			if let Err(err) = parent.host.git_worktree_forget(Utf8Path::new(&worktree_path)).await {
-				tracing::warn!(error = %err, worktree = %worktree_path, "git worktree prune failed for a vanished checkout");
+				tracing::warn!(error = %err, worktree = %worktree_path, "could not forget the worktree for a vanished checkout");
 			}
 		}
 		if let Err(err) = state.workspaces.remove_folder(&worktree_path).await {
@@ -12418,6 +12556,8 @@ async fn refresh_system_prompt(
 			String::new()
 		}
 	};
+	let session_id = rt.session.lock().await.header.id.clone();
+	let plan = task_flow::plan_of(state, &session_id).await;
 	let prompt = compose_system_prompt(
 		&folders,
 		if scratch { None } else { Some(routing_path.as_str()) },
@@ -12428,6 +12568,7 @@ async fn refresh_system_prompt(
 		Own {
 			base: Some(&state.tools.instructions),
 			workspace: &instructions,
+			plan,
 		},
 	)
 	.await;
@@ -12508,6 +12649,8 @@ struct Own<'a> {
 	base: Option<&'a crate::instructions::Instructions>,
 	/// For this workspace.
 	workspace: &'a str,
+	/// What they said to the chat's plan.
+	plan: task_flow::Plan,
 }
 
 /// Build the parent's system prompt. Sections are concatenated in
@@ -12554,6 +12697,11 @@ async fn compose_system_prompt(
 	if manages_workers {
 		out.push('\n');
 		out.push_str(crate::coordinator::WORKERS_PROMPT_SECTION);
+	}
+	// A worker keeps to its task, so only a chat of the owner's plans and opens a PR.
+	if manages_workers && scratch_root.is_none() {
+		out.push('\n');
+		out.push_str(&task_flow::section(task_flow::WorkFolder::Tool, own.plan));
 	}
 
 	let rules = match active_path {
@@ -13118,6 +13266,7 @@ async fn persist_tool_record(
 	duration_ms: Option<u64>,
 	images: &[crate::inference::ImageAttachment],
 ) {
+	pr_cleanup::note_opened(rt, tool_call_id, tool_name, content).await;
 	let (dir, header) = {
 		let session = rt.session.lock().await;
 		let Some(dir) = session.session_dir.clone() else {
@@ -14895,7 +15044,7 @@ mod tests {
 		fn reg_with(parent: &str, sub: &str) -> (DetachedTaskRegistry, CancellationToken) {
 			let mut reg = DetachedTaskRegistry::default();
 			let cancel = CancellationToken::new();
-			reg.register(parent, sub, cancel.clone());
+			reg.register(parent, sub, String::new(), cancel.clone());
 			(reg, cancel)
 		}
 
@@ -14930,9 +15079,9 @@ mod tests {
 		#[test]
 		fn live_tokens_of_returns_only_the_parents_runs() {
 			let mut reg = DetachedTaskRegistry::default();
-			reg.register("sess-a", "sub-1", CancellationToken::new());
-			reg.register("sess-a", "sub-2", CancellationToken::new());
-			reg.register("sess-b", "sub-3", CancellationToken::new());
+			reg.register("sess-a", "sub-1", String::new(), CancellationToken::new());
+			reg.register("sess-a", "sub-2", String::new(), CancellationToken::new());
+			reg.register("sess-b", "sub-3", String::new(), CancellationToken::new());
 			assert_eq!(reg.live_tokens_of("sess-a").len(), 2);
 			assert_eq!(reg.live_tokens_of("sess-b").len(), 1);
 			assert_eq!(reg.live_tokens_of("sess-none").len(), 0);
@@ -14945,7 +15094,7 @@ mod tests {
 		#[tokio::test]
 		async fn settled_runs_stay_collectable_until_the_parent_is_pruned() {
 			let mut reg = DetachedTaskRegistry::default();
-			let settled = reg.register("sess-a", "sub-done", CancellationToken::new());
+			let settled = reg.register("sess-a", "sub-done", String::new(), CancellationToken::new());
 			DetachedTaskRegistry::settle(&settled, DetachedFinish::Failed("boom".into())).await;
 			assert!(reg.is_detached_of("sess-a", "sub-done"));
 			assert!(reg.entry("sub-done").is_some());
@@ -14959,8 +15108,8 @@ mod tests {
 			let mut reg = DetachedTaskRegistry::default();
 			let live_a = CancellationToken::new();
 			let live_b = CancellationToken::new();
-			reg.register("sess-a", "sub-1", live_a.clone());
-			reg.register("sess-b", "sub-2", live_b.clone());
+			reg.register("sess-a", "sub-1", String::new(), live_a.clone());
+			reg.register("sess-b", "sub-2", String::new(), live_b.clone());
 			reg.prune_parent("sess-a");
 			assert!(live_a.is_cancelled());
 			assert!(reg.entry("sub-1").is_none());
@@ -15226,7 +15375,7 @@ mod tests {
 			.pointer("/properties/job/enum")
 			.and_then(Value::as_array)
 			.unwrap();
-		assert_eq!(offered.len(), 5);
+		assert_eq!(offered.len(), 6);
 		for name in offered {
 			assert!(matches!(job(json!({ "job": name })), Some(Some(_))), "{name}");
 		}
@@ -15499,6 +15648,7 @@ mod tests {
 					Own {
 						base: None,
 						workspace: text,
+						..Own::default()
 					},
 				)
 				.await
@@ -15518,6 +15668,7 @@ mod tests {
 			Own {
 				base: None,
 				workspace: "Be brief.",
+				..Own::default()
 			},
 		)
 		.await;
@@ -15539,6 +15690,7 @@ mod tests {
 		let own = Own {
 			base: Some(&base),
 			workspace: "Be brief.",
+			..Own::default()
 		};
 		let project = place.path().to_str().unwrap();
 		let prompt = compose_system_prompt(&[], Some(project), None, &summaries, false, true, own).await;
@@ -15556,6 +15708,7 @@ mod tests {
 		let own = Own {
 			base: Some(&base),
 			workspace: "",
+			..Own::default()
 		};
 		// The app's instructions, the user's own, and none at all.
 		for text in [None, Some("Be brief."), Some("")] {
@@ -15580,8 +15733,14 @@ mod tests {
 		assert!(!without.contains("## Workers"));
 		assert!(!without.contains("spawn_worker"));
 		// Same text first, so the two differ by the section alone.
-		let section = format!("\n{}", crate::coordinator::WORKERS_PROMPT_SECTION);
-		assert_eq!(with.replacen(&section, "", 1), without);
+		let flow = task_flow::section(task_flow::WorkFolder::Tool, task_flow::Plan::NeedsYes);
+		let sections = format!("\n{}\n{flow}", crate::coordinator::WORKERS_PROMPT_SECTION);
+		assert_eq!(with.replacen(&sections, "", 1), without);
+		// A worker waits for no yes, and a chat without a project has nothing to open a PR on.
+		assert!(!without.contains("## From task to pull request"));
+		let scratch = Utf8Path::new("/scratch");
+		let homeless = compose_system_prompt(&[], None, Some(scratch), &summaries, false, true, Own::default()).await;
+		assert!(!homeless.contains("## From task to pull request"));
 	}
 
 	#[test]
@@ -15741,6 +15900,11 @@ mod tests {
 			notes: Vec::new(),
 			claude_code: None,
 			open_code: None,
+			pull_request: None,
+			trashed_worktree: None,
+			review: None,
+			added_worktrees: Vec::new(),
+			made_worktree: None,
 			archived: false,
 		}
 	}
@@ -16830,6 +16994,7 @@ mod tests {
 		let header = rt.session.lock().await.header.clone();
 		assert_eq!(header.worktree_root.as_deref(), Some(expected.as_str()));
 		assert_eq!(header.worktree_branch.as_deref(), Some("moon/fix-login"));
+		assert_eq!(header.made_worktree.as_deref(), Some(expected.as_str()));
 
 		// A second session asking for the same branch joins the
 		// existing worktree instead of failing on git's "already
@@ -16840,6 +17005,7 @@ mod tests {
 			.unwrap();
 		assert_eq!(result["created"], false);
 		assert_eq!(entry.folder.path, expected.as_str());
+		assert_eq!(rt2.session.lock().await.header.made_worktree, None, "only entered");
 		assert_eq!(
 			rt2.session.lock().await.header.worktree_root.as_deref(),
 			Some(expected.as_str())
@@ -17493,6 +17659,11 @@ mod tests {
 			notes: Vec::new(),
 			claude_code: None,
 			open_code: None,
+			pull_request: None,
+			trashed_worktree: None,
+			review: None,
+			added_worktrees: Vec::new(),
+			made_worktree: None,
 			archived: false,
 		};
 		for i in 0..4usize {

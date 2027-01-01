@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+	asListed,
 	defaultIsUsable,
 	distinctAccounts,
 	hubCatalog,
@@ -94,6 +95,15 @@ describe('offeredModels', () => {
 		expect(offeredModels(automatic, catalog, false).map((m) => m.model)).toEqual(['opus']);
 		const added = { ...automatic, model_list: [toPick({ account: 'c1', model: 'claude-opus-5-6' })] };
 		expect(offeredModels(added, catalog, false).map((m) => m.model)).toEqual(['claude-opus-5-6']);
+	});
+
+	it('names a single version that is on no list, by its account', () => {
+		const catalog = { c1: [{ id: 'claude-opus-5-6', owned_by: null, name: 'Claude Opus 5.6' }] };
+		const one = settings({ providers: [claude] });
+		const found = asListed(one, catalog, { account: 'c1', model: 'claude-opus-5-6' }, false);
+		expect(found).toMatchObject({ name: 'Claude Opus 5.6', accountName: 'Claude' });
+		expect(asListed(one, catalog, { account: 'gone', model: 'x' }, false)).toBeNull();
+		expect(asListed(one, catalog, { account: null, model: 'x' }, false)).toBeNull();
 	});
 
 	it('shows a second Claude entry as the same account', () => {

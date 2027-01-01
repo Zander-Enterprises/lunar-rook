@@ -135,21 +135,35 @@ export function offeredModels(settings: CoderModelSettings, catalogs: Catalogs, 
 
 	const listed: ListedModel[] = [];
 	for (const ref of all) {
-		const provider = settings.providers.find((p) => p.id === ref.account) ?? null;
-		const usable = ref.account === null ? hfSignedIn : provider !== null && isReady(provider);
-		if (!usable || listed.some((other) => sameModel(settings, other, ref))) {
-			continue;
+		const model = asListed(settings, catalogs, ref, hfSignedIn);
+		if (model !== null && !listed.some((other) => sameModel(settings, other, ref))) {
+			listed.push(model);
 		}
-		const account = shownAccount(settings, ref.account);
-		const row = account === null ? null : catalogs[account]?.find((r) => r.id === ref.model);
-		listed.push({
-			account,
-			model: ref.model,
-			name: modelName(provider, ref.model, row?.name),
-			accountName: provider === null ? 'Hugging Face' : provider.label || provider.id,
-		});
 	}
 	return listed;
+}
+
+/** A model with what to call it and its account, or null where that account
+ *  cannot answer. Also for one that is on no list, like a single version. */
+export function asListed(
+	settings: CoderModelSettings,
+	catalogs: Catalogs,
+	ref: ModelRef,
+	hfSignedIn: boolean,
+): ListedModel | null {
+	const provider = settings.providers.find((p) => p.id === ref.account) ?? null;
+	const usable = ref.account === null ? hfSignedIn : provider !== null && isReady(provider);
+	if (!usable) {
+		return null;
+	}
+	const account = shownAccount(settings, ref.account);
+	const row = account === null ? null : catalogs[account]?.find((r) => r.id === ref.model);
+	return {
+		account,
+		model: ref.model,
+		name: modelName(provider, ref.model, row?.name),
+		accountName: provider === null ? 'Hugging Face' : provider.label || provider.id,
+	};
 }
 
 function withDefault(settings: CoderModelSettings, refs: ModelRef[]): ModelRef[] {

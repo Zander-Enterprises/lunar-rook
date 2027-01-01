@@ -13,6 +13,8 @@ use crate::jobs::{Job, JobStatus};
 const PUPPET: &str = r#"#!/bin/sh
 here="$(dirname "$0")"
 echo run >> "$here/runs.log"
+echo "$*" | tr '\n' ' ' >> "$here/args.log"; echo >> "$here/args.log"
+echo "$CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS" >> "$here/env.log"
 rm -f "$here/say"; mkfifo "$here/say"
 exec 3<>"$here/say"
 cat <&3 &

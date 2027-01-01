@@ -1078,6 +1078,40 @@ mod tests {
 		assert_eq!(chosen(&models, ModelJob::ThreeD).as_deref(), Some("gpt-6-astra"));
 	}
 
+	#[test]
+	fn a_review_goes_to_the_opus_version_that_ships_while_nothing_else_is_chosen() {
+		let mut models = CoderModels {
+			providers: vec![CoderProviderConfig {
+				id: "c".into(),
+				label: "Claude".into(),
+				kind: ProviderKind::ClaudeCode,
+				base_url: String::new(),
+				standard_model: "opus".into(),
+				cheap_model: String::new(),
+				payload_cap_mb: None,
+				subagent_model: None,
+				has_api_key: false,
+			}],
+			shipped: crate::shipped_models::ShippedModels::shipped(),
+			..CoderModels::default()
+		};
+		let chosen = |models: &CoderModels, signed_in| {
+			let model = models.model_for_job(ModelJob::Review, signed_in)?;
+			Some(model.model)
+		};
+		assert_eq!(chosen(&models, true).as_deref(), Some("claude-opus-5-6"));
+		// No Claude sign-in: nothing is chosen, and the caller goes on as without a job.
+		assert_eq!(chosen(&models, false), None);
+		models.job_models = vec![JobModels {
+			job: ModelJob::Review,
+			models: vec![SubagentModelPick {
+				provider: CoderProviderLock::User { id: "c".into() },
+				model: "sonnet".into(),
+			}],
+		}];
+		assert_eq!(chosen(&models, true).as_deref(), Some("sonnet"));
+	}
+
 	#[tokio::test]
 	async fn subagent_model_is_per_provider_and_falls_back_when_stale() {
 		let provider = |id: &str, kind: ProviderKind, standard: &str| CoderProviderConfig {

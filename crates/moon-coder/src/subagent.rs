@@ -427,8 +427,8 @@ The sub-agent has no access to your conversation history — describe the task s
 pub(crate) fn job_schema() -> Value {
 	json!({
 		"type": "string",
-		"enum": ["coding", "research", "3d", "images", "visuals"],
-		"description": "The kind of work, so it goes to the model the user chose for it. `3d`: modelling objects or scenes. `images`: making pictures. `visuals`: the look of an interface, page or chart. Set it whenever one fits; without a model chosen for it, it changes nothing."
+		"enum": ["coding", "research", "3d", "images", "visuals", "review"],
+		"description": "The kind of work, so it goes to the model the user chose for it. `3d`: modelling objects or scenes. `images`: making pictures. `visuals`: the look of an interface, page or chart. `review`: checking a change someone made. Set it whenever one fits; without a model chosen for it, it changes nothing."
 	})
 }
 
@@ -635,6 +635,11 @@ async fn run_subagent_in_dir(
 		notes: Vec::new(),
 		claude_code: None,
 		open_code: None,
+		pull_request: None,
+		trashed_worktree: None,
+		review: None,
+		added_worktrees: Vec::new(),
+		made_worktree: None,
 		archived: false,
 	};
 

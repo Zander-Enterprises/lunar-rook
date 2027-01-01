@@ -64,6 +64,9 @@ pub enum WorktreeBranch {
 	/// checked out in only one worktree, so this fails if `name` is
 	/// already checked out (in the parent or another worktree).
 	Existing(String),
+	/// Stand on `commit` without a branch, so the branch stays free for the chat
+	/// that works on it. `label` names the folder in the folder bar.
+	Detached { commit: String, label: String },
 }
 
 impl WorktreeBranch {
@@ -72,6 +75,7 @@ impl WorktreeBranch {
 	pub fn name(&self) -> &str {
 		match self {
 			WorktreeBranch::New(name) | WorktreeBranch::NewFrom { name, .. } | WorktreeBranch::Existing(name) => name,
+			WorktreeBranch::Detached { label, .. } => label,
 		}
 	}
 }
@@ -523,8 +527,8 @@ pub trait WorkspaceHost: Send + Sync {
 	async fn git_worktree_remove(&self, path: &Utf8Path, force: bool) -> MoonResult<()>;
 
 	/// Forget a worktree whose checkout is **already gone**: unlock
-	/// it (IDE worktrees are locked at creation and `git worktree
-	/// prune` skips locked entries), then `git worktree prune`.
+	/// it (IDE worktrees are locked at creation), then removes that one
+	/// entry. Other worktrees whose folder is missing are left alone.
 	///
 	/// A checkout can vanish behind the IDE's back — an agent running
 	/// `git worktree remove` in a shell, a manual `rm -rf` — and the
@@ -2257,7 +2261,7 @@ impl WorkspaceHost for LocalHost {
 
 	async fn git_worktree_forget(&self, path: &Utf8Path) -> MoonResult<()> {
 		let guard = self.git_lock("git_worktree_forget").await;
-		// Same target rationale as `git_worktree_remove`: prune runs
+		// Same target rationale as `git_worktree_remove`: this runs
 		// where the worktree metadata is valid.
 		let target = self.shell_target().await;
 		let root = self.root.clone();
@@ -3468,6 +3472,9 @@ fn run_git_worktree_add(
 		WorktreeBranch::Existing(name) => {
 			cmd.arg(&path_arg).arg(name);
 		}
+		WorktreeBranch::Detached { commit, .. } => {
+			cmd.args(["--detach", &path_arg, commit]);
+		}
 	}
 	let add = cmd
 		.output()
@@ -3787,28 +3794,41 @@ fn run_git_worktree_remove(root: &Utf8Path, path: &Utf8Path, force: bool, target
 	Ok(())
 }
 
-/// `git worktree unlock <path>` (best-effort — IDE worktrees are
-/// locked at creation and prune skips locked entries) then
-/// `git worktree prune`. Only ever called for a checkout that is
-/// already gone from disk; a live worktree is removed with
-/// [`run_git_worktree_remove`] instead.
+/// `git worktree unlock <path>` (best-effort, IDE worktrees are locked at
+/// creation) then `git worktree remove <path>`, which forgets that one entry and,
+/// without `--force`, refuses a dirty checkout. A plain `git worktree prune` would also forget every other worktree
+/// whose folder is missing, such as one on an unmounted drive.
 fn run_git_worktree_forget(root: &Utf8Path, path: &Utf8Path, target: &ShellTarget) -> MoonResult<()> {
+	// Only a checkout that is gone: `remove` would delete a clean live one.
+	if path.join(".git").exists() {
+		return Ok(());
+	}
+	// git refuses a folder without its `.git` link; an empty one can go.
+	let _ = std::fs::remove_dir(path);
+	forget_worktree_entry(root, path, target)
+}
+
+/// The git step of the above. A checkout made again since it was looked at is
+/// safe from it while it holds work.
+fn forget_worktree_entry(root: &Utf8Path, path: &Utf8Path, target: &ShellTarget) -> MoonResult<()> {
 	let _ = git_command(target, root)
 		.args(["worktree", "unlock"])
 		.arg(worktree_path_arg(target, path))
 		.output();
 	let out = git_command(target, root)
-		.args(["worktree", "prune"])
+		.args(["worktree", "remove"])
+		.arg(worktree_path_arg(target, path))
 		.output()
-		.map_err(|e| MoonError::IoError(format!("git worktree prune failed to launch: {e}")))?;
-	if !out.status.success() {
-		let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-		return Err(MoonError::IoError(format!(
-			"git worktree prune exited {}: {stderr}",
-			out.status.code().unwrap_or(-1)
-		)));
+		.map_err(|e| MoonError::IoError(format!("git worktree remove failed to launch: {e}")))?;
+	let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+	// Nothing registered there is what was asked for.
+	if out.status.success() || stderr.contains("is not a working tree") {
+		return Ok(());
 	}
-	Ok(())
+	Err(MoonError::IoError(format!(
+		"git worktree remove exited {}: {stderr}",
+		out.status.code().unwrap_or(-1)
+	)))
 }
 
 /// Diff summary the SCM panel feeds to the AI branch-name
@@ -8532,6 +8552,61 @@ mod tests {
 		let after = host(&dir).git_worktree_list().await.unwrap();
 		assert_eq!(after.len(), 1);
 		assert!(after[0].is_main);
+	}
+
+	/// Forgetting one checkout must not forget another that is only away.
+	#[tokio::test]
+	async fn git_worktree_forget_leaves_other_missing_worktrees_alone() {
+		let Some(git) = which_git() else {
+			eprintln!("git not on PATH — skipping worktree forget test");
+			return;
+		};
+		if !relative_worktrees_supported() {
+			eprintln!("git < 2.48 (no relative worktrees) — skipping worktree forget test");
+			return;
+		}
+		let dir = TempDir::new().unwrap();
+		run_git(&git, dir.path(), &["init", "-q", "-b", "main"]);
+		run_git(&git, dir.path(), &["config", "user.email", "a@example.com"]);
+		run_git(&git, dir.path(), &["config", "user.name", "A"]);
+		std::fs::write(dir.path().join("README.md"), "hi\n").unwrap();
+		run_git(&git, dir.path(), &["add", "."]);
+		run_git(&git, dir.path(), &["commit", "-q", "-m", "initial"]);
+		let gone = Utf8PathBuf::from_path_buf(dir.path().join(".worktrees").join("moon-gone")).unwrap();
+		host(&dir)
+			.git_worktree_add(&gone, WorktreeBranch::New("moon/gone".into()))
+			.await
+			.unwrap();
+		// Unlocked, as one added by hand is: `prune` would take it.
+		run_git(
+			&git,
+			dir.path(),
+			&["worktree", "add", "-q", ".worktrees/away", "-b", "away"],
+		);
+		// A live one is never removed.
+		host(&dir).git_worktree_forget(&gone).await.unwrap();
+		assert!(gone.join("README.md").exists());
+		// Nor a dirty one that appears after that look, when git itself runs.
+		std::fs::write(gone.join("README.md"), "mine\n").unwrap();
+		std::fs::write(gone.join("new"), "x").unwrap();
+		let root = Utf8Path::from_path(dir.path()).unwrap();
+		assert!(forget_worktree_entry(root, &gone, &ShellTarget::Host).is_err());
+		assert_eq!(std::fs::read_to_string(gone.join("README.md")).unwrap(), "mine\n");
+		assert!(gone.join("new").exists());
+
+		std::fs::remove_dir_all(gone.as_std_path()).unwrap();
+		let away = dir.path().join(".worktrees").join("away");
+		std::fs::rename(&away, dir.path().join("unmounted")).unwrap();
+
+		host(&dir).git_worktree_forget(&gone).await.unwrap();
+		// Twice is as good as once.
+		host(&dir).git_worktree_forget(&gone).await.unwrap();
+
+		assert!(!dir.path().join(".git/worktrees/moon-gone").exists());
+		assert!(
+			dir.path().join(".git/worktrees/away").exists(),
+			"the other one survives"
+		);
 	}
 
 	/// A checkout that vanished behind the IDE's back (an agent's

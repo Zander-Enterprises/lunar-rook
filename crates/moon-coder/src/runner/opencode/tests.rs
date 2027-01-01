@@ -331,6 +331,7 @@ async fn it_works_in_the_project_without_asking_and_goes_on_in_the_same_session(
 		conversation.contains("Be kind."),
 		"the project's own rules: {conversation}"
 	);
+	assert!(conversation.contains("## From task to pull request"), "{conversation}");
 }
 
 #[tokio::test]

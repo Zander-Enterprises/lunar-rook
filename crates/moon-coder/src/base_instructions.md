@@ -71,7 +71,6 @@ _"Worker subagents" are sub-agents on a smaller, cheaper model than your own, in
 
 ### Cleaning
 
-- After posting a PR propose to clean-up after yourself and any subagents from the disk worked in. Folders, files, and worktrees that you created for development are okay for you to delete.
 - Branches must be pruned after merging into main.
 
 ### Completion

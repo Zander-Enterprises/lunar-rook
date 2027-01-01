@@ -342,6 +342,9 @@ async function mayReplaceStaged(folder: string, picks: GitPick[]): Promise<boole
 }
 
 class FolderState {
+	// Set once its folder left the bar with unsaved buffers, so they are copied
+	// out only once.
+	isOrphaned = false;
 	// Raw: always replaced whole, and a deep proxy over tens of thousands
 	// of entries makes every pass over them many times slower.
 	paths = $state.raw<string[]>([]);
@@ -506,6 +509,15 @@ class WorkspaceState {
 	// exists rebinds the proxied accessors below to that folder's
 	// buffers / tabs without rebuilding them.
 	folderStates = new SvelteMap<string, FolderState>();
+
+	// Folders with unsaved buffers, one per line: a string, so it only counts as
+	// changed when the list does.
+	unsavedFolders = $derived(
+		[...this.folderStates]
+			.filter(([, folder]) => folder.openFiles.some((file) => file.isDirty))
+			.map(([path]) => path)
+			.join('\n'),
+	);
 
 	// Monotonic "editor view changed" signal. Bumped by every setter
 	// that mutates what an editor pane renders (open buffers, active
@@ -1895,6 +1907,29 @@ class WorkspaceState {
 	 * Empty snapshot (no folders) collapses to the welcome-screen
 	 * state.
 	 */
+	// A folder that left the bar can't be shown, so its unsaved text is also put
+	// in untitled buffers of the active one, and the owner is told.
+	#copyOutUnsaved(orphans: FolderState[]) {
+		if (this.activeFolderState === null) {
+			return;
+		}
+		for (const orphan of orphans) {
+			const unsaved = orphan.openFiles.filter((file) => file.isDirty);
+			for (const file of unsaved) {
+				this.newUntitledTab();
+				this.updateText(this.activePath ?? '', file.text);
+			}
+			const names = unsaved.map((file) => file.name).join(', ');
+			this.flash(`${orphan.folderPath} was closed with unsaved changes. Copies of ${names} are in untitled tabs.`);
+		}
+	}
+
+	// Tells the core which folders it must not trash.
+	reportUnsavedFolders() {
+		const folders = this.unsavedFolders;
+		void ipc.coder.setUnsavedFolders(folders === '' ? [] : folders.split('\n'));
+	}
+
 	async adoptWorkspaceSnapshot(snapshot: Workspace) {
 		// Profiling: granular timings for the sync portion of the
 		// hydration. `setActiveFolder`'s `adopt` line reports the
@@ -1959,10 +1994,19 @@ class WorkspaceState {
 		// iterating — the spec allows it, but oxlint flags the spread
 		// alternative and the explicit two-pass is clearer about intent.
 		const drop: string[] = [];
+		const orphans: FolderState[] = [];
 		const bound = new Set(snapshot.folders.map((f) => f.path));
-		for (const path of this.folderStates.keys()) {
-			if (!bound.has(path)) {
+		for (const [path, state] of this.folderStates) {
+			if (bound.has(path)) {
+				state.isOrphaned = false;
+				continue;
+			}
+			// Never dropped while it holds unsaved text.
+			if (!state.openFiles.some((file) => file.isDirty)) {
 				drop.push(path);
+			} else if (!state.isOrphaned) {
+				state.isOrphaned = true;
+				orphans.push(state);
 			}
 		}
 		for (const path of drop) {
@@ -1982,6 +2026,7 @@ class WorkspaceState {
 			}
 		}
 		const tAdoptFolderStates = performance.now();
+		this.#copyOutUnsaved(orphans);
 		// (Re)walk the active folder's tree on first visit and on
 		// every folder switch. The switch case matters even when a
 		// cached path list exists: the fs-watcher only ever watches

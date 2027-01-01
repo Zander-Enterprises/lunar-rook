@@ -990,6 +990,17 @@ impl BackgroundProcessRegistry {
 		}))
 	}
 
+	/// Whether any of its processes still runs.
+	pub fn has_running(&self) -> bool {
+		let Ok(mut entries) = self.entries.lock() else {
+			return true;
+		};
+		entries
+			.iter_mut()
+			.filter_map(|proc| proc.child.as_mut())
+			.any(|child| matches!(child.try_wait(), Ok(None)))
+	}
+
 	/// Kill + reap every still-running process. Their logs go too, unless the
 	/// agent is to look at them later (`keep_logs`).
 	/// Called when the registry's owner is done for good: a sub-agent

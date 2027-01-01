@@ -3,6 +3,7 @@
 	// chats start with; the rest is what it hands off.
 	import { coder } from '../../coder.svelte';
 	import {
+		asListed,
 		defaultModel,
 		modelsForJob,
 		sameModel,
@@ -23,6 +24,7 @@
 		{ job: '3d', name: '3D modeling', hint: 'Objects and scenes.' },
 		{ job: 'images', name: 'Images', hint: 'Pictures, icons and textures.' },
 		{ job: 'visuals', name: 'Visuals', hint: 'How a screen, page or chart looks.' },
+		{ job: 'review', name: 'Review', hint: 'Checking a pull request before you merge it.' },
 	];
 
 	const settings = $derived(coder.modelSettings);
@@ -42,7 +44,8 @@
 	);
 
 	function known(now: CoderModelSettings, ref: ModelRef): ListedModel | undefined {
-		return listed.find((model) => sameModel(now, model, ref));
+		const inList = listed.find((model) => sameModel(now, model, ref));
+		return inList ?? asListed(now, coder.providerModels, ref, coder.identity !== null) ?? undefined;
 	}
 
 	function isClaude(ref: ModelRef): boolean {

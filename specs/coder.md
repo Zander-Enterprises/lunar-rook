@@ -221,6 +221,10 @@ settings:
 - **Models** — the list, which model new chats start with, and adding more
   from each account's `/v1/models` catalog. Hugging Face models are listed
   once per host that can call tools, as `model:host`.
+- **Jobs** — which models do which kind of work, the preferred one first
+  ([ADR 0150](decisions/0150-models-per-job.md)): coding, research, 3D,
+  images, visuals and review. Review ships as Claude Opus 5.6
+  (`claude-opus-5-6`), that version and not "newest Opus".
 - **Accounts** — subscriptions, API keys and local servers.
 - **Instructions** and **Tools** — the workspace's instructions; web
   search, Slack and MCP servers.
@@ -2630,10 +2634,54 @@ keeps the worktree (the branch is the deliverable you may still PR).
 The **branch is never deleted by the IDE**: it's left in place for a
 later PR.
 
+**A finished pull request cleans up**
+([ADR 0200](decisions/0200-pull-request-clean-up.md)). At the end of a
+turn that went through, a chat whose pull request holds everything in its
+work folder (nothing uncommitted, every commit pushed, HEAD at the commit the
+forge says the pull request is at) has that folder moved to the system trash, without asking; git forgets
+the worktree, the row leaves the folder bar, the chat says so in one
+line, and the branch stays. Unfinished work sends the agent back at most
+three times, then the folder is kept and the user told. A goal, a job, a
+sub-agent, another busy chat or unsaved files in the editor keep the folder
+until that ends. Nothing outside a project's `.worktrees/` is touched, and
+no folder the chat merely entered.
+A folder with submodule repositories of its own stays, and commits only its
+history reaches are kept under `refs/rook/kept/`. A merged or closed pull
+request sends no agent back and starts no review; when the forge can't be
+asked, the folder stays, and it is asked again for a day. Rook asking on its
+own awaits the owner's yes (ADR 0200 says when and with what sign-in).
+The idle folders made for its workers and sub-agents go with it when the
+pull request's branch holds their commits.
+A folder a Claude Code or OpenCode chat added with `git worktree add` is
+cleaned the same way; the chat stays where it is and is told with its next
+message how to add the folder again.
+The next message makes the folder again at the same path and branch
+before its turn; when that fails, the turn does not run and the chat
+says why.
+Every chat of the owner's in a project (no worker, no sub-agent) is told to
+plan, wait for the yes, work in a work folder and open the pull request last;
+that yes covers commits, its own branch's push and the pull request.
+Pressing Start on an issue is the yes to its plan, so that chat is told to go on
+without one. A chat that Todo started by itself asks first.
+
+**A finished pull request is reviewed**
+([ADR 0201](decisions/0201-review-and-merge.md)). At that same moment Rook
+starts a chat on the Review job's model, in a detached checkout of the pull
+request's commit, without moving what the owner has open. One review per
+commit; a later commit goes to the same reviewer. It changes nothing, and its
+checkout goes to the trash when its turn ends, however it ends, unless files in
+it changed.
+Its verdict counts only for the commit that turn began on.
+When none can start, or its turn fails, the author's chat says why.
+The reviewer ends with a card in its chat and in Canopy: Merge, Send the
+findings to the author, or Not now. Rook itself squashes, only on that click,
+only the reviewed commit, and only in the project's own repository. Typing
+instead skips the card; a message from elsewhere waits behind it.
+
 Removal is **idempotent** ([ADR 0044](decisions/0044-idempotent-worktree-removal.md)):
 when the checkout is already gone from disk — an agent ran `git
 worktree remove` in a shell, someone `rm -rf`'d it — closing the row
-forgets the stale git metadata (unlock + `git worktree prune`) and
+forgets that one checkout's git metadata (unlock + `git worktree remove`) and
 unbinds without erroring. A checkout that's still there behaves as
 before, so a dirty-tree refusal still drives the force re-confirm.
 A **half-gone** checkout — git already forgot it but ignored

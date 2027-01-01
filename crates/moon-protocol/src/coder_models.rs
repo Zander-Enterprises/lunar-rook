@@ -171,6 +171,7 @@ pub enum ModelJob {
 	ThreeD,
 	Images,
 	Visuals,
+	Review,
 }
 
 /// The models for one kind of work, the preferred one first.

@@ -21,6 +21,7 @@ use super::claude_code::{
 use super::goals;
 use super::graph_mcp::{GraphServer, Served};
 use super::silence;
+use super::task_flow;
 use super::{
 	drain_pending_steers, graph_rule_for, read_agent_rules, read_personal_instructions, session_routing_path, CoderState,
 	FolderEventSink, SessionRuntime,
@@ -262,8 +263,11 @@ pub(super) async fn run_opencode_turn(
 		.into_iter()
 		.flatten()
 		.map(|rules| format!("\n## Project rules\n\n{rules}\n"));
+	let flow = task_flow::of_outside_agent(state, &sink.session_id, &routing_path)
+		.await
+		.unwrap_or_default();
 	let instructions = format!(
-		"{SANDBOX_NOTE}\n{base}{}{}{}{}",
+		"{SANDBOX_NOTE}\n{base}{flow}{}{}{}{}",
 		graph_rule_for(&routing_path).await,
 		rules.collect::<String>(),
 		state.tools.skills.prompt_section(),

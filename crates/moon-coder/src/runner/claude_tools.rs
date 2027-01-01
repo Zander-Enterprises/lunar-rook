@@ -13,7 +13,10 @@ use moon_core::WorkspaceFolderEntry;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{dispatch_worker_tool, goals, new_message_id, CoderHandle, CoderState, FolderEventSink, SessionRuntime};
+use super::{
+	dispatch_worker_tool, goals, new_message_id, review, review_card, CoderHandle, CoderState, FolderEventSink,
+	SessionRuntime,
+};
 use crate::coordinator::{worker_tool_definitions, WORKERS_PROMPT_SECTION};
 use crate::error::CoderError;
 use crate::graph::Chat;
@@ -25,7 +28,8 @@ const TOOL_PREFIX: &str = "mcp__rook__";
 
 /// What Claude always has in view. It finds the others when it needs them,
 /// so that a chat that never starts a session doesn't pay for all of them.
-const IN_VIEW: [&str; 6] = [
+const IN_VIEW: [&str; 7] = [
+	review_card::TOOL,
 	"code_graph",
 	crate::goal::TOOL,
 	"spawn_worker",
@@ -37,6 +41,17 @@ const IN_VIEW: [&str; 6] = [
 /// Arguments that give `claude` the tools.
 pub(super) fn args() -> [String; 2] {
 	let config = json!({ "mcpServers": { SERVER: { "type": "sdk", "name": SERVER, "alwaysLoad": true } } });
+	["--mcp-config".to_owned(), config.to_string()]
+}
+
+/// A review card waits for the owner as long as it takes. Claude Code gives a
+/// call up after about 28 hours; this is the most its timer holds, 24 days.
+const WAITS_MS: u64 = 2_147_000_000;
+
+/// The same for a reviewer.
+pub(super) fn reviewer_args() -> [String; 2] {
+	let server = json!({ "type": "sdk", "name": SERVER, "alwaysLoad": true, "timeout": WAITS_MS });
+	let config = json!({ "mcpServers": { SERVER: server } });
 	["--mcp-config".to_owned(), config.to_string()]
 }
 
@@ -53,10 +68,11 @@ pub(super) async fn graph_rule_for(path: &Utf8Path) -> String {
 	super::graph_rule_for(path).await.replace("`code_graph`", &own_name)
 }
 
-/// One level, as for every chat: a worker starts none of its own.
+/// One level, as for every chat: a worker starts none of its own, nor does a
+/// reviewer.
 pub(super) async fn manages_workers(state: &Arc<CoderState>, session_id: &str) -> bool {
 	let coder = CoderHandle { state: state.clone() };
-	coder.attached_coordinator_of(session_id).await.is_none()
+	coder.attached_coordinator_of(session_id).await.is_none() && !review::is_reviewer(state, session_id).await
 }
 
 /// The tool's name in this app, when `name` is one of these.
@@ -85,6 +101,8 @@ pub(super) async fn answer(
 		"tools/list" => {
 			let mut tools = match manages_workers(state, &sink.session_id).await {
 				true => worker_tool_definitions(&state.models.read().await.offered()),
+				// A reviewer ends with its verdict instead.
+				false if review::is_reviewer(state, &sink.session_id).await => vec![review_card::definition()],
 				false => Vec::new(),
 			};
 			tools.extend(super::graph_definition_for(Utf8Path::new(&folder.folder.path)).await);
@@ -157,6 +175,7 @@ async fn call(
 			Some(code_graph(state, rt, folder, &chat, &args).await)
 		}
 		crate::goal::TOOL => Some(goals::report(state, rt, sink, &args).await),
+		review_card::TOOL => Some(review_card::finish(state, rt, sink, cancel, &call_id, &args).await),
 		_ if manages_workers(state, &sink.session_id).await => {
 			dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await
 		}
@@ -228,7 +247,7 @@ mod tests {
 		assert_eq!(own_name("mcp__other__spawn_worker"), None);
 		for name in IN_VIEW
 			.into_iter()
-			.filter(|name| !["code_graph", crate::goal::TOOL].contains(name))
+			.filter(|name| !["code_graph", crate::goal::TOOL, review_card::TOOL].contains(name))
 		{
 			assert!(crate::coordinator::is_worker_tool(name), "{name}");
 		}

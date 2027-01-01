@@ -347,10 +347,17 @@ pub(super) async fn run_claude_code_turn(
 	}
 	// All of them in one argument: given twice, only the last counts.
 	let mut notes: Vec<String> = Vec::new();
-	args.extend(claude_tools::args());
+	let is_reviewer = review::is_reviewer(state, &sink.session_id).await;
+	if is_reviewer {
+		args.extend(["--disallowedTools".to_owned(), "Edit,Write,NotebookEdit".to_owned()]);
+		args.extend(claude_tools::reviewer_args());
+	} else {
+		args.extend(claude_tools::args());
+	}
 	if claude_tools::manages_workers(state, &sink.session_id).await {
 		notes.push(claude_tools::prompt());
 	}
+	notes.extend(task_flow::of_outside_agent(state, &sink.session_id, &routing_path).await);
 	if state.tools.sandbox.takes(&folder_entry) {
 		notes.push(SANDBOX_NOTE.to_owned());
 	}
@@ -379,7 +386,12 @@ pub(super) async fn run_claude_code_turn(
 	let mut claude = match kept {
 		Some(claude) => claude,
 		None => {
-			let child = crate::claude_cli::command(&program)
+			let mut command = crate::claude_cli::command(&program);
+			if is_reviewer {
+				// A call moved to the background would let the turn end under its card.
+				command.env("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0");
+			}
+			let child = command
 				.args(&args)
 				.current_dir(&cwd)
 				.spawn()
@@ -2295,6 +2307,8 @@ cat > /dev/null
 				.count(),
 			1
 		);
+		// The chat itself is told to plan and open a PR.
+		assert!(args.contains("## From task to pull request"));
 	}
 
 	/// Over real session files and a real index on disk: one chat in the

@@ -573,6 +573,7 @@ export const ipc = {
 		suggestTerminalCommand: (request: string, targetKind: string, cwd: string) =>
 			call<string>('coder_suggest_terminal_command', { request, targetKind, cwd }),
 		abort: () => call<void>('coder_abort'),
+		setUnsavedFolders: (folders: string[]) => call<void>('coder_set_unsaved_folders', { folders }),
 		drainSteerNow: (id: string) => call<boolean>('coder_drain_steer_now', { id }),
 		unqueueSteer: (id: string) => call<UnqueuedSteer | null>('coder_unqueue_steer', { id }),
 		continueSubagent: (subagentId: string, text: string) =>

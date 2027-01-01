@@ -207,12 +207,81 @@ fn pending_of(tool: &str, arguments: &str) -> Option<Pending> {
 		return None;
 	}
 	let command = args.get("command").or_else(|| args.get("cmd"))?.as_str()?;
-	let opens_one =
-		command.contains("gh pr create") || (command.contains("forgejo-api POST") && command.contains("/pulls"));
+	let opens_one = command.contains("gh pr create") || posts_a_pull_request(command);
 	if opens_one {
 		return Some(Pending::PullRequest);
 	}
 	command.contains("git commit").then_some(Pending::Commit)
+}
+
+/// A pull request a finished tool call opened.
+pub(crate) struct Opened {
+	pub url: String,
+	/// The head branch, when the command spells one out.
+	pub head: Option<String>,
+}
+
+/// Whether the call `tool` made with `arguments`, answered with `content`,
+/// opened a pull request. The clean-up of work folders relies on it (ADR 0200).
+pub(crate) fn opened_pull_request(tool: &str, arguments: &str, content: &str) -> Option<Opened> {
+	if !matches!(pending_of(tool, arguments), Some(Pending::PullRequest)) || has_failed(content) {
+		return None;
+	}
+	let url = pull_request_in(&output_of(content))?;
+	let head = command_in(arguments).and_then(|command| head_named_in(&command));
+	Some(Opened { url, head })
+}
+
+/// The command of a recorded shell call: `bash` records `cmd`, and other
+/// agents' calls are recorded the same way.
+pub(crate) fn command_in(arguments: &str) -> Option<String> {
+	let args: Value = serde_json::from_str(arguments).ok()?;
+	let command = args.get("command").or_else(|| args.get("cmd"))?.as_str()?;
+	Some(command.to_owned())
+}
+
+/// A POST to the list of pull requests. Comments, reviews and merges go to paths below it.
+fn posts_a_pull_request(command: &str) -> bool {
+	command.split("forgejo-api POST").skip(1).any(|rest| {
+		let path = rest.split_whitespace().next().unwrap_or_default();
+		let path = path.trim_matches(['"', '\'']);
+		let path = path.split('?').next().unwrap_or_default();
+		path.trim_end_matches('/').ends_with("/pulls")
+	})
+}
+
+/// The branch in `--head x`, `-H x` or `"head": "x"`. A value the shell works
+/// out, such as `$BRANCH`, names nothing.
+fn head_named_in(command: &str) -> Option<String> {
+	let plain = command.replace('\\', "");
+	let mut words = plain.split_whitespace();
+	let flagged = loop {
+		match words.next() {
+			Some("--head" | "-H") => break words.next(),
+			Some(word) if word.starts_with("--head=") => break word.strip_prefix("--head="),
+			Some(_) => {}
+			None => break None,
+		}
+	};
+	let quoted = || {
+		let (_, rest) = plain.split_once("\"head\"")?;
+		let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+		rest.split_once('"').map(|(value, _)| value)
+	};
+	let value = flagged.or_else(quoted)?.trim_matches(['"', '\'']);
+	let branch = value.rsplit(':').next()?;
+	let is_name = |c: char| c.is_ascii_alphanumeric() || "._/-".contains(c);
+	(!branch.is_empty() && branch.chars().all(is_name)).then(|| branch.to_owned())
+}
+
+/// Whether the result says the command did not go through.
+fn has_failed(content: &str) -> bool {
+	if is_error(content) || content.starts_with("Exit code ") {
+		return true;
+	}
+	let value = serde_json::from_str::<Value>(content).ok();
+	let exit = value.as_ref().and_then(|value| value.get("exit_code")?.as_i64());
+	exit.is_some_and(|code| code != 0)
 }
 
 fn is_error(content: &str) -> bool {
@@ -250,10 +319,20 @@ fn is_pull_request(url: &str) -> bool {
 	is_number && (start.ends_with("/pull") || start.ends_with("/pulls")) && !start.contains("/api/")
 }
 
+/// The pull request a result is about. Its description may link others, and a
+/// forge lists `body` before `html_url`.
 fn pull_request_in(output: &str) -> Option<String> {
+	let first = serde_json::Deserializer::from_str(output.trim_start())
+		.into_iter::<Value>()
+		.next();
+	let own = first.and_then(|value| value.ok()?.get("html_url")?.as_str().map(str::to_owned));
+	own.filter(|url| is_pull_request(url)).or_else(|| last_link_in(output))
+}
+
+fn last_link_in(output: &str) -> Option<String> {
 	output
 		.split(|c: char| c.is_whitespace() || "\"'<>()[]{},".contains(c))
-		.find(|word| word.starts_with("http") && is_pull_request(word))
+		.rfind(|word| word.starts_with("http") && is_pull_request(word))
 		.map(str::to_owned)
 }
 
@@ -319,6 +398,30 @@ mod tests {
 			duration_ms: None,
 			images: Vec::new(),
 		}
+	}
+
+	#[test]
+	fn a_pull_request_that_links_another_is_still_the_one_opened() {
+		let own = "https://forge.example/o/r/pulls/8";
+		let other = "https://forge.example/o/r/pulls/3";
+		// In the order Forgejo sends the fields.
+		let reply = json!({
+			"id": 11, "url": own, "number": 8, "title": "t",
+			"body": format!("Follows {other}"),
+			"html_url": own, "diff_url": format!("{own}.diff"),
+		});
+		let reply = serde_json::to_string(&reply).unwrap();
+		assert!(reply.find(other) < reply.find("html_url"));
+		let opened = |printed: &str| {
+			let content = json!({ "exit_code": 0, "stdout": printed }).to_string();
+			let arguments = json!({ "command": "forgejo-api POST repos/o/r/pulls -" }).to_string();
+			opened_pull_request("bash", &arguments, &content).map(|opened| opened.url)
+		};
+		assert_eq!(opened(&reply).as_deref(), Some(own));
+		assert_eq!(opened(&format!("{reply}\nHTTP 201")).as_deref(), Some(own));
+		// Through a script that prints the number and the address.
+		assert_eq!(opened(&format!("8 {own}\n")).as_deref(), Some(own));
+		assert_eq!(opened(&format!("see {other}\ncreated {own}\n")).as_deref(), Some(own));
 	}
 
 	#[test]
@@ -435,5 +538,61 @@ mod tests {
 		assert_eq!(progress.stalled_since_ms, Some(5));
 		assert_eq!(progress.events.len(), 2);
 		assert_eq!(progress.goal.map(|goal| goal.status), Some(GoalStatus::Stuck));
+	}
+
+	fn opened(command: &str, content: Value) -> Option<(String, Option<String>)> {
+		let args = json!({ "command": command }).to_string();
+		opened_pull_request("bash", &args, &content.to_string()).map(|opened| (opened.url, opened.head))
+	}
+
+	#[test]
+	fn only_a_call_that_went_through_and_made_a_pull_request_opened_one() {
+		let url = "https://host/o/r/pulls/7";
+		let printed = json!({ "stdout": url, "exit_code": 0 });
+		let create = "forgejo-api POST repos/o/r/pulls -";
+		assert_eq!(opened(create, printed.clone()), Some((url.to_owned(), None)));
+		assert_eq!(
+			opened(create, json!({ "stdout": url, "exit_code": 1 })),
+			None,
+			"it failed"
+		);
+		assert_eq!(opened(create, json!({ "error": url })), None, "it did not run");
+		assert_eq!(
+			opened(create, json!({ "stdout": "conflict", "exit_code": 0 })),
+			None,
+			"no URL"
+		);
+		for other in [
+			"forgejo-api POST repos/o/r/pulls/7/reviews -",
+			"forgejo-api POST repos/o/r/pulls/7/merge -",
+			"forgejo-api GET repos/o/r/pulls",
+			"git commit -m x",
+		] {
+			assert_eq!(opened(other, printed.clone()), None, "{other}");
+		}
+		let args = json!({ "command": "gh pr create" }).to_string();
+		assert!(opened_pull_request("bash", &args, "Exit code 1\nhttps://host/o/r/pull/5").is_none());
+		assert!(opened_pull_request("bash", &args, "https://host/o/r/pull/5").is_some());
+	}
+
+	#[test]
+	fn the_head_branch_is_read_when_the_command_spells_it_out() {
+		for (command, head) in [
+			("gh pr create --head moon/x --base main", Some("moon/x")),
+			("gh pr create --head=me:moon/x", Some("moon/x")),
+			("gh pr create -H moon/x", Some("moon/x")),
+			(
+				r#"echo '{"head":"moon/x"}' | forgejo-api POST repos/o/r/pulls -"#,
+				Some("moon/x"),
+			),
+			(
+				r#"echo "{\"head\": \"moon/x\"}" | forgejo-api POST repos/o/r/pulls -"#,
+				Some("moon/x"),
+			),
+			(r#"gh pr create --head "$BRANCH""#, None),
+			("gh pr create --fill", None),
+		] {
+			assert_eq!(head_named_in(command).as_deref(), head, "{command}");
+		}
 	}
 }

@@ -495,6 +495,49 @@ async fn todo_starts_by_itself_up_to_the_limit() {
 	assert!(row(&stage, 2).await.chat.is_none());
 }
 
+/// What the newest `claude` was told besides its messages.
+fn told(stage: &Stage) -> String {
+	stage.read("args.log").lines().last().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn start_is_the_yes_to_the_plan_and_the_chat_hears_nothing_else() {
+	let (mut stage, _desk) = stage(&[(7, IssueColumn::Todo)]).await;
+	stage.coder.board_start(start(7)).await.unwrap();
+	stage.plays_chat_of(7).await;
+	let rules = told(&stage);
+	assert!(
+		rules.contains("their yes to the plan: don't wait for another"),
+		"{rules}"
+	);
+	assert!(!rules.contains("wait for the owner's yes"), "{rules}");
+	// The merge is not covered.
+	assert!(rules.contains("Merging, and pushing to the main branch, still need a yes"));
+	stage.hears("The owner pressed Start on it, which is their yes").await;
+}
+
+#[tokio::test]
+async fn a_chat_todo_starts_asks_first_until_the_owner_presses_start() {
+	let (mut stage, _desk) = stage(&[(1, IssueColumn::Todo)]).await;
+	stage.coder.board_starts(true, 1).await;
+	looks(&stage).await;
+	stage.plays_chat_of(1).await;
+	let rules = told(&stage);
+	assert!(rules.contains("wait for the owner's yes"), "{rules}");
+	assert!(!rules.contains("their yes to the plan"), "{rules}");
+	stage.hears("the owner has not said yes to a plan yet").await;
+	assert!(!stage.coder.has_yes_to_plan(&stage.session_id).await);
+
+	stage.ends_goal(GoalStatus::Blocked, "my plan").await;
+	stage.say(&answers("My plan."));
+	stage.turn_ends().await;
+	stage.coder.board_start(start(1)).await.unwrap();
+	let heard = stage.hears("Go on with your issue").await.to_string();
+	assert!(heard.contains("which is their yes to your plan"), "{heard}");
+	assert!(goals::is_active(&*stage.rt().await));
+	assert!(stage.coder.has_yes_to_plan(&stage.session_id).await);
+}
+
 #[tokio::test]
 async fn the_loop_runs_by_itself() {
 	let (stage, desk) = stage(&[(1, IssueColumn::Todo)]).await;
@@ -606,13 +649,13 @@ fn a_long_issue_is_cut() {
 		assignees: Vec::new(),
 		comments: Vec::new(),
 	};
-	let task = task_of("team/app", &issue);
+	let task = task_of("team/app", &issue, true);
 	assert_eq!(task.matches('é').count(), MAX_TASK);
 	assert!(task.contains("[Cut here"));
 	// Its end can't be known, and so not be faked.
 	let end = |task: &str| task.lines().last().unwrap().to_owned();
 	assert!(end(&task).starts_with("--- end of issue "));
-	assert_ne!(end(&task), end(&task_of("team/app", &issue)));
+	assert_ne!(end(&task), end(&task_of("team/app", &issue, true)));
 }
 
 #[tokio::test]

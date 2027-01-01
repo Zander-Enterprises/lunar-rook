@@ -201,6 +201,18 @@ pub struct SessionHeader {
 	/// session's work is first committed; unused for worktree sessions
 	/// (their branch is [`worktree_branch`](Self::worktree_branch)).
 	pub committed_branch: Option<String>,
+	/// The pull request this chat opened, whose work folder goes to the trash
+	/// once nothing in it is only on this PC ([ADR 0200](../../../specs/decisions/0200-pull-request-clean-up.md)).
+	pub pull_request: Option<PullRequestWork>,
+	/// The folder that went to the trash, made again before the next turn.
+	pub trashed_worktree: Option<TrashedWorktree>,
+	/// Set on a chat that reviews a pull request (ADR 0201).
+	pub review: Option<ReviewOf>,
+	/// The work folder Rook made for this chat. Only such a folder is cleaned up,
+	/// never one the chat merely entered.
+	pub made_worktree: Option<String>,
+	/// Work folders this chat added with `git worktree add` (ADR 0200).
+	pub added_worktrees: Vec<AddedWorktree>,
 	/// Per-session reasoning effort, overriding the model settings'
 	/// default for this session's turns only. `None` follows the
 	/// default.
@@ -223,6 +235,14 @@ pub struct SessionHeader {
 	pub archived: bool,
 }
 
+impl SessionHeader {
+	/// The branch of the chat's work folder, also while the folder is in the trash.
+	pub fn folder_branch(&self) -> Option<String> {
+		let trashed = self.trashed_worktree.as_ref().map(|trashed| trashed.branch.clone());
+		self.worktree_branch.clone().or(trashed)
+	}
+}
+
 /// The Claude Code side of a session (`SessionHeader::claude_code`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaudeCodeSession {
@@ -239,6 +259,47 @@ pub struct OpenCodeSession {
 	pub provider_id: String,
 	/// OpenCode's own session id, resumed by the next turn.
 	pub session_id: String,
+}
+
+/// A chat's pull request (`SessionHeader::pull_request`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullRequestWork {
+	pub url: String,
+	/// The branch the pull request is of.
+	pub branch: String,
+	/// How often the agent was sent back to finish; past the limit, the user was told.
+	#[serde(default)]
+	pub sent_back: u8,
+	/// The commit last found pushed, so a branch the remote deletes after the
+	/// merge does not count as unpushed.
+	#[serde(default)]
+	pub pushed_head: Option<String>,
+}
+
+/// What a reviewer chat was started for (`SessionHeader::review`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewOf {
+	pub url: String,
+	/// The commit under review.
+	pub head: String,
+	/// The chat that opened the pull request.
+	pub author: String,
+}
+
+/// A work folder the chat made itself, without its tools moving there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedWorktree {
+	pub path: String,
+	/// Its branch, once it is in the trash and the chat has yet to be told.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub trashed_branch: Option<String>,
+}
+
+/// A work folder in the system's trash (`SessionHeader::trashed_worktree`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashedWorktree {
+	pub path: String,
+	pub branch: String,
 }
 
 /// A message parked for later (`SessionHeader::notes`).
@@ -367,6 +428,21 @@ impl Serialize for SessionHeader {
 		if let Some(v) = &self.committed_branch {
 			map.serialize_entry("committed_branch", v)?;
 		}
+		if let Some(v) = &self.pull_request {
+			map.serialize_entry("pull_request", v)?;
+		}
+		if let Some(v) = &self.trashed_worktree {
+			map.serialize_entry("trashed_worktree", v)?;
+		}
+		if let Some(v) = &self.made_worktree {
+			map.serialize_entry("made_worktree", v)?;
+		}
+		if !self.added_worktrees.is_empty() {
+			map.serialize_entry("added_worktrees", &self.added_worktrees)?;
+		}
+		if let Some(v) = &self.review {
+			map.serialize_entry("review", v)?;
+		}
 		if self.archived {
 			map.serialize_entry("archived", &true)?;
 		}
@@ -429,6 +505,16 @@ impl<'de> Deserialize<'de> for SessionHeader {
 			#[serde(default)]
 			committed_branch: Option<String>,
 			#[serde(default)]
+			pull_request: Option<PullRequestWork>,
+			#[serde(default)]
+			trashed_worktree: Option<TrashedWorktree>,
+			#[serde(default)]
+			review: Option<ReviewOf>,
+			#[serde(default)]
+			added_worktrees: Vec<AddedWorktree>,
+			#[serde(default)]
+			made_worktree: Option<String>,
+			#[serde(default)]
 			archived: bool,
 		}
 		let raw = Raw::deserialize(deserializer)?;
@@ -458,6 +544,11 @@ impl<'de> Deserialize<'de> for SessionHeader {
 			notes: raw.notes,
 			claude_code: raw.claude_code,
 			open_code: raw.open_code,
+			pull_request: raw.pull_request,
+			trashed_worktree: raw.trashed_worktree,
+			review: raw.review,
+			added_worktrees: raw.added_worktrees,
+			made_worktree: raw.made_worktree,
 			archived: raw.archived,
 		})
 	}
@@ -3381,6 +3472,11 @@ mod tests {
 			notes: Vec::new(),
 			claude_code: None,
 			open_code: None,
+			pull_request: None,
+			trashed_worktree: None,
+			review: None,
+			added_worktrees: Vec::new(),
+			made_worktree: None,
 			archived: false,
 		}
 	}

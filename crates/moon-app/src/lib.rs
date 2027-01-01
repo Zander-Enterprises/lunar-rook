@@ -315,6 +315,19 @@ pub(crate) mod tests {
 		let read = coder::coder_get_model_settings(&app).await.unwrap();
 		assert_eq!(read.job_models, Some(vec![job(&["a", "b"])]));
 
+		// The choice for reviews is written and read back by its name.
+		let review = JobModels {
+			job: ModelJob::Review,
+			..job(&["a"])
+		};
+		let mut chosen = read.clone();
+		chosen.job_models = Some(vec![review.clone()]);
+		coder::coder_set_model_settings(&app, chosen.clone()).await.unwrap();
+		let kept = coder::coder_get_model_settings(&app).await.unwrap();
+		assert_eq!(kept.job_models, Some(vec![review]));
+		chosen.job_models = read.job_models.clone();
+		coder::coder_set_model_settings(&app, chosen).await.unwrap();
+
 		coder::coder_delete_provider(&app, "a".into()).await.unwrap();
 		let read = coder::coder_get_model_settings(&app).await.unwrap();
 		assert_eq!(read.job_models, Some(vec![job(&["b"])]));

@@ -76,7 +76,7 @@ pub async fn restore_folders(registry: &WorkspaceRegistry, session: &WorkspaceSe
 				if !Utf8Path::new(&path).is_dir() {
 					tracing::warn!(path = %path, "skipping worktree folder whose checkout is gone from disk");
 					if let Err(err) = parent.host.git_worktree_forget(&path).await {
-						tracing::warn!(error = %err, path = %path, "git worktree prune failed for a vanished checkout");
+						tracing::warn!(error = %err, path = %path, "could not forget the worktree for a vanished checkout");
 					}
 					continue;
 				}

@@ -308,6 +308,13 @@ pub async fn coder_abort_subagent(app: &AppCore, subagent_id: String) -> Result<
 	Ok(app.coder.abort_subagent(&subagent_id))
 }
 
+/// The editor's report of the folders it has unsaved files in, which the
+/// clean-up of work folders leaves alone.
+pub async fn coder_set_unsaved_folders(app: &AppCore, folders: Vec<String>) -> Result<(), MoonError> {
+	app.coder.set_unsaved_folders(folders);
+	Ok(())
+}
+
 /// Resolve an in-flight `ask_user` prompt on the active folder's
 /// visible session with the user's structured per-question answers.
 /// `call_id` is the tool-call id the panel saw on the prompt's
@@ -1853,6 +1860,7 @@ crate::commands! {
 	coder_suggest_commit_message([app] message: String, picks: Option<Vec<GitPick>>),
 	coder_suggest_terminal_command([app] request: String, target_kind: String, cwd: String),
 	coder_abort([app]),
+	coder_set_unsaved_folders([app] folders: Vec<String>),
 	coder_stop_background([app] session_id: Option<String>),
 	coder_read_image([app] path: String),
 	coder_active_background_processes([app] session_id: String),

@@ -2456,7 +2456,7 @@ export type MemoryNote = { id: string; text: string; project: string | null };
 
 /** A kind of work an agent hands off (ADR 0150). Mirrors
  *  `moon_protocol::coder_models::ModelJob`. */
-export type ModelJob = 'coding' | 'research' | '3d' | 'images' | 'visuals';
+export type ModelJob = 'coding' | 'research' | '3d' | 'images' | 'visuals' | 'review';
 
 /** The models for one kind of work, the preferred one first. */
 export type JobModels = { job: ModelJob; models: SubagentModelPick[] };

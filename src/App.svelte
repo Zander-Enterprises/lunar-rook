@@ -143,6 +143,11 @@
 		void ipc.window.setTitle(title);
 	});
 
+	// The core must not trash a work folder that holds unsaved text.
+	$effect(() => {
+		workspace.reportUnsavedFolders();
+	});
+
 	onMount(() => {
 		void hydrate();
 		const onKey = async (event: KeyboardEvent) => {

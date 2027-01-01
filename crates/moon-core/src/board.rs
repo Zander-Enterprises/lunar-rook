@@ -71,6 +71,8 @@ pub struct Chat {
 	column: Option<IssueColumn>,
 	/// Rook started it by itself.
 	is_automatic: bool,
+	/// The owner pressed Start, which is their yes to its plan. It stays.
+	pub has_yes: bool,
 	has_failed: bool,
 	/// Its success was counted.
 	has_ended: bool,
@@ -407,6 +409,25 @@ impl Board {
 		self.saved.chats.get(key)
 	}
 
+	/// Notes the owner's yes to the plan of an issue's chat. True when it is new.
+	pub fn give_yes(&mut self, key: &str) -> bool {
+		let Some(chat) = self.saved.chats.get_mut(key).filter(|chat| !chat.has_yes) else {
+			return false;
+		};
+		chat.has_yes = true;
+		self.save();
+		true
+	}
+
+	/// Whether `session` works on an issue that the owner pressed Start on.
+	pub fn has_yes(&self, session: &str) -> bool {
+		self
+			.saved
+			.chats
+			.values()
+			.any(|chat| chat.session == session && chat.has_yes)
+	}
+
 	pub fn has_chats(&self) -> bool {
 		self.saved.chats.values().any(|chat| !chat.is_archived)
 	}
@@ -421,6 +442,7 @@ impl Board {
 			title: title.to_owned(),
 			follows: true,
 			is_automatic,
+			has_yes: !is_automatic,
 			..Chat::default()
 		};
 		self.saved.chats.insert(key.to_owned(), chat);

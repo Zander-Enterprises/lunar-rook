@@ -499,6 +499,21 @@ fn a_start_that_was_cut_off_is_still_known() {
 	assert_eq!(desk.board.open_chats().len(), 1);
 }
 
+#[test]
+fn the_owners_start_is_a_yes_that_stays() {
+	let mut desk = Desk::with(vec![issue(1, Todo), issue(2, Todo)]);
+	desk.starts(1, false);
+	desk.starts(2, true);
+	assert!(desk.board.has_yes("s1") && !desk.board.has_yes("s2"));
+	assert!(!desk.board.has_yes("a chat without an issue"));
+	assert!(!desk.board.give_yes(&key(1)), "nothing new");
+	assert!(desk.board.give_yes(&key(2)));
+	// Going on by itself later takes nothing back, nor does a restart.
+	desk.board.began(&key(1), true);
+	desk.restarts();
+	assert!(desk.board.has_yes("s1") && desk.board.has_yes("s2"));
+}
+
 // --- Starting by itself ---
 
 fn on(mut desk: Desk, limit: u8) -> Desk {

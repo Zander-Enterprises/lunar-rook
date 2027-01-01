@@ -107,12 +107,21 @@ async fn read(dir: &Utf8Path, chat: &SessionSummary) -> Arc<Progress> {
 impl CoderHandle {
 	/// What each recent or open chat of a folder is doing.
 	pub async fn session_facts_in(&self, folder: Option<&str>) -> Result<Vec<RookFacts>, CoderError> {
+		self.facts_in(folder, &HashSet::new()).await
+	}
+
+	/// The same, and of the chats `also` however old they are.
+	pub(super) async fn facts_in(
+		&self,
+		folder: Option<&str>,
+		also: &HashSet<String>,
+	) -> Result<Vec<RookFacts>, CoderError> {
 		let dir = self.sessions_dir_of(folder).await?;
 		let now = sessions::current_time_ms();
 		let mut found = Vec::new();
 		for chat in self.list_sessions_in(folder).await? {
 			let mounted = self.state.runtime_for_session(&chat.id).await.map(|(rt, _)| rt);
-			let is_old = now - chat.updated_at_ms > RECENT_MS;
+			let is_old = now - chat.updated_at_ms > RECENT_MS && !also.contains(&chat.id);
 			if chat.archived || (mounted.is_none() && is_old) {
 				continue;
 			}

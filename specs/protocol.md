@@ -67,9 +67,21 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 
 Shapes: [`crates/moon-protocol/src/review.rs`](../crates/moon-protocol/src/review.rs).
 
-### `issues.*` (ADR 0193)
+### `issues.*` (ADR 0193, 0197, 0198)
 
-- `issues_list() -> IssueList` — the issues of the project folders' `origin` repositories: all open ones, and those closed in the last 30 days. Never errors for a server's sake: a repository that can't be read carries `error`, and the others have their issues. `column` comes from the issue's state and its `status/…` label, which `labels` leaves out. `chat` is always `null` for now.
+A card is named by `repo#number`, where `repo` is the `id` of a repository: its server and name.
+
+- `issues_list({ whole }) -> IssueList` — the board: repositories, issues in board order, and whether Todo starts by itself. Reads what changed since the last time, unless that was less than 4 seconds ago. `whole` reads everything, also from a repository that is left alone after a failure. A repository that can't be read carries `error`, and its issues stay as they were last. `column` comes from the issue's state and its `status/…` label, which `labels` leaves out.
+- `issue_move({ request: { repo, number, column, spot, createLabels } }) -> IssueMove` — puts an issue in a column, on the server. `spot` is its place in Todo. `moved` carries the board afterwards. `needs_labels` names the status labels the repository lacks: nothing was changed, and the caller asks the owner before it calls again with `createLabels`.
+- `issue_start({ request: { repo, number, createLabels } }) -> IssueMove` — starts a chat on an issue, or goes on with the one it has.
+- `issues_starts({ isOn, limit }) -> IssueList` — whether Todo starts by itself, and how many at once (1 to 8). `starts.rests` says why nothing new starts.
+- `issue_read({ repo, number }) -> IssueText` — one issue with its text and comments.
+- `issue_create({ draft }) -> IssueMade` — `problem` says what went wrong after it was made, such as a label that was refused. It is not an error, because trying again would make a second one.
+- `issue_sort({ request })` (labels and milestone) and `issue_comment({ repo, number, body })` answer nothing. Read the issue again to see it.
+- `issue_edit({ request: { repo, number, was, now } }) -> IssueEdit` — saves title and description, unless they are no longer `was`. Then nothing is saved, and `changed` carries `theirs`.
+- `issue_options({ repo }) -> IssueOptions` — the repository's labels and open milestones.
+
+Canopy reaches the same board through `coder_board({ ask })` ([ADR 0199](decisions/0199-canopy-and-the-board.md)).
 
 Shapes: [`crates/moon-protocol/src/issues.rs`](../crates/moon-protocol/src/issues.rs).
 

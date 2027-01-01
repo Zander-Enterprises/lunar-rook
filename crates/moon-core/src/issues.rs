@@ -1,59 +1,150 @@
-//! The issues of a workspace's repositories, for the Issues board (ADR 0193).
+//! Reads and changes the issues of a workspace's repositories, for the Issues
+//! board (ADR 0193, 0197, 0198). What the board remembers is in `board.rs`.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::time::Duration as Wait;
 
 use camino::Utf8Path;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use moon_protocol::inbox::IssueLabel;
-use moon_protocol::issues::{IssueColumn, IssueList, IssueRepo, IssueRow};
+use moon_protocol::inbox::{ConversationComment, IssueLabel};
+use moon_protocol::issues::{
+	issue_key, IssueColumn, IssueDraft, IssueOptions, IssueRepo, IssueRow, IssueSortRequest, IssueText, IssueWords,
+};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::forge::{forgejo_get, is_plain_path, origin_of, ForgeKind, ForgeRemote, Origin};
+use crate::forge::{is_plain_path, origin_of, server_ask, Ask, ForgeKind, ForgeRemote, Origin};
 
 /// How long a closed issue stays in Done.
 const DONE_DAYS: i64 = 30;
-/// Forgejo gives at most 50 unless its owner allows more.
-const PAGE_SIZE: usize = 50;
 /// Stops a server that never sends a last page.
 const MAX_PAGES: usize = 200;
 /// How often a repository is read again when its issues change meanwhile.
 const MAX_READS: usize = 5;
 /// After this a repository is left out, so that it can't hold up the board.
 const DEADLINE: Wait = Wait::from_secs(30);
+/// The same for a look at what changed, which is small.
+const CHANGES_DEADLINE: Wait = Wait::from_secs(10);
+/// How far this PC's clock and the server's may be apart, when the server does
+/// not say its time.
+const CLOCK_SLACK_MINUTES: i64 = 10;
 
-/// The labels that put an open issue in a column. With several, the first wins:
-/// work that waits for the owner must not be hidden by an older label.
-const COLUMN_LABELS: [(&str, IssueColumn); 3] = [
-	("status/needs-you", IssueColumn::NeedsYou),
-	("status/working", IssueColumn::Working),
-	("status/todo", IssueColumn::Todo),
+/// A label that puts an open issue in a column.
+pub struct ColumnLabel {
+	pub name: &'static str,
+	column: IssueColumn,
+	color: &'static str,
+	about: &'static str,
+}
+
+impl ColumnLabel {
+	pub fn all() -> impl Iterator<Item = &'static ColumnLabel> {
+		COLUMN_LABELS.iter()
+	}
+}
+
+/// With several of them, the first wins: work that waits for the owner must not
+/// be hidden by an older label.
+static COLUMN_LABELS: [ColumnLabel; 3] = [
+	ColumnLabel {
+		name: "status/needs-you",
+		column: IssueColumn::NeedsYou,
+		color: "e8a33d",
+		about: "Waits for the owner's answer or merge",
+	},
+	ColumnLabel {
+		name: "status/working",
+		column: IssueColumn::Working,
+		color: "3fb950",
+		about: "A chat works on it",
+	},
+	ColumnLabel {
+		name: "status/todo",
+		column: IssueColumn::Todo,
+		color: "5b8def",
+		about: "Chosen to work on next",
+	},
 ];
+
+fn is_column_label(name: &str) -> bool {
+	COLUMN_LABELS.iter().any(|label| label.name == name)
+}
+
+// ---------------------------------------------------------------
+// What the server sends.
+// ---------------------------------------------------------------
 
 #[derive(Deserialize)]
 struct RawIssue {
 	number: u32,
 	title: String,
+	#[serde(default)]
+	body: Option<String>,
 	state: String,
 	#[serde(default)]
-	labels: Option<Vec<IssueLabel>>,
+	labels: Option<Vec<RawLabel>>,
 	milestone: Option<RawMilestone>,
 	#[serde(default)]
 	assignees: Option<Vec<RawUser>>,
 	#[serde(default)]
 	comments: u32,
+	user: Option<RawUser>,
+	created_at: Option<DateTime<Utc>>,
 	updated_at: DateTime<Utc>,
 	closed_at: Option<DateTime<Utc>>,
+	/// GitHub lists pull requests among the issues.
+	pull_request: Option<Value>,
+}
+
+#[derive(Deserialize, Clone)]
+struct RawLabel {
+	id: u64,
+	name: String,
+	#[serde(default)]
+	color: String,
 }
 
 #[derive(Deserialize)]
 struct RawMilestone {
+	/// Forgejo names a milestone by its id, GitHub by its number.
+	#[serde(default)]
+	id: u64,
+	#[serde(default)]
+	number: u64,
 	title: String,
 }
 
 #[derive(Deserialize)]
 struct RawUser {
 	login: String,
+}
+
+#[derive(Deserialize)]
+struct RawComment {
+	user: Option<RawUser>,
+	#[serde(default)]
+	body: Option<String>,
+	created_at: DateTime<Utc>,
+	html_url: String,
+}
+
+fn names(users: Option<Vec<RawUser>>) -> Vec<String> {
+	users.unwrap_or_default().into_iter().map(|user| user.login).collect()
+}
+
+/// Without the label that says the column.
+fn shown_labels(labels: Option<Vec<RawLabel>>) -> Vec<IssueLabel> {
+	labels
+		.unwrap_or_default()
+		.into_iter()
+		.filter(|label| !is_column_label(&label.name))
+		.map(|label| IssueLabel {
+			name: label.name,
+			color: label.color,
+		})
+		.collect()
 }
 
 impl RawIssue {
@@ -68,103 +159,137 @@ impl RawIssue {
 		let labels = self.labels.as_deref().unwrap_or_default();
 		COLUMN_LABELS
 			.iter()
-			.find(|(name, _)| labels.iter().any(|label| label.name == *name))
-			.map_or(IssueColumn::Backlog, |(_, column)| *column)
+			.find(|wanted| labels.iter().any(|label| label.name == wanted.name))
+			.map_or(IssueColumn::Backlog, |label| label.column)
 	}
 
-	fn into_row(self, repo: &str, web_base: &str) -> IssueRow {
-		let column = self.column();
-		let labels = self.labels.unwrap_or_default();
-		IssueRow {
+	fn into_issue(self, repo: &str, remote: &ForgeRemote) -> Issue {
+		let depends_on = depends_on(self.body.as_deref().unwrap_or_default(), repo, &remote.owner_repo);
+		let row = IssueRow {
 			repo: repo.to_owned(),
 			number: self.number,
-			url: format!("{web_base}/issues/{}", self.number),
+			url: format!("{}/issues/{}", remote.web_base, self.number),
+			column: self.column(),
 			title: self.title,
-			column,
 			chat: None,
-			// The column already says what these do.
-			labels: labels
-				.into_iter()
-				.filter(|label| COLUMN_LABELS.iter().all(|(name, _)| label.name != *name))
-				.collect(),
+			labels: shown_labels(self.labels),
 			milestone: self.milestone.map(|milestone| milestone.title),
-			assignees: self
-				.assignees
-				.unwrap_or_default()
-				.into_iter()
-				.map(|user| user.login)
-				.collect(),
+			assignees: names(self.assignees),
 			comment_count: self.comments,
-			updated_at: self.updated_at.to_rfc3339_opts(SecondsFormat::Secs, true),
+			updated_at: time_text(self.updated_at),
+			waits_for: Vec::new(),
+		};
+		Issue { row, depends_on }
+	}
+}
+
+fn time_text(time: DateTime<Utc>) -> String {
+	time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+/// The issues named under "Depends on", as the board names them. It can be a
+/// heading or a line that starts with the words.
+fn depends_on(body: &str, repo: &str, owner_repo: &str) -> Vec<String> {
+	let server = repo.strip_suffix(owner_repo).unwrap_or_default();
+	let mut is_under_heading = false;
+	let mut found = Vec::new();
+	for line in body.lines() {
+		let words = line.trim_start_matches(['#', '*', '_', '-', ' ', '\t']).to_lowercase();
+		let starts_it = words.starts_with("depends on");
+		if line.trim_start().starts_with('#') && !starts_it && line.trim_start().trim_start_matches('#').starts_with(' ') {
+			is_under_heading = false;
+			continue;
+		}
+		if starts_it {
+			is_under_heading = line.trim_start().starts_with('#');
+		}
+		if !starts_it && !is_under_heading {
+			continue;
+		}
+		for (name, number) in references(line) {
+			let key = match name {
+				"" => issue_key(repo, number),
+				other => issue_key(&format!("{server}{other}"), number),
+			};
+			if !found.contains(&key) {
+				found.push(key);
+			}
 		}
 	}
+	found
 }
 
-/// A repository of the workspace, and how to read it or why we can't.
-struct Project {
-	/// Its name on the board, where no two are the same, and its folder.
-	shown: IssueRepo,
-	source: Result<ForgeRemote, String>,
-}
-
-/// Read the `origin` of each project folder, each repository once.
-pub async fn list(folders: Vec<String>) -> Result<IssueList, String> {
-	let projects = tokio::task::spawn_blocking(move || projects_of(folders, origin_of))
-		.await
-		.map_err(|err| format!("looking for the workspace's repositories stopped: {err}"))?;
-	let oldest_done = Utc::now() - Duration::days(DONE_DAYS);
-
-	// All at once. Together they take as long as the slowest.
-	let reads: Vec<_> = projects
-		.into_iter()
-		.map(|project| {
-			(
-				project.shown.clone(),
-				tokio::spawn(read_project(project, oldest_done, DEADLINE)),
-			)
+/// `#12` and `owner/name#12` in a line, as the name before and the number.
+fn references(line: &str) -> Vec<(&str, u32)> {
+	line
+		.match_indices('#')
+		.filter_map(|(at, _)| {
+			let digits = &line[at + 1..];
+			let end = digits
+				.find(|character: char| !character.is_ascii_digit())
+				.unwrap_or(digits.len());
+			let number = digits[..end].parse().ok()?;
+			let start = line[..at]
+				.rfind(|character: char| !(character.is_ascii_alphanumeric() || "-_./".contains(character)))
+				.map_or(0, |before| {
+					before + line[before..].chars().next().map_or(1, char::len_utf8)
+				});
+			let name = &line[start..at];
+			(name.is_empty() || is_repo_path(name)).then_some((name, number))
 		})
-		.collect();
-	let mut list = IssueList::default();
-	for (shown, read) in reads {
-		let (repo, issues) = read
-			.await
-			.unwrap_or_else(|err| (failed(shown, format!("reading it stopped: {err}")), Vec::new()));
-		list.repos.push(repo);
-		list.issues.extend(issues);
-	}
-	list
-		.issues
-		.sort_by(|first, second| second.updated_at.cmp(&first.updated_at));
-	Ok(list)
+		.collect()
 }
 
-fn failed(shown: IssueRepo, reason: String) -> IssueRepo {
-	IssueRepo {
-		error: Some(reason),
-		..shown
+// ---------------------------------------------------------------
+// The workspace's repositories.
+// ---------------------------------------------------------------
+
+/// An issue as the board keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+	pub row: IssueRow,
+	/// Keys of the issues it names as needed first, open or not.
+	pub depends_on: Vec<String>,
+}
+
+/// A repository of the workspace, and how to reach it or why we can't.
+#[derive(Debug, Clone)]
+pub struct Project {
+	pub shown: IssueRepo,
+	pub source: Result<ForgeRemote, String>,
+}
+
+impl Project {
+	/// GitHub counts requests, so its repositories are read less often.
+	pub fn is_counted(&self) -> bool {
+		self
+			.source
+			.as_ref()
+			.is_ok_and(|remote| remote.kind == ForgeKind::GitHub)
 	}
+}
+
+/// The `origin` of each project folder, each repository once.
+pub async fn projects(folders: Vec<String>) -> Result<Vec<Project>, String> {
+	tokio::task::spawn_blocking(move || projects_of(folders, origin_of))
+		.await
+		.map_err(|err| format!("looking for the workspace's repositories stopped: {err}"))
 }
 
 fn projects_of(folders: Vec<String>, origin_of: impl Fn(&Utf8Path) -> Option<Origin>) -> Vec<Project> {
 	let mut seen = HashSet::new();
-	let mut names = HashSet::new();
 	let mut projects = Vec::new();
 	for folder_path in folders {
 		let Some(origin) = origin_of(Utf8Path::new(&folder_path)) else {
 			continue;
 		};
-		let (host, owner_repo, source) = source_of(origin, &folder_path);
-		if !seen.insert((host.clone(), owner_repo.to_lowercase())) {
+		let (id, name, source) = source_of(origin, &folder_path);
+		if !seen.insert(id.to_lowercase()) {
 			continue;
 		}
-		// Two servers can have a repository of the same name.
-		let repo = if names.insert(owner_repo.clone()) {
-			owner_repo
-		} else {
-			format!("{host}/{owner_repo}")
-		};
 		let shown = IssueRepo {
-			repo,
+			id,
+			name,
 			folder_path,
 			error: None,
 		};
@@ -173,35 +298,36 @@ fn projects_of(folders: Vec<String>, origin_of: impl Fn(&Utf8Path) -> Option<Ori
 	projects
 }
 
-/// The server, the repository, and how to read it.
+/// The repository's id and name, and how to reach it.
 fn source_of(origin: Origin, folder_path: &str) -> (String, String, Result<ForgeRemote, String>) {
 	let no_repository = || Err("The address of its origin does not name a repository.".to_owned());
-	let remote = match origin {
+	match origin {
 		// It has no name of its own that we can show.
 		Origin::Unreadable => {
 			let reason = "Rook can't read the address of its origin.".to_owned();
-			return ("this PC".to_owned(), folder_path.to_owned(), Err(reason));
-		}
-		Origin::Unknown { host, owner_repo } if !is_repo_path(&owner_repo) => {
-			return (host, owner_repo, no_repository());
+			(folder_path.to_owned(), folder_path.to_owned(), Err(reason))
 		}
 		Origin::Unknown { host, owner_repo } => {
-			let reason = format!(
-				"Rook has no login for {host}. For a Forgejo server, put its address in ~/.config/forgejo/url and an access token in ~/.config/forgejo/token, and let only your own user change or read them."
-			);
-			return (host, owner_repo, Err(reason));
+			let source = if is_repo_path(&owner_repo) {
+				Err(format!(
+					"Rook has no login for {host}. For a Forgejo server, put its address in ~/.config/forgejo/url and an access token in ~/.config/forgejo/token, and let only your own user change or read them."
+				))
+			} else {
+				no_repository()
+			};
+			(format!("{host}/{owner_repo}"), owner_repo, source)
 		}
-		Origin::Known(remote) => remote,
-	};
-	let (host, owner_repo) = (remote.host.clone(), remote.owner_repo.clone());
-	let source = if remote.kind == ForgeKind::GitHub {
-		Err("The board does not show issues on GitHub yet.".to_owned())
-	} else if !is_repo_path(&owner_repo) {
-		no_repository()
-	} else {
-		Ok(remote)
-	};
-	(host, owner_repo, source)
+		Origin::Known(remote) => {
+			let id = remote.web_base.trim_start_matches("https://").to_owned();
+			let name = remote.owner_repo.clone();
+			let source = if is_repo_path(&name) {
+				Ok(remote)
+			} else {
+				no_repository()
+			};
+			(id, name, source)
+		}
+	}
 }
 
 /// `owner/name` and nothing else.
@@ -209,54 +335,88 @@ fn is_repo_path(path: &str) -> bool {
 	is_plain_path(path) && path.split('/').count() == 2
 }
 
-async fn read_project(project: Project, oldest_done: DateTime<Utc>, deadline: Wait) -> (IssueRepo, Vec<IssueRow>) {
-	let Project { shown, source } = project;
-	let remote = match source {
-		Ok(remote) => remote,
-		Err(reason) => return (failed(shown, reason), Vec::new()),
-	};
-	match tokio::time::timeout(deadline, read_repo(&remote, oldest_done)).await {
-		Ok(Ok(issues)) => {
-			let rows = issues
-				.into_iter()
-				.map(|issue| issue.into_row(&shown.repo, &remote.web_base))
-				.collect();
-			(shown, rows)
-		}
-		Ok(Err(reason)) => (failed(shown, reason), Vec::new()),
-		Err(_) => {
-			let reason = format!("{} took longer than {} seconds.", remote.host, deadline.as_secs());
-			(failed(shown, reason), Vec::new())
-		}
-	}
+// ---------------------------------------------------------------
+// Reading.
+// ---------------------------------------------------------------
+
+/// What was read of a repository, and from when to ask for changes.
+#[derive(Debug)]
+pub struct Reading {
+	pub issues: Vec<Issue>,
+	pub mark: DateTime<Utc>,
 }
 
-/// The open issues and those closed since `oldest_done`.
+/// Everything on the board, or with `since` only what changed from then on.
+pub async fn read(project: &Project, since: Option<DateTime<Utc>>) -> Result<Reading, String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	let deadline = since.map_or(DEADLINE, |_| CHANGES_DEADLINE);
+	let oldest_done = Utc::now() - Duration::days(DONE_DAYS);
+	within(deadline, remote, async {
+		let (issues, asked_at) = match since {
+			Some(since) => read_changes(remote, since).await?,
+			None => read_all(remote, oldest_done).await?,
+		};
+		let mark = mark_of(&issues, since, asked_at);
+		let issues = issues
+			.into_iter()
+			.filter(|issue| issue.pull_request.is_none())
+			.filter(|issue| issue.is_open() || issue.closed_at.is_some_and(|closed| closed >= oldest_done))
+			.map(|issue| issue.into_issue(&project.shown.id, remote))
+			.collect();
+		Ok(Reading { issues, mark })
+	})
+	.await
+}
+
+async fn within<Done>(
+	deadline: Wait,
+	remote: &ForgeRemote,
+	work: impl Future<Output = Result<Done, String>>,
+) -> Result<Done, String> {
+	tokio::time::timeout(deadline, work).await.unwrap_or_else(|_| {
+		Err(format!(
+			"{} took longer than {} seconds.",
+			remote.host,
+			deadline.as_secs()
+		))
+	})
+}
+
+/// The last change that was seen, but never later than the first answer: an
+/// issue can change after its page was read, and before a later page was.
+fn mark_of(issues: &[RawIssue], since: Option<DateTime<Utc>>, asked_at: Option<DateTime<Utc>>) -> DateTime<Utc> {
+	let limit = asked_at.unwrap_or_else(|| Utc::now() - Duration::minutes(CLOCK_SLACK_MINUTES));
+	let seen = issues.iter().map(|issue| issue.updated_at).max();
+	let mark = seen.or(since).map_or(limit, |seen| seen.min(limit));
+	since.map_or(mark, |since| mark.max(since))
+}
+
+type Listing<Row> = (Vec<Row>, Option<DateTime<Utc>>);
+
+/// Everything that changed at `since` or later. An issue that changes while we
+/// read only moves others to a later page, so once is enough.
+async fn read_changes(remote: &ForgeRemote, since: DateTime<Utc>) -> Result<Listing<RawIssue>, String> {
+	read_issues(remote, &format!("state=all&since={}", time_text(since))).await
+}
+
+/// The open issues and the closed ones that changed since `oldest_done`.
 ///
 /// An issue that closes while we read moves the later ones up a page, past the
 /// one we ask for next. So we read again until nothing new turns up.
-async fn read_repo(remote: &ForgeRemote, oldest_done: DateTime<Utc>) -> Result<Vec<RawIssue>, String> {
+async fn read_all(remote: &ForgeRemote, oldest_done: DateTime<Utc>) -> Result<Listing<RawIssue>, String> {
 	// `since` goes by the last change, which is never before the closing.
-	let closed = format!(
-		"state=closed&sort=oldest&since={}",
-		oldest_done.to_rfc3339_opts(SecondsFormat::Secs, true)
-	);
+	let closed = format!("state=closed&since={}", time_text(oldest_done));
 	let mut found = HashMap::new();
+	let mut asked_at = None;
 	for _ in 0..MAX_READS {
-		let (open, closed) = tokio::try_join!(
-			read_pages(remote, "state=open&sort=oldest", MAX_PAGES),
-			read_pages(remote, &closed, MAX_PAGES)
-		)?;
+		let ((open, at), (closed, _)) = tokio::try_join!(read_issues(remote, "state=open"), read_issues(remote, &closed))?;
+		// What changed after the last round can be missed only by that round.
+		asked_at = at;
 		if !keep_latest(&mut found, open.into_iter().chain(closed)) {
 			break;
 		}
 	}
-	Ok(
-		found
-			.into_values()
-			.filter(|issue| issue.is_open() || issue.closed_at.is_some_and(|closed| closed >= oldest_done))
-			.collect(),
-	)
+	Ok((found.into_values().collect(), asked_at))
 }
 
 /// Adds what was read, and says whether any issue is new. Of an issue that was
@@ -274,332 +434,377 @@ fn keep_latest(found: &mut HashMap<u32, RawIssue>, read: impl Iterator<Item = Ra
 	found.len() > before
 }
 
-/// Every page of a listing. A server can give fewer than we ask for, so only a
-/// page shorter than the first, or an empty one, is the last.
-async fn read_pages(remote: &ForgeRemote, query: &str, max_pages: usize) -> Result<Vec<RawIssue>, String> {
-	let mut issues: Vec<RawIssue> = Vec::new();
+async fn read_issues(remote: &ForgeRemote, query: &str) -> Result<Listing<RawIssue>, String> {
+	// Oldest first, so that an issue made while we read lands on the last page.
+	let order = match remote.kind {
+		ForgeKind::Forgejo => "type=issues&sort=oldest",
+		ForgeKind::GitHub => "sort=created&direction=asc",
+	};
+	read_pages(remote, &format!("issues?{order}&{query}"), MAX_PAGES).await
+}
+
+/// Every page of one of the repository's listings, and when the server gave the
+/// first. Most servers say how many rows there are. A server can give fewer
+/// than we ask for, so without that only a page shorter than the first, or an
+/// empty one, is the last.
+async fn read_pages<Row: DeserializeOwned>(
+	remote: &ForgeRemote,
+	listing: &str,
+	max_pages: usize,
+) -> Result<Listing<Row>, String> {
+	let mut rows: Vec<Row> = Vec::new();
 	let mut first_length = 0;
+	let mut asked_at = None;
+	let sign = if listing.contains('?') { '&' } else { '?' };
+	// The most each gives. A Forgejo's owner can set another number.
+	let size = match remote.kind {
+		ForgeKind::Forgejo => "limit=50",
+		ForgeKind::GitHub => "per_page=100",
+	};
 	for page in 1..=max_pages {
-		let path = format!(
-			"/repos/{}/issues?type=issues&limit={PAGE_SIZE}&page={page}&{query}",
-			remote.owner_repo
-		);
-		let answer = forgejo_get(remote, &path).await?;
-		let rows: Option<Vec<RawIssue>> =
-			serde_json::from_value(answer).map_err(|err| format!("{} sent issues Rook can't read: {err}", remote.host))?;
-		let rows = rows.unwrap_or_default();
-		let length = rows.len();
-		issues.extend(rows);
+		let path = format!("/repos/{}/{listing}{sign}{size}&page={page}", remote.owner_repo);
+		let answer = server_ask(remote, &path, Ask::Get).await?;
+		let more: Option<Vec<Row>> = read_json(remote, answer.value)?;
+		let more = more.unwrap_or_default();
+		let length = more.len();
+		rows.extend(more);
 		if page == 1 {
-			first_length = length;
+			(first_length, asked_at) = (length, answer.given_at);
 		}
-		if length == 0 || length < first_length {
-			return Ok(issues);
+		let has_all = answer.total.is_some_and(|total| rows.len() >= total);
+		if has_all || length == 0 || length < first_length {
+			return Ok((rows, asked_at));
 		}
 	}
 	Err(format!(
-		"{} has more issues than Rook reads ({} so far)",
+		"{} has more than Rook reads ({} so far)",
 		remote.owner_repo,
-		issues.len()
+		rows.len()
 	))
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::forge::testing::{answer, remote_on, serve, serve_with};
+fn read_json<Wanted: DeserializeOwned>(remote: &ForgeRemote, value: Value) -> Result<Wanted, String> {
+	serde_json::from_value(value).map_err(|err| format!("{} sent something Rook can't read: {err}", remote.host))
+}
 
-	fn raw(number: u32, state: &str, labels: &[&str], closed_at: Option<&str>) -> serde_json::Value {
-		let labels: Vec<_> = labels
-			.iter()
-			.map(|name| serde_json::json!({ "name": name, "color": "ff0000" }))
-			.collect();
-		serde_json::json!({
-			"number": number,
-			"title": format!("Issue {number}"),
-			"state": state,
-			"labels": labels,
-			"milestone": null,
-			"assignees": null,
-			"comments": 2,
-			"updated_at": "2026-12-31T19:00:00-05:00",
-			"closed_at": closed_at,
-		})
+fn issue_path(remote: &ForgeRemote, number: u32) -> String {
+	format!("/repos/{}/issues/{number}", remote.owner_repo)
+}
+
+/// The issue as it is on the server now. Never a pull request.
+async fn read_one(remote: &ForgeRemote, number: u32) -> Result<RawIssue, String> {
+	let answer = server_ask(remote, &issue_path(remote, number), Ask::Get).await?;
+	let issue: RawIssue = read_json(remote, answer.value)?;
+	if issue.pull_request.is_some() {
+		return Err(format!("#{number} is a pull request."));
 	}
+	Ok(issue)
+}
 
-	fn column(state: &str, labels: &[&str]) -> IssueColumn {
-		serde_json::from_value::<RawIssue>(raw(1, state, labels, None))
-			.unwrap()
-			.column()
-	}
-
-	fn page(rows: &[serde_json::Value]) -> String {
-		answer("200 OK", "", &serde_json::Value::from(rows.to_vec()).to_string())
-	}
-
-	#[test]
-	fn an_open_issue_without_a_status_is_in_the_backlog() {
-		assert_eq!(column("open", &[]), IssueColumn::Backlog);
-		assert_eq!(column("open", &["bug", "todo", "status/other"]), IssueColumn::Backlog);
-	}
-
-	#[test]
-	fn a_status_label_gives_the_column_and_closing_wins() {
-		assert_eq!(column("open", &["bug", "status/todo"]), IssueColumn::Todo);
-		assert_eq!(column("open", &["status/working"]), IssueColumn::Working);
-		assert_eq!(column("open", &["status/needs-you"]), IssueColumn::NeedsYou);
-		assert_eq!(column("closed", &["status/working"]), IssueColumn::Done);
-		assert_eq!(
-			column("open", &["status/todo", "status/working", "status/needs-you"]),
-			IssueColumn::NeedsYou
-		);
-	}
-
-	#[test]
-	fn a_row_leaves_out_the_status_label_and_gives_times_in_utc() {
-		let issue: RawIssue = serde_json::from_value(raw(7, "open", &["bug", "status/todo"], None)).unwrap();
-		let row = issue.into_row("team/app", "https://git.example.com/git/team/app");
-		assert_eq!(row.url, "https://git.example.com/git/team/app/issues/7");
-		assert_eq!(row.updated_at, "2027-01-01T00:00:00Z");
-		let labels: Vec<_> = row.labels.iter().map(|label| label.name.as_str()).collect();
-		assert_eq!(labels, ["bug"]);
-	}
-
-	fn issue(number: u32, state: &str, updated_at: &str) -> RawIssue {
-		let mut issue: RawIssue = serde_json::from_value(raw(number, state, &[], None)).unwrap();
-		issue.updated_at = updated_at.parse().unwrap();
-		issue
-	}
-
-	#[test]
-	fn the_later_state_of_an_issue_stays() {
-		let (early, late) = ("2026-12-31T10:00:00Z", "2026-12-31T11:00:00Z");
-		let mut found = HashMap::new();
-		assert!(keep_latest(
-			&mut found,
-			[issue(1, "closed", late), issue(1, "open", early)].into_iter()
-		));
-		assert!(!found[&1].is_open());
-		assert!(!keep_latest(&mut found, [issue(1, "open", late)].into_iter()));
-		assert!(found[&1].is_open());
-		assert!(keep_latest(&mut found, [issue(2, "open", early)].into_iter()));
-	}
-
-	#[tokio::test]
-	async fn a_repository_that_never_rests_is_shown_as_far_as_it_was_read() {
-		let mut newest = 0;
-		let (root, asked) = serve_with(MAX_READS * 3, move |request| match wanted(request) {
-			(true, 1) => {
-				newest += 1;
-				page(&[raw(newest, "open", &[], None)])
-			}
-			_ => page(&[]),
-		})
-		.await;
-		let issues = read_repo(&remote_on(&root), Utc::now()).await.unwrap();
-		assert_eq!(issues.len(), MAX_READS);
-		assert_eq!(asked.await.unwrap().len(), MAX_READS * 3);
-	}
-
-	/// The listing a request asks for: its state and page.
-	fn wanted(request: &str) -> (bool, u32) {
-		let page = request.split("page=").nth(1).unwrap().split('&').next().unwrap();
-		(request.contains("state=open"), page.parse().unwrap())
-	}
-
-	#[tokio::test]
-	async fn an_issue_that_slips_past_a_page_is_found_by_reading_again() {
-		let closed_at = Some("2026-12-31T00:00:00Z");
-		let row = |number| raw(number, "open", &[], None);
-		let mut first_pages = 0;
-		// While the first page was read, #1 closed and #3 moved up to it.
-		let (root, _asked) = serve_with(12, move |request| {
-			let (is_open, number) = wanted(request);
-			first_pages += usize::from(is_open && number == 1);
-			match (is_open, number) {
-				(true, 1) if first_pages == 1 => page(&[row(1), row(2)]),
-				(true, 1) => page(&[row(2), row(3)]),
-				(true, 2) => page(&[row(4)]),
-				(false, 1) => page(&[
-					raw(1, "closed", &[], closed_at),
-					// Closed long ago, and only commented on lately.
-					raw(5, "closed", &[], Some("2026-11-30T23:59:59Z")),
-				]),
-				_ => page(&[]),
-			}
-		})
-		.await;
-		let oldest_done = "2026-12-01T00:00:00Z".parse().unwrap();
-		let issues = read_repo(&remote_on(&root), oldest_done).await.unwrap();
-		let mut shown: Vec<_> = issues.iter().map(|issue| (issue.number, issue.is_open())).collect();
-		shown.sort_unstable();
-		assert_eq!(shown, [(1, false), (2, true), (3, true), (4, true)]);
-	}
-
-	#[test]
-	fn only_owner_and_name_can_become_part_of_an_address() {
-		assert!(is_repo_path("team/app"));
-		assert!(is_repo_path("Team-1/my_app.rs"));
-		for path in [
-			"app",
-			"a/b/c",
-			"../app",
-			"team/..",
-			"team/",
-			"team/app?x=1",
-			"team/a%2Fb",
-			"",
-		] {
-			assert!(!is_repo_path(path), "{path}");
-		}
-	}
-
-	#[test]
-	fn each_repository_is_listed_once_and_says_why_it_is_missing() {
-		let origin = |folder: &Utf8Path| {
-			let on = |root: &str, repo: &str| {
-				let mut remote = remote_on(root);
-				remote.host = root.to_owned();
-				remote.owner_repo = repo.to_owned();
-				Some(Origin::Known(remote))
-			};
-			match folder.as_str() {
-				"/app" | "/app-again" => on("one", "team/app"),
-				"/other-server" => on("two", "team/app"),
-				"/odd" => on("one", "team/group/app"),
-				"/unknown-odd" => Some(Origin::Unknown {
-					host: "git.example.org".into(),
-					owner_repo: "app".into(),
-				}),
-				"/unreadable" | "/unreadable-too" => Some(Origin::Unreadable),
-				"/github" => {
-					let mut remote = remote_on("https://github.com");
-					remote.kind = ForgeKind::GitHub;
-					remote.owner_repo = "team/hub".into();
-					Some(Origin::Known(remote))
-				}
-				"/unknown" => Some(Origin::Unknown {
-					host: "git.example.org".into(),
-					owner_repo: "team/site".into(),
-				}),
-				_ => None,
-			}
+pub async fn read_text(project: &Project, number: u32) -> Result<IssueText, String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	within(DEADLINE, remote, async {
+		let issue = read_one(remote, number).await?;
+		let (comments, _) = match issue.comments {
+			0 => Default::default(),
+			_ => read_pages::<RawComment>(remote, &format!("issues/{number}/comments"), MAX_PAGES).await?,
 		};
-		let folders = [
-			"/app",
-			"/app-again",
-			"/other-server",
-			"/unknown",
-			"/no-remote",
-			"/odd",
-			"/unknown-odd",
-			"/unreadable",
-			"/unreadable-too",
-			"/github",
-		];
-		let projects = projects_of(folders.map(str::to_owned).to_vec(), origin);
-		let found: Vec<_> = projects
-			.iter()
-			.map(|project| (project.shown.repo.as_str(), project.source.is_ok()))
-			.collect();
-		assert_eq!(
-			found,
-			[
-				("team/app", true),
-				("two/team/app", true),
-				("team/site", false),
-				("team/group/app", false),
-				("app", false),
-				("/unreadable", false),
-				("/unreadable-too", false),
-				("team/hub", false),
-			]
-		);
-		let reason = projects[2].source.as_ref().unwrap_err();
-		assert!(
-			reason.contains("git.example.org") && reason.contains("~/.config/forgejo/token"),
-			"{reason}"
-		);
-	}
-
-	#[tokio::test]
-	async fn every_page_is_read_even_when_the_server_gives_fewer_than_asked() {
-		let rows: Vec<_> = (1..=5).map(|number| raw(number, "open", &[], None)).collect();
-		let (root, asked) = serve(vec![page(&rows[0..2]), page(&rows[2..4]), page(&rows[4..])]).await;
-		let issues = read_pages(&remote_on(&root), "state=open", 9).await.unwrap();
-		assert_eq!(
-			issues.iter().map(|issue| issue.number).collect::<Vec<_>>(),
-			[1, 2, 3, 4, 5]
-		);
-		let asked = asked.await.unwrap();
-		assert!(asked[2].starts_with("GET /api/v1/repos/team/app/issues?type=issues&limit=50&page=3&state=open "));
-	}
-
-	#[tokio::test]
-	async fn full_pages_end_with_an_empty_one_or_null() {
-		for last in ["[]", "null"] {
-			let (root, _asked) = serve(vec![page(&[raw(1, "open", &[], None)]), answer("200 OK", "", last)]).await;
-			assert_eq!(read_pages(&remote_on(&root), "", 9).await.unwrap().len(), 1);
-		}
-	}
-
-	#[tokio::test]
-	async fn a_server_that_never_ends_or_sends_nonsense_is_an_error() {
-		let full = page(&[raw(1, "open", &[], None)]);
-		let (root, _asked) = serve(vec![full.clone(), full]).await;
-		let err = read_pages(&remote_on(&root), "", 2).await.err().unwrap();
-		assert!(err.contains("more issues than Rook reads"), "{err}");
-
-		let (root, _asked) = serve(vec![answer("200 OK", "", r#"[{"number":"one"}]"#)]).await;
-		let err = read_pages(&remote_on(&root), "", 2).await.err().unwrap();
-		assert!(err.contains("can't read"), "{err}");
-	}
-
-	fn project(source: Result<ForgeRemote, String>) -> Project {
-		let shown = IssueRepo {
-			repo: "team/app".into(),
-			folder_path: "/app".into(),
-			error: None,
-		};
-		Project { shown, source }
-	}
-
-	#[tokio::test]
-	async fn a_failed_page_fails_the_repository_rather_than_hiding_issues() {
-		let (root, _asked) = serve_with(4, |request| match wanted(request) {
-			(true, 1) => page(&[raw(1, "open", &[], None)]),
-			(true, _) => answer("500 Oops", "", r#"{"message":"down"}"#),
-			_ => page(&[]),
+		Ok(IssueText {
+			repo: project.shown.id.clone(),
+			number,
+			url: format!("{}/issues/{number}", remote.web_base),
+			open: issue.is_open(),
+			author: issue.user.map(|user| user.login),
+			created_at: issue.created_at.map(time_text).unwrap_or_default(),
+			labels: shown_labels(issue.labels),
+			milestone: issue.milestone.map(|milestone| milestone.title),
+			assignees: names(issue.assignees),
+			words: IssueWords {
+				title: issue.title,
+				body: plain_lines(issue.body),
+			},
+			comments: comments.into_iter().map(comment_of).collect(),
 		})
-		.await;
-		let (repo, issues) = read_project(project(Ok(remote_on(&root))), Utc::now(), DEADLINE).await;
-		assert!(issues.is_empty());
-		assert_eq!(repo.error.as_deref(), Some("git.example.com returned 500: down"));
-	}
+	})
+	.await
+}
 
-	#[tokio::test]
-	async fn a_repository_that_cannot_be_read_or_is_slow_says_so() {
-		let (repo, _) = read_project(project(Err("no login".into())), Utc::now(), DEADLINE).await;
-		assert_eq!(repo.error.as_deref(), Some("no login"));
-
-		// It takes the connection and never answers.
-		let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-		let root = format!("http://{}", silent.local_addr().unwrap());
-		let read = read_project(project(Ok(remote_on(&root))), Utc::now(), Wait::from_millis(50));
-		let (repo, issues) = read.await;
-		assert!(issues.is_empty());
-		assert!(repo.error.unwrap().contains("took longer"));
-	}
-
-	#[tokio::test]
-	async fn the_list_names_a_repository_it_has_no_login_for() {
-		let folder = tempfile::tempdir().unwrap();
-		std::fs::create_dir(folder.path().join(".git")).unwrap();
-		let config = "[remote \"origin\"]\n\turl = git@nowhere.invalid:team/app.git\n";
-		std::fs::write(folder.path().join(".git/config"), config).unwrap();
-		let list = list(vec![folder.path().to_str().unwrap().to_owned()]).await.unwrap();
-		assert_eq!(list.repos[0].repo, "team/app");
-		assert!(list.repos[0].error.as_ref().unwrap().contains("nowhere.invalid"));
-		assert!(list.issues.is_empty());
+fn comment_of(comment: RawComment) -> ConversationComment {
+	ConversationComment {
+		author: comment.user.map(|user| user.login),
+		body: comment.body.unwrap_or_default(),
+		created_at: time_text(comment.created_at),
+		url: comment.html_url,
+		review: None,
 	}
 }
+
+/// Text written on a website has `\r\n` line ends, and a text field has not.
+/// Left as they are, every issue would look changed.
+fn plain_lines(body: Option<String>) -> String {
+	body.unwrap_or_default().replace("\r\n", "\n")
+}
+
+/// The labels and open milestones of a repository.
+pub async fn options(project: &Project) -> Result<IssueOptions, String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	within(DEADLINE, remote, async {
+		let ((labels, _), milestones) = tokio::try_join!(
+			read_pages::<RawLabel>(remote, "labels", MAX_PAGES),
+			read_milestones(remote)
+		)?;
+		Ok(IssueOptions {
+			labels: shown_labels(Some(labels)),
+			milestones: milestones.into_iter().map(|milestone| milestone.title).collect(),
+		})
+	})
+	.await
+}
+
+async fn read_milestones(remote: &ForgeRemote) -> Result<Vec<RawMilestone>, String> {
+	Ok(read_pages(remote, "milestones?state=open", MAX_PAGES).await?.0)
+}
+
+// ---------------------------------------------------------------
+// Changing. Each function returns what the server has afterwards.
+// ---------------------------------------------------------------
+
+/// The column labels that the repository lacks.
+pub async fn missing_labels(project: &Project) -> Result<Vec<&'static ColumnLabel>, String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	within(DEADLINE, remote, async {
+		let (known, _) = read_pages::<RawLabel>(remote, "labels", MAX_PAGES).await?;
+		Ok(
+			COLUMN_LABELS
+				.iter()
+				.filter(|label| known.iter().all(|known| known.name != label.name))
+				.collect(),
+		)
+	})
+	.await
+}
+
+pub async fn create_labels(project: &Project, missing: &[&ColumnLabel]) -> Result<(), String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	let path = format!("/repos/{}/labels", remote.owner_repo);
+	for label in missing {
+		let mut text = json!({ "name": label.name, "color": label.color, "description": label.about });
+		// Forgejo then allows an issue only one of them.
+		if remote.kind == ForgeKind::Forgejo {
+			text["exclusive"] = true.into();
+		}
+		server_ask(remote, &path, Ask::Post(&text)).await?;
+	}
+	Ok(())
+}
+
+/// The issue as the board shows it.
+pub async fn look(project: &Project, number: u32) -> Result<Issue, String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	within(DEADLINE, remote, async {
+		Ok(read_one(remote, number).await?.into_issue(&project.shown.id, remote))
+	})
+	.await
+}
+
+/// Put an issue in a column. The labels this needs must be there. A closed one
+/// is left as it is unless the owner wants it `reopened`.
+pub async fn move_to(project: &Project, number: u32, column: IssueColumn, reopened: bool) -> Result<Issue, String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	within(DEADLINE, remote, async {
+		let issue = read_one(remote, number).await?;
+		if !issue.is_open() && !reopened {
+			return Ok(issue.into_issue(&project.shown.id, remote));
+		}
+		if column == IssueColumn::Done {
+			set_state(remote, number, "closed").await?;
+		} else {
+			let was_open = issue.is_open();
+			set_column_label(remote, number, issue.labels.unwrap_or_default(), column).await?;
+			if !was_open {
+				set_state(remote, number, "open").await?;
+			}
+		}
+		Ok(read_one(remote, number).await?.into_issue(&project.shown.id, remote))
+	})
+	.await
+}
+
+/// Adds the column's label first, so that a failure halfway leaves the issue
+/// somewhere. The others go one at a time: sending the whole set would undo a
+/// label that someone else just added.
+async fn set_column_label(
+	remote: &ForgeRemote,
+	number: u32,
+	mut labels: Vec<RawLabel>,
+	column: IssueColumn,
+) -> Result<(), String> {
+	let wanted = COLUMN_LABELS.iter().find(|label| label.column == column);
+	if let Some(wanted) = wanted {
+		labels = add_labels(remote, number, &[wanted.name.to_owned()]).await?;
+	}
+	for label in labels.iter().filter(|label| is_column_label(&label.name)) {
+		if wanted.is_none_or(|wanted| label.name != wanted.name) {
+			remove_label(remote, number, label).await?;
+		}
+	}
+	Ok(())
+}
+
+async fn set_state(remote: &ForgeRemote, number: u32, state: &str) -> Result<(), String> {
+	let text = json!({ "state": state });
+	server_ask(remote, &issue_path(remote, number), Ask::Patch(&text)).await?;
+	Ok(())
+}
+
+/// The issue's labels afterwards. Forgejo says nothing about a label it does
+/// not know, so we look.
+async fn add_labels(remote: &ForgeRemote, number: u32, names: &[String]) -> Result<Vec<RawLabel>, String> {
+	let path = format!("{}/labels", issue_path(remote, number));
+	let answer = server_ask(remote, &path, Ask::Post(&json!({ "labels": names }))).await?;
+	let labels: Option<Vec<RawLabel>> = read_json(remote, answer.value)?;
+	let labels = labels.unwrap_or_default();
+	match names
+		.iter()
+		.find(|name| labels.iter().all(|label| label.name != **name))
+	{
+		Some(name) => Err(format!("{} did not add the label {name}.", remote.host)),
+		None => Ok(labels),
+	}
+}
+
+async fn remove_label(remote: &ForgeRemote, number: u32, label: &RawLabel) -> Result<(), String> {
+	let which = match remote.kind {
+		ForgeKind::Forgejo => label.id.to_string(),
+		ForgeKind::GitHub => url_part(&label.name),
+	};
+	let path = format!("{}/labels/{which}", issue_path(remote, number));
+	server_ask(remote, &path, Ask::Delete).await?;
+	Ok(())
+}
+
+/// A name as one part of an address.
+fn url_part(name: &str) -> String {
+	name
+		.bytes()
+		.map(|byte| match byte {
+			b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+			_ => format!("%{byte:02X}"),
+		})
+		.collect()
+}
+
+async fn milestone_number(remote: &ForgeRemote, title: &str) -> Result<u64, String> {
+	read_milestones(remote)
+		.await?
+		.into_iter()
+		.find(|milestone| milestone.title == title)
+		.map(|milestone| match remote.kind {
+			ForgeKind::Forgejo => milestone.id,
+			ForgeKind::GitHub => milestone.number,
+		})
+		.ok_or_else(|| format!("{} has no open milestone {title}.", remote.owner_repo))
+}
+
+fn refuse_column_labels(names: &[String]) -> Result<(), String> {
+	match names.iter().find(|name| is_column_label(name)) {
+		Some(name) => Err(format!("{name} says the column. Move the card instead.")),
+		None => Ok(()),
+	}
+}
+
+/// Make an issue. Returns its number, and what went wrong after it was made.
+pub async fn create(project: &Project, draft: &IssueDraft) -> Result<(u32, Option<String>), String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	refuse_column_labels(&draft.labels)?;
+	let number = within(DEADLINE, remote, async {
+		// Looked up first, so that nothing is made when it is wrong.
+		let mut text = json!({ "title": draft.words.title, "body": draft.words.body });
+		if let Some(title) = &draft.milestone {
+			text["milestone"] = milestone_number(remote, title).await?.into();
+		}
+		let path = format!("/repos/{}/issues", remote.owner_repo);
+		let made: RawIssue = read_json(remote, server_ask(remote, &path, Ask::Post(&text)).await?.value)?;
+		Ok(made.number)
+	})
+	.await?;
+	if draft.labels.is_empty() {
+		return Ok((number, None));
+	}
+	// From here on no failure: trying again would make a second one.
+	let labelled = within(DEADLINE, remote, add_labels(remote, number, &draft.labels)).await;
+	let problem = labelled.err().map(|err| format!("Made without its labels: {err}"));
+	Ok((number, problem))
+}
+
+/// Save a new title and description, unless someone changed them since the
+/// owner saw `was`. Then nothing is saved, and theirs is returned.
+///
+/// The server can't check this itself, so a change between our look and our
+/// save is still overwritten.
+pub async fn edit(
+	project: &Project,
+	number: u32,
+	was: &IssueWords,
+	now: &IssueWords,
+) -> Result<Option<IssueWords>, String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	within(DEADLINE, remote, async {
+		let issue = read_one(remote, number).await?;
+		let theirs = IssueWords {
+			title: issue.title,
+			body: plain_lines(issue.body),
+		};
+		// A second try of a save whose answer was lost finds its own words.
+		if theirs != *was && theirs != *now {
+			return Ok(Some(theirs));
+		}
+		let text = json!({ "title": now.title, "body": now.body });
+		server_ask(remote, &issue_path(remote, number), Ask::Patch(&text)).await?;
+		Ok(None)
+	})
+	.await
+}
+
+/// Change labels and milestone. Labels one at a time, as in a move.
+pub async fn sort(project: &Project, request: &IssueSortRequest) -> Result<(), String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	refuse_column_labels(&request.add_labels)?;
+	refuse_column_labels(&request.remove_labels)?;
+	within(DEADLINE, remote, async {
+		let issue = read_one(remote, request.number).await?;
+		if !request.add_labels.is_empty() {
+			add_labels(remote, request.number, &request.add_labels).await?;
+		}
+		for label in issue.labels.unwrap_or_default() {
+			if request.remove_labels.contains(&label.name) {
+				remove_label(remote, request.number, &label).await?;
+			}
+		}
+		if let Some(title) = &request.milestone {
+			let milestone = match (title.as_str(), remote.kind) {
+				("", ForgeKind::Forgejo) => 0.into(),
+				("", ForgeKind::GitHub) => Value::Null,
+				(title, _) => milestone_number(remote, title).await?.into(),
+			};
+			let text = json!({ "milestone": milestone });
+			server_ask(remote, &issue_path(remote, request.number), Ask::Patch(&text)).await?;
+		}
+		Ok(())
+	})
+	.await
+}
+
+pub async fn comment(project: &Project, number: u32, body: &str) -> Result<(), String> {
+	let remote = project.source.as_ref().map_err(Clone::clone)?;
+	within(DEADLINE, remote, async {
+		read_one(remote, number).await?;
+		let path = format!("{}/comments", issue_path(remote, number));
+		server_ask(remote, &path, Ask::Post(&json!({ "body": body }))).await?;
+		Ok(())
+	})
+	.await
+}
+
+#[cfg(test)]
+mod tests;

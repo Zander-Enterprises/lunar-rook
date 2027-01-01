@@ -1,5 +1,5 @@
 //! Runs Canopy's overseer tools for a turn (ADR 0170), asking the owner
-//! before a session is stopped.
+//! before a session is stopped or an issue is closed.
 
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use super::{new_message_id, publish_needs_input, CoderState, FolderEventSink, Se
 use crate::error::CoderError;
 use crate::event::CoderEvent;
 use crate::overseer::{self, SharedOverseer};
+use crate::overseer_board;
 use crate::prompts::{PromptOutcome, PromptResponse};
 use moon_protocol::assistant::CanopyKind;
 
@@ -18,14 +19,14 @@ const QUESTION: &str = "stop";
 const YES: &str = "yes";
 const NO: &str = "no";
 
-fn card(question: &str) -> Value {
+fn card(question: &str, yes: &str, no: &str) -> Value {
 	json!({
 		"questions": [{
 			"id": QUESTION,
 			"question": question,
 			"options": [
-				{ "id": YES, "label": "Stop it" },
-				{ "id": NO, "label": "Keep it running" },
+				{ "id": YES, "label": yes },
+				{ "id": NO, "label": no },
 			],
 		}],
 	})
@@ -42,15 +43,14 @@ fn is_yes(outcome: Option<&PromptOutcome>) -> bool {
 	answer.question_id == QUESTION && answer.free_text.trim().is_empty() && answer.selected == [YES]
 }
 
-async fn owner_says_stop(
+async fn owner_says_yes(
 	state: &Arc<CoderState>,
 	rt: &Arc<SessionRuntime>,
 	sink: &FolderEventSink,
 	cancel: &CancellationToken,
-	question: &str,
+	args: Value,
 ) -> Result<bool, CoderError> {
 	let card_id = format!("{CARD_PREFIX}{}", new_message_id());
-	let args = card(question);
 	rt.show_card(sink, &card_id, &args, CanopyKind::Question);
 	let answer = rt.prompts.register(&card_id).await;
 	publish_needs_input(state, rt, &args).await;
@@ -93,10 +93,20 @@ pub(super) async fn dispatch(
 	}
 	if name == overseer::STOP {
 		let question = overseer::stop_question(overseer_of_chat.as_ref(), args).await?;
-		if !owner_says_stop(state, rt, sink, cancel, &question).await? {
+		let card = card(&question, "Stop it", "Keep it running");
+		if !owner_says_yes(state, rt, sink, cancel, card).await? {
 			return Err(CoderError::tool_failed(
 				overseer::STOP,
 				"not stopped: the owner did not say yes",
+			));
+		}
+	}
+	if let Some(question) = overseer_board::close_question(overseer_of_chat.as_ref(), name, args).await? {
+		let card = card(&question, "Close it", "Keep it open");
+		if !owner_says_yes(state, rt, sink, cancel, card).await? {
+			return Err(CoderError::tool_failed(
+				overseer_board::MOVE,
+				"not closed: the owner did not say yes",
 			));
 		}
 	}
@@ -107,6 +117,7 @@ pub(super) async fn dispatch(
 mod tests {
 	use super::*;
 	use crate::prompts::QuestionAnswer;
+	use moon_protocol::assistant::{BoardAsk, RookAction, RookWorkspace};
 
 	fn answered(id: &str, selected: &[&str], text: &str) -> PromptOutcome {
 		PromptOutcome::Answered(PromptResponse {
@@ -127,5 +138,68 @@ mod tests {
 		assert!(!is_yes(Some(&answered("other", &[YES], ""))));
 		assert!(!is_yes(Some(&PromptOutcome::Skipped)));
 		assert!(!is_yes(None));
+	}
+
+	/// Remembers what reached the workspace.
+	#[derive(Default)]
+	struct Seen(std::sync::Mutex<Vec<BoardAsk>>);
+
+	#[async_trait::async_trait]
+	impl crate::overseer::Overseer for Seen {
+		async fn act(&self, action: RookAction) -> Result<Vec<RookWorkspace>, String> {
+			let RookAction::Board { ask, .. } = action else {
+				return Err("not the board".into());
+			};
+			self.0.lock().unwrap().push(ask);
+			Ok(vec![RookWorkspace {
+				id: "w".into(),
+				name: "Work".into(),
+				error: None,
+				sessions: Vec::new(),
+				text: Some(r#"{"title":"Trees grow"}"#.into()),
+				projects: Vec::new(),
+			}])
+		}
+	}
+
+	#[tokio::test]
+	async fn an_issue_is_closed_only_after_the_owners_yes() {
+		let stage = crate::runner::job_tests::Stage::new().await;
+		let (state, rt) = (stage.coder.state.clone(), stage.rt().await);
+		let folder = rt.session.lock().await.header.cwd.clone();
+		let sink = FolderEventSink::new(state.events.clone(), folder, stage.session_id.clone());
+		for (choice, is_closed) in [(NO, false), (YES, true)] {
+			let seen = Arc::new(Seen::default());
+			let overseer: SharedOverseer = seen.clone();
+			let cancel = CancellationToken::new();
+			let args = json!({ "workspace": "w", "number": 7, "column": "done" });
+			let closing = dispatch(&state, &rt, &sink, &cancel, &overseer, overseer_board::MOVE, &args);
+			let answering = async {
+				loop {
+					let card = rt
+						.open_cards
+						.lock()
+						.unwrap()
+						.first()
+						.map(|card| (card.id.clone(), card.args.clone()));
+					if let Some((id, args)) = card {
+						assert_eq!(args["questions"][0]["question"], "Close issue #7 \"Trees grow\"?");
+						assert!(rt.prompts.resolve(&id, answered(QUESTION, &[choice], "")).await);
+						return;
+					}
+					tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+				}
+			};
+			let (result, ()) = tokio::join!(closing, answering);
+			assert_eq!(result.is_ok(), is_closed, "{result:?}");
+			let moves = seen
+				.0
+				.lock()
+				.unwrap()
+				.iter()
+				.filter(|ask| matches!(ask, BoardAsk::Move { .. }))
+				.count();
+			assert_eq!(moves, usize::from(is_closed));
+		}
 	}
 }

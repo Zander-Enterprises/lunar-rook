@@ -5,7 +5,7 @@ import type { IssueLabel } from "./IssueLabel";
 
 export type IssueRow = { 
 /**
- * `owner/name`, one of [`IssueList::repos`].
+ * [`IssueRepo::id`].
  */
 repo: string, number: number, title: string, url: string, column: IssueColumn, 
 /**
@@ -15,4 +15,8 @@ chat: IssueChat | null, labels: Array<IssueLabel>, milestone: string | null, ass
 /**
  * RFC 3339.
  */
-updatedAt: string, };
+updatedAt: string, 
+/**
+ * The open issues it depends on, as the card names them.
+ */
+waitsFor: Array<string>, };

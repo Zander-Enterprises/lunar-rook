@@ -418,6 +418,15 @@ impl BridgeRpcHandler for BridgeRpc {
 					.await
 					.map_err(|e| e.to_string())
 			}
+			// Canopy's tools for the Issues board (ADR 0199).
+			"coder_board" => {
+				#[derive(serde::Deserialize)]
+				struct Params {
+					ask: moon_protocol::assistant::BoardAsk,
+				}
+				let p: Params = parse_params(params)?;
+				self.coder.board_ask(p.ask).await.map_err(|e| e.to_string())
+			}
 			"coder_running_sessions" => {
 				let p: FolderParams = parse_params(params)?;
 				// Seed for the phone's session-list "running" pip —
@@ -1510,6 +1519,7 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 	"coder_running_sessions",
 	"coder_session_facts",
 	"coder_code_graph",
+	"coder_board",
 	"coder_active_session",
 	"workspace_snapshot",
 	"workspace_remove_folder",

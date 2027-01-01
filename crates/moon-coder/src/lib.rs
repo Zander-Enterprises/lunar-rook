@@ -43,6 +43,7 @@ mod memory;
 pub mod models;
 mod offered_models;
 pub mod overseer;
+mod overseer_board;
 pub mod pr_groups;
 pub mod progress;
 pub mod prompts;

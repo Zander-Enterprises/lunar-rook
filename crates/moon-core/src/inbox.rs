@@ -62,6 +62,15 @@ pub(crate) async fn run_gh(args: &[&str]) -> Result<GhOutput, GhError> {
 /// Run the host's `gh`, in `cwd` when the command resolves its
 /// repository from the checkout (`gh pr view`).
 pub(crate) async fn run_gh_in(cwd: Option<&camino::Utf8Path>, args: &[&str]) -> Result<GhOutput, GhError> {
+	run_gh_with(cwd, args, None).await
+}
+
+/// The same, with `input` for `gh` to read.
+pub(crate) async fn run_gh_with(
+	cwd: Option<&camino::Utf8Path>,
+	args: &[&str],
+	input: Option<&str>,
+) -> Result<GhOutput, GhError> {
 	let gh = moon_container::resolve_host_gh().unwrap_or_else(|| "gh".into());
 	let mut cmd = tokio::process::Command::new(gh);
 	if let Some(cwd) = cwd {
@@ -71,15 +80,26 @@ pub(crate) async fn run_gh_in(cwd: Option<&camino::Utf8Path>, args: &[&str]) -> 
 		.args(args)
 		.env("GH_PROMPT_DISABLED", "1")
 		.env("LC_ALL", "C")
-		.stdin(std::process::Stdio::null())
+		.stdin(match input {
+			Some(_) => std::process::Stdio::piped(),
+			None => std::process::Stdio::null(),
+		})
 		.stdout(std::process::Stdio::piped())
 		.stderr(std::process::Stdio::piped())
 		.kill_on_drop(true);
-	let child = match cmd.spawn() {
+	let mut child = match cmd.spawn() {
 		Ok(child) => child,
 		Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(GhError::Missing),
 		Err(err) => return Err(GhError::Failed(format!("gh spawn: {err}"))),
 	};
+	if let (Some(input), Some(mut pipe)) = (input, child.stdin.take()) {
+		use tokio::io::AsyncWriteExt;
+		// Small enough for the pipe. `gh` starts once it is closed.
+		pipe
+			.write_all(input.as_bytes())
+			.await
+			.map_err(|err| GhError::Failed(format!("gh: {err}")))?;
+	}
 	let output = match tokio::time::timeout(GH_TIMEOUT, child.wait_with_output()).await {
 		Ok(Ok(output)) => output,
 		Ok(Err(err)) => return Err(GhError::Failed(format!("gh: {err}"))),

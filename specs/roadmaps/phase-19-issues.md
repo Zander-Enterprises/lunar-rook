@@ -3,7 +3,7 @@
 STATUS: second version, approved by the owner on 31 December 2026. The first,
 approved on 31 December 2026, put a list first and a board later. The owner saw
 the list and turned it down: what they need is a board that the work runs from.
-Slice 19.1 is built (issue #106).
+All slices are built.
 
 ## The problem
 
@@ -145,8 +145,9 @@ and someone else reviews it.
 
 ### 19.2 — Moving a card changes the real issue
 
-Drag, keyboard, and the order within a column. Done closes the issue, and
-dragging out reopens it.
+Drag, keyboard, and the order of Todo. Done closes the issue, and dragging out
+reopens it. The reasons for this slice, 19.3 and 19.8 are in
+[ADR 0197](../decisions/0197-moving-issue-cards.md).
 
 **Check:** each move shows on the website. A refused move goes back, with the
 reason. The order survives a restart.
@@ -160,6 +161,9 @@ editing, both versions are shown and neither is lost.
 **Critical code:** it can lose text.
 
 ### 19.4 — Start opens a chat that works on the issue
+
+The reasons for this slice and the next two are in
+[ADR 0198](../decisions/0198-chats-on-issues.md).
 
 The chat gets the issue as its task and its "Done when" as its goal. The card
 links to the chat.
@@ -181,6 +185,8 @@ the owner's answer to a plan. Finishing one starts the next in order. Backlog is
 issue. An archived chat can be brought back.
 
 ### 19.7 — Canopy can fill and order the board
+
+The reasons are in [ADR 0199](../decisions/0199-canopy-and-the-board.md).
 
 New tools: read the board, create an issue, edit one, move a card, set the
 limit, and archive a chat. "Ask Rook" on the board opens Canopy's chat.

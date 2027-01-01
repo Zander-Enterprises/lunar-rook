@@ -1,11 +1,11 @@
-// The Issues board: its columns and filters.
+// The Issues board: its columns, filters and order.
 
-import type { IssueColumn, IssueList, IssueRow } from './protocol';
+import type { IssueColumn, IssueList, IssueRow, IssueSpot } from './protocol';
 
 /** In board order. `empty` says what would be in a column with no cards. */
 export const COLUMNS: readonly { id: IssueColumn; title: string; empty: string }[] = [
 	{ id: 'backlog', title: 'Backlog', empty: 'Issues nobody has picked yet.' },
-	{ id: 'todo', title: 'Todo', empty: 'No issue is chosen to work on next.' },
+	{ id: 'todo', title: 'Todo', empty: 'Drag the issues to work on next here, the most important first.' },
 	{ id: 'working', title: 'Working', empty: 'No chat is working on an issue.' },
 	{ id: 'needs_you', title: 'Needs you', empty: 'Nothing waits for you.' },
 	{ id: 'done', title: 'Done', empty: 'Nothing was closed in the last 30 days.' },
@@ -51,6 +51,47 @@ export function choices(list: IssueList, namesOf: (issue: IssueRow) => readonly 
 }
 
 /** Numbers repeat between repositories. */
-export function keyOf(issue: IssueRow): string {
+export function keyOf(issue: Pick<IssueRow, 'repo' | 'number'>): string {
 	return `${issue.repo}#${issue.number}`;
+}
+
+/** A card's way to another column, while it is being saved. */
+export type IssueTrip = { column: IssueColumn; spot: IssueSpot };
+
+/** The cards in board order, with those being moved already where they go. */
+export function arrange(issues: readonly IssueRow[], trips: ReadonlyMap<string, IssueTrip>): IssueRow[] {
+	const arranged = issues.filter((issue) => !trips.has(keyOf(issue)));
+	for (const issue of issues) {
+		const trip = trips.get(keyOf(issue));
+		if (trip !== undefined) {
+			arranged.splice(placeOf(arranged, trip), 0, { ...issue, column: trip.column });
+		}
+	}
+	return arranged;
+}
+
+/** Only Todo has an order of its own. Elsewhere the last changed is first. */
+function placeOf(issues: readonly IssueRow[], { column, spot }: IssueTrip): number {
+	if (column !== 'todo' || spot.kind === 'first') {
+		return 0;
+	}
+	if (spot.kind === 'last') {
+		return issues.length;
+	}
+	const index = issues.findIndex((issue) => keyOf(issue) === spot.key);
+	if (index === -1) {
+		return issues.length;
+	}
+	return spot.kind === 'before' ? index : index + 1;
+}
+
+/** Whether putting a card in Working starts a chat on it. One that waits for
+ * the owner is at work already. */
+export function startsChat(issue: IssueRow, column: IssueColumn): boolean {
+	return column === 'working' && issue.column !== 'working' && issue.column !== 'needs_you';
+}
+
+/** The page of an issue's repository, for the `#12` in its text. */
+export function repoPageOf(url: string): string | null {
+	return /^(https:\/\/.+)\/issues\/\d+$/.exec(url)?.[1] ?? null;
 }

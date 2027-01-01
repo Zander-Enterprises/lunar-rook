@@ -25,6 +25,7 @@ use std::future::Future;
 use std::sync::{Mutex, PoisonError};
 
 use camino::{Utf8Path, Utf8PathBuf};
+use chrono::{DateTime, Utc};
 
 use crate::forgejo_login::{self, SavedServer};
 
@@ -555,6 +556,11 @@ enum Login {
 
 impl Login {
 	fn for_remote(remote: &ForgeRemote) -> Result<Self, String> {
+		// The tests' own servers.
+		#[cfg(test)]
+		if remote.root.starts_with("http://127.0.0.1:") {
+			return Ok(Self::Saved("test".into()));
+		}
 		Self::choose(
 			remote,
 			forgejo_login::server(),
@@ -598,36 +604,53 @@ impl Login {
 	}
 }
 
+/// What a request does, with the JSON it sends.
+#[derive(Clone, Copy)]
+pub(crate) enum Ask<'json> {
+	Get,
+	Post(&'json serde_json::Value),
+	Patch(&'json serde_json::Value),
+	Delete,
+}
+
+/// The JSON of an answer. Of a listing, `total` counts every page.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Answer {
+	pub value: serde_json::Value,
+	pub total: Option<usize>,
+	/// By the server's clock.
+	pub given_at: Option<DateTime<Utc>>,
+}
+
 /// Issue one Forgejo API request, refreshing the fj login once on a
-/// 401 (expired OAuth token) before retrying. `body` (with method
-/// POST) turns the request into a JSON POST; `None` is a GET.
+/// 401 (expired OAuth token) before retrying.
 async fn forgejo_request_with_refresh(
 	remote: &ForgeRemote,
 	path_and_query: &str,
-	body: Option<&serde_json::Value>,
-) -> Result<serde_json::Value, String> {
+	ask: Ask<'_>,
+) -> Result<Answer, String> {
 	let login = || Login::for_remote(remote);
-	request_with(remote, path_and_query, body, login, || fj_refresh_login(&remote.host)).await
+	request_with(remote, path_and_query, ask, login, || fj_refresh_login(&remote.host)).await
 }
 
 async fn request_with<Refreshed: Future<Output = bool>>(
 	remote: &ForgeRemote,
 	path_and_query: &str,
-	body: Option<&serde_json::Value>,
+	ask: Ask<'_>,
 	find_login: impl Fn() -> Result<Login, String>,
 	refresh: impl Fn() -> Refreshed,
-) -> Result<serde_json::Value, String> {
+) -> Result<Answer, String> {
 	let mut refreshed = false;
 	loop {
 		let login = find_login()?;
-		if body.is_some() && login.token().is_none() {
+		if !matches!(ask, Ask::Get) && login.token().is_none() {
 			// Reads work anonymously on public repos; writes never do.
 			return Err(format!(
 				"no fj login for {} — run `fj auth login` on the host",
 				remote.host
 			));
 		}
-		let response = forgejo_send(remote, path_and_query, body, login.token()).await?;
+		let response = forgejo_send(remote, path_and_query, ask, login.token()).await?;
 		let status = response.status();
 		if status == reqwest::StatusCode::UNAUTHORIZED && !refreshed && matches!(login, Login::Fj(_)) {
 			refreshed = true;
@@ -642,14 +665,16 @@ async fn request_with<Refreshed: Future<Output = bool>>(
 async fn forgejo_send(
 	remote: &ForgeRemote,
 	path_and_query: &str,
-	body: Option<&serde_json::Value>,
+	ask: Ask<'_>,
 	token: Option<&str>,
 ) -> Result<reqwest::Response, String> {
 	let client = forgejo_client(&remote.root)?;
 	let url = format!("{}{}", remote.api_base(), path_and_query);
-	let mut request = match body {
-		Some(json) => client.post(&url).json(json),
-		None => client.get(&url),
+	let mut request = match ask {
+		Ask::Get => client.get(&url),
+		Ask::Post(json) => client.post(&url).json(json),
+		Ask::Patch(json) => client.patch(&url).json(json),
+		Ask::Delete => client.delete(&url),
 	};
 	if let Some(token) = token {
 		let mut header = reqwest::header::HeaderValue::from_str(&format!("token {token}"))
@@ -661,11 +686,7 @@ async fn forgejo_send(
 }
 
 /// The JSON of an answer, or what went wrong and what to do about it.
-async fn forgejo_answer(
-	remote: &ForgeRemote,
-	response: reqwest::Response,
-	login: &Login,
-) -> Result<serde_json::Value, String> {
+async fn forgejo_answer(remote: &ForgeRemote, response: reqwest::Response, login: &Login) -> Result<Answer, String> {
 	let status = response.status();
 	if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
 		return Err(format!(
@@ -685,10 +706,19 @@ async fn forgejo_answer(
 			fit_to_show(&detail, login.token())
 		));
 	}
-	response
-		.json()
-		.await
-		.map_err(|e| format!("{}: bad JSON: {e}", remote.host))
+	let header = |name: &str| response.headers().get(name)?.to_str().ok().map(str::to_owned);
+	let total = header("x-total-count").and_then(|count| count.parse().ok());
+	let given_at = header("date")
+		.and_then(|date| DateTime::parse_from_rfc2822(&date).ok())
+		.map(|date| date.to_utc());
+	let text = response.text().await.map_err(|e| format!("{}: {e}", remote.host))?;
+	// A removal is answered with nothing.
+	let value = if text.trim().is_empty() {
+		serde_json::Value::Null
+	} else {
+		serde_json::from_str(&text).map_err(|e| format!("{}: bad JSON: {e}", remote.host))?
+	};
+	Ok(Answer { value, total, given_at })
 }
 
 /// A proxy can answer with the request it got, token and all.
@@ -700,10 +730,51 @@ fn fit_to_show(detail: &str, token: Option<&str>) -> String {
 	detail.trim().chars().take(MAX_DETAIL).collect()
 }
 
-/// GET from the server's API, for the modules that read more than pull
-/// requests.
-pub(crate) async fn forgejo_get(remote: &ForgeRemote, path_and_query: &str) -> Result<serde_json::Value, String> {
-	forgejo_request_with_refresh(remote, path_and_query, None).await
+/// Ask a server's API, for the modules that do more than pull requests. The
+/// two forges agree on most paths and shapes around issues.
+pub(crate) async fn server_ask(remote: &ForgeRemote, path_and_query: &str, ask: Ask<'_>) -> Result<Answer, String> {
+	let is_github = remote.kind == ForgeKind::GitHub;
+	// The tests' own servers.
+	#[cfg(test)]
+	let is_github = is_github && !remote.root.starts_with("http://127.0.0.1:");
+	if !is_github {
+		return forgejo_request_with_refresh(remote, path_and_query, ask).await;
+	}
+	let (args, text) = gh_call(path_and_query, ask);
+	let args: Vec<&str> = args.iter().map(String::as_str).collect();
+	let output = crate::inbox::run_gh_with(None, &args, text.as_deref())
+		.await
+		.map_err(|err| err.detail())?;
+	let text = String::from_utf8_lossy(&output.stdout);
+	if !output.success {
+		let reason = extract_forgejo_message(&text).unwrap_or(output.stderr);
+		return Err(format!("{}: {}", remote.host, fit_to_show(&reason, None)));
+	}
+	let value = if text.trim().is_empty() {
+		serde_json::Value::Null
+	} else {
+		serde_json::from_str(&text).map_err(|e| format!("{}: bad JSON: {e}", remote.host))?
+	};
+	Ok(Answer {
+		value,
+		total: None,
+		given_at: None,
+	})
+}
+
+/// The arguments of `gh` for a request, and what it reads.
+fn gh_call(path_and_query: &str, ask: Ask<'_>) -> (Vec<String>, Option<String>) {
+	let (method, json) = match ask {
+		Ask::Get => ("GET", None),
+		Ask::Post(json) => ("POST", Some(json)),
+		Ask::Patch(json) => ("PATCH", Some(json)),
+		Ask::Delete => ("DELETE", None),
+	};
+	let mut args = ["api", "--method", method, path_and_query].map(str::to_owned).to_vec();
+	if json.is_some() {
+		args.extend(["--input", "-"].map(str::to_owned));
+	}
+	(args, json.map(ToString::to_string))
 }
 
 /// Pull `{"message": …}` out of a Forgejo error body so the user
@@ -721,14 +792,14 @@ pub async fn forgejo_list_open_prs(remote: &ForgeRemote, limit: usize) -> Result
 		"/repos/{}/pulls?state=open&sort=recentupdate&limit={limit}",
 		remote.owner_repo
 	);
-	let value = forgejo_request_with_refresh(remote, &path, None).await?;
+	let value = forgejo_request_with_refresh(remote, &path, Ask::Get).await?.value;
 	Ok(parse_forgejo_pr_list(&value))
 }
 
 /// Login of the token's user — needed to filter "participating"
 /// PRs, since Forgejo's list API has no `involves:@me` equivalent.
 pub async fn forgejo_current_user(remote: &ForgeRemote) -> Result<String, String> {
-	let value = forgejo_request_with_refresh(remote, "/user", None).await?;
+	let value = forgejo_request_with_refresh(remote, "/user", Ask::Get).await?.value;
 	value
 		.get("login")
 		.and_then(|l| l.as_str())
@@ -745,7 +816,9 @@ pub async fn forgejo_post_review(
 	payload: &serde_json::Value,
 ) -> Result<String, String> {
 	let path = format!("/repos/{}/pulls/{number}/reviews", remote.owner_repo);
-	let value = forgejo_request_with_refresh(remote, &path, Some(payload)).await?;
+	let value = forgejo_request_with_refresh(remote, &path, Ask::Post(payload))
+		.await?
+		.value;
 	Ok(
 		value
 			.get("html_url")
@@ -1181,8 +1254,8 @@ mod tests {
 		let remote = remote_on(&root);
 		let tokens = std::cell::RefCell::new(vec!["new", "old"]);
 		let next = || Ok(Login::Fj(tokens.borrow_mut().pop().unwrap().into()));
-		let value = request_with(&remote, "/user", None, next, || async { true }).await;
-		assert_eq!(value, Ok(serde_json::json!(1)));
+		let value = request_with(&remote, "/user", Ask::Get, next, || async { true }).await;
+		assert_eq!(value.unwrap().value, serde_json::json!(1));
 		let asked = asked.await.unwrap();
 		assert!(
 			asked[0].contains("token old") && asked[1].contains("token new"),
@@ -1197,7 +1270,7 @@ mod tests {
 			};
 			let (root, asked) = serve(answers).await;
 			let remote = remote_on(&root);
-			let err = request_with(&remote, "/user", None, fj, || async move { works })
+			let err = request_with(&remote, "/user", Ask::Get, fj, || async move { works })
 				.await
 				.unwrap_err();
 			assert!(err.contains("fj auth login"), "{err}");
@@ -1210,7 +1283,9 @@ mod tests {
 		let (root, asked) = serve(vec![answer("401 Unauthorized", "", "{}")]).await;
 		let saved = || Ok(Login::Saved("secret".into()));
 		let remote = remote_on(&root);
-		let err = request_with(&remote, "/user", None, saved, never).await.unwrap_err();
+		let err = request_with(&remote, "/user", Ask::Get, saved, never)
+			.await
+			.unwrap_err();
 		assert!(err.contains("~/.config/forgejo/token"), "{err}");
 		assert_eq!(asked.await.unwrap().len(), 1);
 	}
@@ -1220,17 +1295,19 @@ mod tests {
 		let text = serde_json::json!({ "body": "hello" });
 		let remote = remote_on("http://127.0.0.1:1");
 		let none = || Ok(Login::None);
-		let err = request_with(&remote, "/x", Some(&text), none, never).await.unwrap_err();
+		let err = request_with(&remote, "/x", Ask::Post(&text), none, never)
+			.await
+			.unwrap_err();
 		assert!(err.starts_with("no fj login"), "{err}");
 		let broken = || Err("no token".to_owned());
 		assert_eq!(
-			request_with(&remote, "/x", None, broken, never).await,
+			request_with(&remote, "/x", Ask::Get, broken, never).await,
 			Err("no token".into())
 		);
 
 		let (root, asked) = serve(vec![answer("201 Created", "", "{}")]).await;
 		let saved = || Ok(Login::Saved("secret".into()));
-		request_with(&remote_on(&root), "/x", Some(&text), saved, never)
+		request_with(&remote_on(&root), "/x", Ask::Post(&text), saved, never)
 			.await
 			.unwrap();
 		let asked = asked.await.unwrap().remove(0);
@@ -1238,12 +1315,47 @@ mod tests {
 		assert!(asked.ends_with(r#"{"body":"hello"}"#), "{asked}");
 	}
 
+	#[test]
+	fn github_is_asked_through_gh() {
+		let text = serde_json::json!({ "state": "closed" });
+		let (args, input) = gh_call("/repos/a/b/issues/7", Ask::Patch(&text));
+		assert_eq!(
+			args,
+			["api", "--method", "PATCH", "/repos/a/b/issues/7", "--input", "-"]
+		);
+		assert_eq!(input.as_deref(), Some(r#"{"state":"closed"}"#));
+		let (args, input) = gh_call("/repos/a/b/issues", Ask::Get);
+		assert_eq!((args.len(), input), (4, None));
+		assert_eq!(gh_call("/x", Ask::Delete).0[2], "DELETE");
+		assert_eq!(gh_call("/x", Ask::Post(&text)).0[2], "POST");
+	}
+
+	#[tokio::test]
+	async fn changing_and_removing_use_their_own_methods() {
+		let text = serde_json::json!({ "state": "closed" });
+		let none = || Ok(Login::None);
+		let saved = || Ok(Login::Saved("secret".into()));
+		for (ask, line) in [
+			(Ask::Patch(&text), "PATCH /api/v1/x "),
+			(Ask::Delete, "DELETE /api/v1/x "),
+		] {
+			let nowhere = remote_on("http://127.0.0.1:1");
+			assert!(request_with(&nowhere, "/x", ask, none, never).await.is_err());
+			let (root, asked) = serve(vec![answer("200 OK", "", "")]).await;
+			let answer = request_with(&remote_on(&root), "/x", ask, saved, never).await.unwrap();
+			assert_eq!(answer.value, serde_json::Value::Null);
+			assert!(asked.await.unwrap()[0].starts_with(line));
+		}
+	}
+
 	#[tokio::test]
 	async fn a_token_that_is_no_text_and_a_silent_server_are_errors() {
 		let remote = remote_on("http://127.0.0.1:1");
-		let err = forgejo_send(&remote, "/x", None, Some("se\ncret")).await.unwrap_err();
+		let err = forgejo_send(&remote, "/x", Ask::Get, Some("se\ncret"))
+			.await
+			.unwrap_err();
 		assert!(!err.contains("cret"), "{err}");
-		let err = forgejo_send(&remote, "/x", None, Some("secret")).await.unwrap_err();
+		let err = forgejo_send(&remote, "/x", Ask::Get, Some("secret")).await.unwrap_err();
 		assert!(err.starts_with("git.example.com: ") && !err.contains("secret"), "{err}");
 	}
 
@@ -1256,13 +1368,17 @@ mod tests {
 
 	#[tokio::test]
 	async fn a_request_carries_the_token_to_the_servers_folder() {
-		let (root, asked) = serve(vec![answer("200 OK", "", "[1]")]).await;
+		let (root, asked) = serve(vec![answer(
+			"200 OK",
+			"x-total-count: 7\r\ndate: Thu, 31 Dec 2026 10:00:00 GMT\r\n",
+			"[1]",
+		)])
+		.await;
 		let remote = remote_on(&format!("{root}/git"));
-		let response = forgejo_send(&remote, "/user", None, Some("secret")).await.unwrap();
-		assert_eq!(
-			forgejo_answer(&remote, response, &Login::None).await,
-			Ok(serde_json::json!([1]))
-		);
+		let response = forgejo_send(&remote, "/user", Ask::Get, Some("secret")).await.unwrap();
+		let answer = forgejo_answer(&remote, response, &Login::None).await.unwrap();
+		assert_eq!((answer.value, answer.total), (serde_json::json!([1]), Some(7)));
+		assert_eq!(answer.given_at, Some("2026-12-31T10:00:00Z".parse().unwrap()));
 		let asked = asked.await.unwrap().remove(0).to_lowercase();
 		assert!(asked.starts_with("get /git/api/v1/user "), "{asked}");
 		assert!(asked.contains("authorization: token secret"), "{asked}");
@@ -1272,7 +1388,7 @@ mod tests {
 	async fn a_redirect_is_followed_within_the_same_forgejo_only() {
 		let moved = |to: &str| answer("307 Temporary Redirect", &format!("location: {to}\r\n"), "");
 		let (root, asked) = serve(vec![moved("/api/v1/new"), answer("200 OK", "", "[2]")]).await;
-		let response = forgejo_send(&remote_on(&root), "/old", None, Some("secret"))
+		let response = forgejo_send(&remote_on(&root), "/old", Ask::Get, Some("secret"))
 			.await
 			.unwrap();
 		assert_eq!(response.status(), 200);
@@ -1282,7 +1398,7 @@ mod tests {
 		let elsewhere = format!("http://{}/take", other.local_addr().unwrap());
 		let (root, _asked) = serve(vec![moved(&elsewhere)]).await;
 		let remote = remote_on(&root);
-		let response = forgejo_send(&remote, "/old", None, Some("secret")).await.unwrap();
+		let response = forgejo_send(&remote, "/old", Ask::Get, Some("secret")).await.unwrap();
 		assert!(forgejo_answer(&remote, response, &Login::None).await.is_err());
 		let reached = tokio::time::timeout(std::time::Duration::from_millis(200), other.accept()).await;
 		assert!(reached.is_err(), "the other server was asked");
@@ -1291,14 +1407,14 @@ mod tests {
 		for elsewhere in ["/evil/take", "/git-evil/take"] {
 			let (root, asked) = serve(vec![moved(elsewhere)]).await;
 			let remote = remote_on(&format!("{root}/git"));
-			let response = forgejo_send(&remote, "/old", None, Some("secret")).await.unwrap();
+			let response = forgejo_send(&remote, "/old", Ask::Get, Some("secret")).await.unwrap();
 			assert_eq!(response.status(), 307, "{elsewhere}");
 			assert_eq!(asked.await.unwrap().len(), 1);
 		}
 
 		// Round and round.
 		let (root, asked) = serve(vec![moved("/api/v1/old"); MAX_REDIRECTS + 1]).await;
-		let response = forgejo_send(&remote_on(&root), "/old", None, None).await.unwrap();
+		let response = forgejo_send(&remote_on(&root), "/old", Ask::Get, None).await.unwrap();
 		assert_eq!(response.status(), 307);
 		assert_eq!(asked.await.unwrap().len(), MAX_REDIRECTS + 1);
 	}
@@ -1309,7 +1425,7 @@ mod tests {
 		for status in ["401 Unauthorized", "403 Forbidden"] {
 			let (root, _asked) = serve(vec![answer(status, "", r#"{"message":"secret"}"#)]).await;
 			let remote = remote_on(&root);
-			let response = forgejo_send(&remote, "/user", None, login.token()).await.unwrap();
+			let response = forgejo_send(&remote, "/user", Ask::Get, login.token()).await.unwrap();
 			let err = forgejo_answer(&remote, response, &login).await.unwrap_err();
 			assert!(err.contains("~/.config/forgejo/token"), "{err}");
 			assert!(!err.contains("secret"), "{err}");
@@ -1320,7 +1436,7 @@ mod tests {
 	async fn another_failure_gives_the_servers_reason() {
 		let (root, _asked) = serve(vec![answer("404 Not Found", "", r#"{"message":"no such repo"}"#)]).await;
 		let remote = remote_on(&root);
-		let response = forgejo_send(&remote, "/x", None, None).await.unwrap();
+		let response = forgejo_send(&remote, "/x", Ask::Get, None).await.unwrap();
 		let err = forgejo_answer(&remote, response, &Login::None).await.unwrap_err();
 		assert_eq!(err, "git.example.com returned 404: no such repo");
 
@@ -1330,7 +1446,7 @@ mod tests {
 		] {
 			let (root, _asked) = serve(vec![answer(status, "", body)]).await;
 			let remote = remote_on(&root);
-			let response = forgejo_send(&remote, "/x", None, None).await.unwrap();
+			let response = forgejo_send(&remote, "/x", Ask::Get, None).await.unwrap();
 			let err = forgejo_answer(&remote, response, &Login::None).await.unwrap_err();
 			assert!(err.contains(expected), "{err}");
 		}

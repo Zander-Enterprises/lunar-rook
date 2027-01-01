@@ -15,7 +15,7 @@ use anyhow::{bail, ensure, Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_coder::{CoderEvent, CoderHandle, SessionSummary};
 use moon_core::WorkspaceRegistry;
-use moon_protocol::assistant::{RookAction, RookFacts, RookSession, RookWorkspace};
+use moon_protocol::assistant::{BoardAsk, RookAction, RookFacts, RookSession, RookWorkspace};
 use moon_protocol::workspace::{validate_workspace_id, FolderOrigin, WorkspaceMeta};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -28,6 +28,8 @@ const LIMIT: u64 = 65536;
 // Events read to build a digest. Local to the workspace process: only the digest leaves it.
 const HISTORY_EVENTS: usize = 300;
 const WAIT: Duration = Duration::from_secs(12);
+/// The board asks the server that keeps the issues, and can make a worktree.
+const BOARD_WAIT: Duration = Duration::from_secs(90);
 
 fn socket(dir: &Utf8Path, id: &str) -> Result<Utf8PathBuf> {
 	validate_workspace_id(id)?;
@@ -69,11 +71,14 @@ async fn saved(dir: &Utf8Path, id: &str) -> Result<Vec<RookSession>> {
 fn check(action: &RookAction, workspace_id: &str) -> Result<()> {
 	let (workspace, id, text, name) = match action {
 		RookAction::List => return Ok(()),
-		RookAction::Inspect { workspace, id } | RookAction::Stop { workspace, id } => (workspace, id.as_str(), "-", "-"),
+		RookAction::Inspect { workspace, id }
+		| RookAction::Stop { workspace, id }
+		| RookAction::Archive { workspace, id } => (workspace, id.as_str(), "-", "-"),
 		RookAction::Send { workspace, id, text } => (workspace, id.as_str(), text.as_str(), "-"),
 		RookAction::Detail { workspace, id, item } => (workspace, id.as_str(), "-", item.as_str()),
 		RookAction::Start { workspace, text, .. } => (workspace, "-", text.as_str(), "-"),
 		RookAction::Graph { workspace, name, .. } => (workspace, "-", "-", name.as_str()),
+		RookAction::Board { workspace, .. } => (workspace, "-", "-", "-"),
 	};
 	ensure!(
 		workspace == workspace_id && !id.is_empty(),
@@ -189,6 +194,26 @@ impl Source<'_> {
 			}
 		}
 		Ok(())
+	}
+
+	async fn archive(&self, folder: Option<&str>, id: &str) -> Result<()> {
+		match self {
+			Source::Headless(coder, _) => {
+				coder.set_session_archived_in(folder, id.to_owned(), true).await?;
+			}
+			Source::Desktop(socket) => {
+				let params = serde_json::json!({"folder":folder,"id":id,"archived":true});
+				desktop(socket, "coder_set_session_archived", params).await?;
+			}
+		}
+		Ok(())
+	}
+
+	async fn board(&self, ask: &BoardAsk) -> Result<serde_json::Value> {
+		match self {
+			Source::Headless(coder, _) => Ok(coder.board_ask(ask.clone()).await?),
+			Source::Desktop(socket) => desktop(socket, "coder_board", serde_json::json!({"ask":ask})).await,
+		}
 	}
 
 	// A blank session that is not made the visible one, so the owner's chat stays put.
@@ -312,6 +337,7 @@ async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookActi
 				RookAction::Send { id, .. }
 				| RookAction::Stop { id, .. }
 				| RookAction::Inspect { id, .. }
+				| RookAction::Archive { id, .. }
 				| RookAction::Detail { id, .. } => id,
 				_ => {
 					let mut row = summary(found, &project.name, live);
@@ -366,6 +392,11 @@ async fn act_on(
 			source.abort(&found.id).await?;
 			Ok(Outcome::default())
 		}
+		RookAction::Archive { .. } => {
+			ensure!(!live, "The session is working. Stop it first");
+			source.archive(folder, &found.id).await?;
+			Ok(Outcome::default())
+		}
 		RookAction::Send { text, .. } => {
 			// Mounts the session if it is cold, so the message has somewhere to land.
 			source.events(folder, &found.id, 1).await?;
@@ -395,6 +426,7 @@ async fn handle(source: Source<'_>, action: RookAction) -> Result<Outcome> {
 	match &action {
 		RookAction::Start { project, text, .. } => start(&source, &projects, project, text).await,
 		RookAction::Graph { project, name, .. } => graph(&source, &projects, project, name).await,
+		RookAction::Board { ask, .. } => Ok(Outcome::text(source.board(ask).await?.to_string())),
 		_ => on_session(&source, &projects, &action).await,
 	}
 }
@@ -473,7 +505,7 @@ async fn call(path: &Utf8Path, action: &RookAction) -> Result<Outcome> {
 fn returns_data(action: &RookAction) -> bool {
 	!matches!(
 		action,
-		RookAction::List | RookAction::Send { .. } | RookAction::Stop { .. }
+		RookAction::List | RookAction::Send { .. } | RookAction::Stop { .. } | RookAction::Archive { .. }
 	)
 }
 
@@ -487,7 +519,11 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 		let path = socket(dir, &meta.id)?;
 		let action = action.clone();
 		jobs.spawn(async move {
-			let result = timeout(WAIT, call(&path, &action))
+			let wait = match action {
+				RookAction::Board { .. } => BOARD_WAIT,
+				_ => WAIT,
+			};
+			let result = timeout(wait, call(&path, &action))
 				.await
 				.context("Workspace timed out")
 				.and_then(|r| r);
@@ -777,6 +813,45 @@ mod tests {
 		assert!(rows[0].sessions[0].running);
 		let facts = rows[0].sessions[0].facts.as_ref().unwrap();
 		assert_eq!(facts.goal.as_ref().unwrap().status, "stuck");
+	}
+
+	#[tokio::test]
+	async fn the_board_and_archiving_reach_the_workspace() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let server = desktop_double(
+			root,
+			|method, params| match method {
+				"workspace_snapshot" => snapshot(),
+				"coder_board" => serde_json::json!({ "asked": params["ask"]["kind"] }),
+				"coder_list_sessions" => serde_json::json!([
+					{"id":"s1","title":"T","created_at_ms":1,"updated_at_ms":1},
+					{"id":"s2","title":"T","created_at_ms":1,"updated_at_ms":1}
+				]),
+				"coder_running_sessions" => serde_json::json!(["s2"]),
+				"coder_set_session_archived" => {
+					assert_eq!((&params["id"], &params["archived"]), (&"s1".into(), &true.into()));
+					serde_json::json!(null)
+				}
+				other => panic!("Unexpected {other}"),
+			},
+			9,
+		)
+		.await;
+		let board = RookAction::Board {
+			workspace: "live".into(),
+			ask: BoardAsk::Read,
+		};
+		let rows = dispatch(root, vec![meta("live")], board).await.unwrap();
+		assert_eq!(rows[0].text.as_deref(), Some(r#"{"asked":"read"}"#));
+		let archive = |id: &str| RookAction::Archive {
+			workspace: "live".into(),
+			id: id.into(),
+		};
+		dispatch(root, vec![meta("live")], archive("s1")).await.unwrap();
+		let err = dispatch(root, vec![meta("live")], archive("s2")).await.unwrap_err();
+		assert!(format!("{err:#}").contains("Stop it first"), "{err:#}");
+		server.await.unwrap();
 	}
 
 	#[tokio::test]

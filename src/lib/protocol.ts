@@ -448,20 +448,22 @@ export type IssueDetail = {
 	comments: ConversationComment[];
 };
 
-/** One read of the workspace's issues, in board order. Mirrors
- * `moon_protocol::issues::IssueList`. */
-export type IssueList = { repos: IssueRepo[]; issues: IssueRow[] };
+/** The Issues board as it is now. Mirrors `moon_protocol::issues`. */
+export type IssueList = { repos: IssueRepo[]; issues: IssueRow[]; starts: IssueStarts };
 
-/** `error` says why this repository's issues are missing. */
-export type IssueRepo = { repo: string; folderPath: string; error: string | null };
+/** `id` names server and repository, `name` is `owner/name`. */
+export type IssueRepo = { id: string; name: string; folderPath: string; error: string | null };
 
 /** `needs_you`: a question, a permission or a finished pull request waits. */
 export type IssueColumn = 'backlog' | 'todo' | 'working' | 'needs_you' | 'done';
 
+export type IssueChatState = 'working' | 'waiting_for_job' | 'waiting_for_owner' | 'stalled' | 'done' | 'idle';
+
 /** The chat that works on an issue, and what it does or waits for. */
-export type IssueChat = { title: string; note: string | null };
+export type IssueChat = { session: string; folderPath: string; title: string; state: IssueChatState; note: string };
 
 export type IssueRow = {
+	/** `IssueRepo.id`. */
 	repo: string;
 	number: number;
 	title: string;
@@ -473,6 +475,69 @@ export type IssueRow = {
 	assignees: string[];
 	commentCount: number;
 	updatedAt: string;
+	/** The open issues it depends on. */
+	waitsFor: string[];
+};
+
+/** `rests` says why nothing new starts although there is room. */
+export type IssueStarts = { isOn: boolean; limit: number; rests: string | null };
+
+/** Where in Todo a card goes. */
+export type IssueSpot =
+	| { kind: 'before'; key: string }
+	| { kind: 'after'; key: string }
+	| { kind: 'first' }
+	| { kind: 'last' };
+
+export type IssueMoveRequest = {
+	repo: string;
+	number: number;
+	column: IssueColumn;
+	spot: IssueSpot;
+	createLabels: boolean;
+};
+
+export type IssueStartRequest = { repo: string; number: number; createLabels: boolean };
+
+/** `needs_labels`: nothing was changed, since the repository lacks them. */
+export type IssueMove = { kind: 'moved'; list: IssueList } | { kind: 'needs_labels'; labels: string[] };
+
+export type IssueWords = { title: string; body: string };
+
+/** An issue opened beside the board. */
+export type IssueText = {
+	repo: string;
+	number: number;
+	words: IssueWords;
+	url: string;
+	open: boolean;
+	author: string | null;
+	createdAt: string;
+	labels: IssueLabel[];
+	milestone: string | null;
+	assignees: string[];
+	comments: ConversationComment[];
+};
+
+export type IssueOptions = { labels: IssueLabel[]; milestones: string[] };
+
+export type IssueDraft = { repo: string; words: IssueWords; labels: string[]; milestone: string | null };
+
+/** `problem` is what went wrong after it was made. */
+export type IssueMade = { repo: string; number: number; problem: string | null };
+
+export type IssueEditRequest = { repo: string; number: number; was: IssueWords; now: IssueWords };
+
+/** `changed`: nothing was saved, since someone else wrote `theirs`. */
+export type IssueEdit = { kind: 'saved' } | { kind: 'changed'; theirs: IssueWords };
+
+/** Only what is named changes. An empty milestone takes it away. */
+export type IssueSortRequest = {
+	repo: string;
+	number: number;
+	addLabels?: string[];
+	removeLabels?: string[];
+	milestone?: string;
 };
 
 /** The diff of a pull request opened without a checkout, from

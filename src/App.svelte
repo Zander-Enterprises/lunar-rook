@@ -99,6 +99,10 @@
 		if (isFocusInsideTerminal()) {
 			return true;
 		}
+		// It moves a card of the Issues board.
+		if (screen.current === 'issues') {
+			return true;
+		}
 		return isMac && isTextInputTarget(target);
 	}
 

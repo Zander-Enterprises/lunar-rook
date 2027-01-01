@@ -22,6 +22,7 @@
 //! 6. Cap iterations at [`MAX_TURN_ITERATIONS`] so a misbehaving
 //!    model can't run forever.
 
+mod board;
 mod canopy;
 pub use canopy::Refusal as CanopyRefusal;
 mod host_command;
@@ -281,6 +282,7 @@ struct CoderState {
 	/// in-flight folder) can share it cheaply.
 	folder_summaries: Arc<FolderSummaryService>,
 	memory: Memory,
+	board: board::BoardHome,
 	/// User's current model picks + `bill_to` org + user-added
 	/// providers. Shared with [`InferenceClient`] so a settings
 	/// flip reaches both the model selection (runner reads at
@@ -1631,6 +1633,7 @@ impl CoderHandle {
 				coder_sessions_dir,
 				folder_summaries,
 				memory,
+				board: board::BoardHome::default(),
 				models,
 				provider_keys,
 				hub_sync,
@@ -3025,6 +3028,21 @@ impl CoderHandle {
 		branch_name: Option<String>,
 		parent_folder: Option<String>,
 	) -> Result<(SessionSummary, moon_protocol::workspace::Workspace), CoderError> {
+		let from_default = parent_folder.is_none();
+		self
+			.create_worktree_session_from(base_branch, branch_name, parent_folder, from_default)
+			.await
+	}
+
+	/// As [`Self::create_worktree_session`]. `from_default` starts the fresh
+	/// branch at the repository's default branch, whatever is checked out.
+	async fn create_worktree_session_from(
+		&self,
+		base_branch: Option<String>,
+		branch_name: Option<String>,
+		parent_folder: Option<String>,
+		from_default: bool,
+	) -> Result<(SessionSummary, moon_protocol::workspace::Workspace), CoderError> {
 		use moon_core::host::WorktreeBranch;
 		let ui_driven = parent_folder.is_none();
 		let requested = match parent_folder {
@@ -3056,7 +3074,7 @@ impl CoderHandle {
 						format!("moon/agent-{:08x}", now_ms & 0xffff_ffff)
 					}
 				};
-				match (ui_driven, requested_worktree_branch) {
+				match (from_default, requested_worktree_branch) {
 					(true, _) => WorktreeBranch::NewFrom { name, start: None },
 					(false, Some(branch)) => WorktreeBranch::NewFrom {
 						name,
@@ -12361,7 +12379,7 @@ async fn refresh_system_prompt(
 	// Canopy's chat is told only what an overseer is, not a coder's rules.
 	if state.overseer.get().is_some() {
 		let mut session = rt.session.lock().await;
-		let prompt = crate::overseer::PROMPT.to_owned();
+		let prompt = crate::overseer::prompt();
 		if let Some(ChatMessage::System { content }) = session.messages.first_mut() {
 			*content = prompt;
 		} else {

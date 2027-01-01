@@ -2,10 +2,14 @@
 
 export type IssueRepo = { 
 /**
+ * Server and repository, since two servers can have the same name.
+ */
+id: string, 
+/**
  * `owner/name`.
  */
-repo: string, folderPath: string, 
+name: string, folderPath: string, 
 /**
- * Why this repository's issues are missing.
+ * Why this repository could not be read. Its issues may be out of date.
  */
 error: string | null, };

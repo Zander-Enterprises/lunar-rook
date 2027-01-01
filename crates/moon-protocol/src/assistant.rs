@@ -40,6 +40,58 @@ pub enum RookAction {
 		project: String,
 		name: String,
 	},
+	/// Puts a session away. It can be brought back.
+	Archive {
+		workspace: String,
+		id: String,
+	},
+	/// The workspace's Issues board (ADR 0199).
+	Board {
+		workspace: String,
+		ask: BoardAsk,
+	},
+}
+
+/// What Canopy asks a board. `repo` is `owner/name`, and may be empty when the
+/// board has one repository. Nothing here merges or deletes.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BoardAsk {
+	Read,
+	Issue {
+		repo: String,
+		number: u32,
+	},
+	Create {
+		repo: String,
+		title: String,
+		body: String,
+		labels: Vec<String>,
+	},
+	Edit {
+		repo: String,
+		number: u32,
+		/// As `Issue` gave it, to notice a change in between.
+		version: String,
+		title: Option<String>,
+		body: Option<String>,
+	},
+	Move {
+		repo: String,
+		number: u32,
+		column: crate::issues::IssueColumn,
+		/// Its key is `owner/name#number` here.
+		spot: crate::issues::IssueSpot,
+	},
+	Start {
+		repo: String,
+		number: u32,
+	},
+	Starts {
+		is_on: bool,
+		limit: u8,
+	},
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

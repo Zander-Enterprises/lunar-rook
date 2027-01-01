@@ -254,6 +254,10 @@ short digest of one, sends it a message, stops it (after the owner's yes), start
 a new one in a project, and asks a project's code graph where things are. It
 cannot answer a card. See [ADR 0170](decisions/0170-canopy-oversees-sessions.md).
 
+It fills and orders the Issues board and starts work from it, and archives
+sessions. Closing an issue needs the owner's yes, as stopping a session does. See
+[ADR 0199](decisions/0199-canopy-and-the-board.md).
+
 It also sets a session's goal when the owner asks, and shows each goal and its
 state. A goal that ends as blocked or stuck on an open workspace is told once in
 its chat, without a model turn and after any running one. See

@@ -92,6 +92,12 @@ pub(super) async fn changed(rt: &SessionRuntime, sink: &FolderEventSink) {
 	sink.send(CoderEvent::GoalChanged { goal: of(rt) });
 }
 
+/// Gives a chat of an issue its goal. The issue's own text is not in it: others
+/// can have written that.
+pub(super) fn set(rt: &SessionRuntime, text: &str) {
+	change(rt, |goal| *goal = Some(Goal::new(text)));
+}
+
 /// Gives a worker its task as its goal.
 pub(super) fn give(rt: &SessionRuntime, task: &str) {
 	change(rt, |goal| *goal = Some(Goal::for_worker(task)));

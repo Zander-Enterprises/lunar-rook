@@ -45,3 +45,4 @@ manual.
 - [phase-07-multi-workspace.md](phase-07-multi-workspace.md)
 - [phase-13-mobile-companion.md](phase-13-mobile-companion.md)
 - [phase-14-remote-bridge.md](phase-14-remote-bridge.md)
+- [phase-20-needs-you.md](phase-20-needs-you.md)

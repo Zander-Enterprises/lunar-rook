@@ -218,6 +218,8 @@ pub fn detail(events: &[CoderEvent], item: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use moon_coder::overseer::sessions_json;
+	use moon_protocol::assistant::{RookFacts, RookGoal, RookSession, RookState, RookWorkspace};
 	use serde_json::json;
 
 	fn user(text: &str) -> CoderEvent {
@@ -303,19 +305,24 @@ mod tests {
 		assert!(serde_json::to_string(&digest).unwrap().len() < 1000);
 	}
 
-	#[test]
-	fn the_worst_case_digest_stays_under_its_budget() {
-		let long = "word ".repeat(5000);
+	// More of everything than a digest keeps, each text made of `filler`.
+	fn crowded(filler: &str) -> Vec<CoderEvent> {
+		let long = filler.repeat(5000);
 		let mut events = vec![user(&long), answer(&long)];
 		for index in 0..100 {
 			events.push(call(
 				&format!("c{index}"),
 				"edit_file",
-				json!({"path": format!("src/{index}/{long}")}),
+				json!({"path": format!("{index}/{long}")}),
 			));
 			events.push(CoderEvent::Error { message: long.clone() });
 		}
-		let digest = digest(&events);
+		events
+	}
+
+	#[test]
+	fn the_worst_case_digest_stays_under_its_budget() {
+		let digest = digest(&crowded("word "));
 		assert_eq!(digest.calls.len(), MAX_CALLS);
 		assert_eq!(digest.earlier_calls, 100 - MAX_CALLS as u32);
 		assert_eq!(digest.files_changed.len(), MAX_FILES);
@@ -326,6 +333,81 @@ mod tests {
 		assert!(digest.errors.iter().all(|e| e.chars().count() <= ERROR_CHARS));
 		let size = serde_json::to_string(&digest).unwrap().len();
 		assert!(size < 6000, "digest was {size} bytes");
+	}
+
+	// The whole of what `session_digest` answers (ADR 0208).
+	fn told(digest: RookDigest, filler: &str) -> String {
+		let long = filler.repeat(5000);
+		let facts = RookFacts {
+			state: RookState::WaitingForOwner,
+			goal: Some(RookGoal {
+				text: long.clone(),
+				status: "blocked".into(),
+				note: long.clone(),
+			}),
+			commits: vec![long.clone(); 20],
+			pull_request: Some(long.clone()),
+			waiting_for: vec![long.clone(); 20],
+			stalled_since_ms: Some(0),
+			stalled_ms: i64::MAX,
+			..RookFacts::default()
+		};
+		let session = RookSession {
+			id: "i".repeat(64),
+			title: long.clone(),
+			project: long,
+			digest: Some(digest),
+			running: false,
+			failed: false,
+			interrupted: false,
+			archived: false,
+			updated_at_ms: 1,
+			facts: Some(facts),
+		};
+		let workspace = RookWorkspace {
+			id: "w".into(),
+			name: "Work".into(),
+			error: None,
+			unanswered: false,
+			sessions: vec![session],
+			text: None,
+			projects: Vec::new(),
+		};
+		sessions_json(&[workspace], i64::MAX).to_string()
+	}
+
+	#[test]
+	fn the_worst_case_of_a_whole_session_digest_stays_under_its_budget() {
+		// Wide characters, ones JSON escapes, and ones that are dropped.
+		for filler in ["\u{1f980}", "\"", "\\", "\u{1}"] {
+			let mut events = crowded(filler);
+			for index in 0..MAX_CALLS {
+				// Ids as long as providers make them, and the longest names and targets.
+				events.push(call(
+					&format!("{index:064}"),
+					&format!("{index}{}", filler.repeat(NAME_CHARS * 2)),
+					json!({"command": filler.repeat(TARGET_CHARS * 2)}),
+				));
+			}
+			events.push(call("q", QUESTION_TOOL, json!({})));
+			let size = told(digest(&events), filler).len();
+			assert!(size < 21_000, "{filler:?}: {size} bytes");
+		}
+	}
+
+	#[test]
+	fn a_digest_says_that_a_card_waits_and_nothing_of_it() {
+		let asked = json!({"questions":[{
+			"id":"q1",
+			"question":"Drop the users table?",
+			"options":[{"id":"o1","label":"Obliterate"}],
+		}]});
+		let events = vec![user("tidy up"), call("q", QUESTION_TOOL, asked)];
+		let told = told(digest(&events), "a");
+		assert!(told.contains(r#""waiting":"question""#), "{told}");
+		for secret in ["users table", "Obliterate"] {
+			assert!(!told.contains(secret), "{told}");
+		}
 	}
 
 	#[test]

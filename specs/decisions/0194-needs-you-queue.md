@@ -1,6 +1,6 @@
 # ADR 0194: One list of everything that needs the owner
 
-Extends [ADR 0187](0187-sessions-page.md). Answers cards as in [ADR 0171](0171-canopy-answers-every-request.md).
+Extends [ADR 0187](0187-sessions-page.md). Answers cards as in [ADR 0171](0171-canopy-answers-every-request.md). What Canopy's model is told is extended by [ADR 0208](0208-canopy-finds-what-needs-the-owner.md).
 
 ## Context
 

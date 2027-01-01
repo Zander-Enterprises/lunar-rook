@@ -1,6 +1,6 @@
 # ADR 0170: Canopy oversees sessions and does not touch code
 
-Extends [ADR 0165](0165-rook-assistant.md). Canopy's tools may not answer cards: [ADR 0171](0171-canopy-answers-every-request.md) stays the only way, by the owner's click.
+Extends [ADR 0165](0165-rook-assistant.md). Canopy's tools may not answer cards: [ADR 0171](0171-canopy-answers-every-request.md) stays the only way, by the owner's click. The listing's order and the digest's fields and size are extended by [ADR 0208](0208-canopy-finds-what-needs-the-owner.md).
 
 ## Context
 

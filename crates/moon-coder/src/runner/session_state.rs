@@ -8,6 +8,7 @@ use moon_protocol::assistant::{CanopyKind, RookFacts, RookGoal, RookNeed, RookNe
 
 use super::*;
 use crate::goal::{Goal, GoalStatus};
+use crate::overseer::{GOAL_CHARS, ITEM_CHARS};
 use crate::progress::{progress, Progress};
 use crate::sessions::SessionSummary;
 
@@ -144,9 +145,9 @@ fn goal_of(goal: Goal) -> RookGoal {
 		GoalStatus::Done => "done",
 	};
 	RookGoal {
-		text: crate::overseer::cut(&goal.text, 200),
+		text: crate::overseer::cut(&goal.text, GOAL_CHARS),
 		status: status.to_owned(),
-		note: crate::overseer::cut(&goal.note, 200),
+		note: crate::overseer::cut(&goal.note, GOAL_CHARS),
 	}
 }
 
@@ -268,7 +269,10 @@ impl CoderHandle {
 			state,
 			need,
 			goal: goal.map(goal_of),
-			waiting_for: waiting_for.iter().map(|job| crate::overseer::cut(job, 80)).collect(),
+			waiting_for: waiting_for
+				.iter()
+				.map(|job| crate::overseer::cut(job, ITEM_CHARS))
+				.collect(),
 			changed_at_ms: past.changed_at_ms,
 			change: past.change.clone(),
 			commits: past.commits.clone(),

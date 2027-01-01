@@ -332,11 +332,11 @@ pub fn close_worker_tool_definition() -> ToolDefinition {
 				},
 				"delete_branch": {
 					"type": "boolean",
-					"description": "Also delete the worker's branch. Default false (the branch is kept). Without `force` this refuses a branch whose commits aren't merged or pushed."
+					"description": "Also delete the worker's branch; it can be restored from the branch menu for 7 days. Default false (the branch is kept). Without `force` this refuses a branch whose commits aren't merged or pushed."
 				},
 				"force": {
 					"type": "boolean",
-					"description": "Close a worktree with uncommitted changes (they go to the trash with it) and, with `delete_branch`, delete the branch even if unmerged (those commits are lost). Default false."
+					"description": "Close a worktree with uncommitted changes (they go to the trash with it) and, with `delete_branch`, delete the branch even if unmerged (it can be restored from the branch menu for 7 days). Default false."
 				}
 			}
 		}),

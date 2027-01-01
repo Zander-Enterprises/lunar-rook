@@ -13,7 +13,7 @@ use moon_protocol::fs::{CollectPathsResult, DirEntry, EntryKind, ReadFileResult,
 use moon_protocol::git::{
 	BranchDiffStatus, BranchList, BranchListEntry, BranchSwitchTarget, CommitDiff, CommitEntry, GitBaseCheck,
 	GitBaseCheckFile, GitBranchInfo, GitCommitResult, GitFileBlame, GitFileStatus, GitLineBlame, GitMergeState,
-	GitPermalink, GitStatusEntry, GitWorktree, PrListScope, PrListStatus,
+	GitPermalink, GitStatusEntry, GitWorktree, PrListScope, PrListStatus, RemovedBranch,
 };
 use moon_protocol::git::{GitHead, GitHeadCommit, GitPick, GitReviewText};
 use moon_protocol::review::{PrDiffFile, PublishReviewRequest, PublishReviewResult, ReviewEvent, ReviewSide};
@@ -29,6 +29,7 @@ use crate::forge::{
 use crate::format;
 use crate::lint_staged::{LintStagedRules, LintStagedService};
 use crate::pre_save;
+use crate::removed_branches;
 use crate::shell::{ShellResolverHandle, ShellTarget};
 
 /// Result of [`WorkspaceHost::git_pull_request_diff`].
@@ -538,13 +539,21 @@ pub trait WorkspaceHost: Send + Sync {
 	async fn git_worktree_forget(&self, path: &Utf8Path) -> MoonResult<()>;
 
 	/// Delete a local branch: `git branch -d <name>`, or `-D` with
-	/// `force`. Used after merging a worktree's branch into the base
+	/// `force`, keeping its commit under a hidden ref for 7 days. Used after
+	/// merging a worktree's branch into the base
 	/// and pruning the worktree. The safe form refuses a branch whose
 	/// commits aren't merged into `HEAD` or its upstream, so callers
 	/// that can't vouch for the merge pass `force: false`. Errors
 	/// propagate git's stderr verbatim (not fully merged, branch not
 	/// found, checked out in a linked worktree, etc.).
 	async fn git_delete_branch(&self, name: &str, force: bool) -> MoonResult<()>;
+
+	/// Branches removed in the last 7 days, newest first.
+	async fn git_removed_branches(&self) -> MoonResult<Vec<RemovedBranch>>;
+
+	/// Bring back a removed branch. `reference` is its
+	/// [`RemovedBranch::reference`]; an existing branch is never overwritten.
+	async fn git_restore_branch(&self, reference: &str) -> MoonResult<()>;
 
 	/// Lightweight diff summary of the working tree against `HEAD`,
 	/// suitable for feeding to a small LLM that's suggesting a
@@ -2278,13 +2287,32 @@ impl WorkspaceHost for LocalHost {
 		let guard = self.git_lock("git_delete_branch").await;
 		let root = self.root.clone();
 		let name = name.to_owned();
-		let flag = if force { "-D" } else { "-d" };
 		tokio::task::spawn_blocking(move || {
 			let _guard = guard;
-			run_git_simple(&root, &["branch", flag, &name], &format!("git branch {flag} {name}"))
+			removed_branches::remove(&root, &name, force)
 		})
 		.await
 		.map_err(|e| MoonError::Internal(format!("git_delete_branch join error: {e}")))?
+	}
+
+	async fn git_removed_branches(&self) -> MoonResult<Vec<RemovedBranch>> {
+		// Read-only, so no git lock.
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || removed_branches::list(&root, crate::trashed::now()))
+			.await
+			.map_err(|e| MoonError::Internal(format!("git_removed_branches join error: {e}")))?
+	}
+
+	async fn git_restore_branch(&self, reference: &str) -> MoonResult<()> {
+		let guard = self.git_lock("git_restore_branch").await;
+		let root = self.root.clone();
+		let reference = reference.to_owned();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			removed_branches::restore(&root, &reference)
+		})
+		.await
+		.map_err(|e| MoonError::Internal(format!("git_restore_branch join error: {e}")))?
 	}
 
 	async fn git_diff_summary(&self) -> MoonResult<String> {
@@ -4166,7 +4194,7 @@ fn run_git_push(root: &Utf8Path) -> MoonResult<()> {
 /// command and see if it worked" SCM action) so network / auth /
 /// merge-conflict messages reach the user without us second-
 /// guessing their wording.
-fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()> {
+pub(crate) fn run_git_simple(root: &Utf8Path, args: &[&str], label: &str) -> MoonResult<()> {
 	let output = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
@@ -4252,7 +4280,13 @@ fn read_git_merge_state(root: &Utf8Path) -> GitMergeState {
 	let merging_ref = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
-		.args(["name-rev", "--name-only", "--no-undefined", &merge_head])
+		.args([
+			"name-rev",
+			"--name-only",
+			"--no-undefined",
+			"--exclude=refs/rook/*",
+			&merge_head,
+		])
 		.output()
 		.ok()
 		.filter(|o| o.status.success())

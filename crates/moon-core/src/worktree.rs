@@ -15,6 +15,8 @@
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_protocol::{MoonError, MoonResult};
 
+use crate::removed_branches::REMOVED_REFS;
+
 /// Directory name, under the parent repo, that holds its worktrees.
 /// Added to the parent's `.git/info/exclude` so it never shows up in
 /// the parent's `git status`.
@@ -453,32 +455,38 @@ fn save_loose_commits(checkout: &Utf8Path, label: &str) -> MoonResult<()> {
 	Ok(())
 }
 
-/// Drops the commits of `project` that were saved 7 days before `now` or earlier.
-pub fn drop_expired_commits(project: &Utf8Path, now: i64) -> MoonResult<()> {
+/// Drops the saved commits and removed branches of `project` that are 7 days old at `now`.
+pub fn drop_expired_refs(project: &Utf8Path, now: i64) -> MoonResult<()> {
 	// Without its own `.git`, git would answer for a repository around the folder.
 	if !project.join(".git").exists() {
 		return Ok(());
 	}
-	let listed = git_out(
-		project,
-		&["for-each-ref", "--format=%(objectname) %(refname)", KEPT_REFS],
-	)?;
+	for prefix in [KEPT_REFS, REMOVED_REFS] {
+		drop_expired_under(project, prefix, now)?;
+	}
+	Ok(())
+}
+
+fn drop_expired_under(project: &Utf8Path, prefix: &str, now: i64) -> MoonResult<()> {
+	let listed = git_out(project, &["for-each-ref", "--format=%(objectname) %(refname)", prefix])?;
 	let expired = listed
 		.lines()
 		.filter_map(|line| line.split_once(' '))
-		.filter(|(_, name)| saved_at(name).is_some_and(|saved| now.saturating_sub(saved) >= crate::trashed::KEEP_SECONDS));
+		.filter(|(_, name)| {
+			saved_at(name, prefix).is_some_and(|saved| now.saturating_sub(saved) >= crate::trashed::KEEP_SECONDS)
+		});
 	for (commit, name) in expired {
 		// Only the ref itself, and only while it still holds that commit.
 		if let Err(err) = git_out(project, &["update-ref", "--no-deref", "-d", name, commit]) {
-			tracing::warn!(error = %err, project = %project, "could not drop a saved commit");
+			tracing::warn!(error = %err, project = %project, "could not drop an expired ref");
 		}
 	}
 	Ok(())
 }
 
-/// When a saved ref was made, if its name says so.
-fn saved_at(name: &str) -> Option<i64> {
-	let (time, _) = name.strip_prefix(KEPT_REFS)?.split_once('/')?;
+/// When a ref below `prefix` was made, if its name says so.
+pub(crate) fn saved_at(name: &str, prefix: &str) -> Option<i64> {
+	let (time, _) = name.strip_prefix(prefix)?.split_once('/')?;
 	// A branch can be named as a number, but hardly with ten digits.
 	let is_time = time.len() >= 10 && time.bytes().all(|byte| byte.is_ascii_digit());
 	is_time.then(|| time.parse().ok()).flatten()
@@ -538,7 +546,7 @@ fn remote_refs_of(checkout: &Utf8Path, branch: &str) -> MoonResult<Vec<String>> 
 	)
 }
 
-fn git_out(path: &Utf8Path, args: &[&str]) -> MoonResult<String> {
+pub(crate) fn git_out(path: &Utf8Path, args: &[&str]) -> MoonResult<String> {
 	let out = crate::git::command()
 		.arg("-C")
 		.arg(path.as_std_path())
@@ -750,7 +758,7 @@ mod tests {
 		for name in [&old, &new, &odd[0], &odd[1]] {
 			git(&repo.main, &["update-ref", name, &head]);
 		}
-		drop_expired_commits(&repo.main, now).unwrap();
+		drop_expired_refs(&repo.main, now).unwrap();
 		let left = kept_refs(&repo.main);
 		assert!(!left.contains(&old), "{left}");
 		assert!(
@@ -769,10 +777,10 @@ mod tests {
 		// Each saving has 7 days of its own.
 		save_from_prune(&repo.work, "other").unwrap();
 		assert_eq!(kept_refs(&repo.work).lines().count(), 2);
-		drop_expired_commits(&repo.main, crate::trashed::now()).unwrap();
+		drop_expired_refs(&repo.main, crate::trashed::now()).unwrap();
 		assert!(survives_the_folder(&repo, &old));
 		let later = crate::trashed::now() + crate::trashed::KEEP_SECONDS;
-		drop_expired_commits(&repo.main, later).unwrap();
+		drop_expired_refs(&repo.main, later).unwrap();
 		assert_eq!(kept_refs(&repo.main), "");
 	}
 

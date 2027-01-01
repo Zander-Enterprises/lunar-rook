@@ -15,6 +15,7 @@ import {
 	isMoonError,
 	type AppState,
 	type BranchList,
+	type RemovedBranch,
 	type CoderSessionSummary,
 	type PrListScope,
 	type CompareBaseline,
@@ -1872,7 +1873,7 @@ class WorkspaceState {
 		}
 		const branch = folder.origin.branch;
 		const ok = await confirm(
-			`Merge ${branch} into ${baseBranch} and remove the worktree?\n\nThe folder goes to the system's trash and the branch is deleted — the merged commits live on ${baseBranch}.`,
+			`Merge ${branch} into ${baseBranch} and remove the worktree?\n\nThe folder goes to the system's trash and the branch is removed — the merged commits live on ${baseBranch}, and the branch can be restored from the branch menu for 7 days.`,
 			{ title: 'Merge & remove worktree', okLabel: 'Merge & remove', cancelLabel: 'Cancel' },
 		);
 		if (!ok) {
@@ -3752,11 +3753,15 @@ class WorkspaceState {
 		loading: boolean;
 		switching: boolean;
 		list: BranchList;
+		removed: RemovedBranch[];
+		restoring: boolean;
 	}>({
 		open: false,
 		loading: false,
 		switching: false,
 		list: { local: [], prs: [], prStatus: { kind: 'ok' } },
+		removed: [],
+		restoring: false,
 	});
 
 	/**
@@ -3778,7 +3783,10 @@ class WorkspaceState {
 			return;
 		}
 		this.branchSwitcher.open = true;
+		// Another folder's removed branches must not show while loading.
+		this.branchSwitcher.removed = [];
 		void this.refreshBranchList();
+		void this.refreshRemovedBranches();
 	}
 
 	closeBranchSwitcher() {
@@ -3897,6 +3905,44 @@ class WorkspaceState {
 		} finally {
 			this.branchSwitcher.loading = false;
 		}
+	}
+
+	/** Counts the requests: a late answer can be about another folder. */
+	#removedBranchesRequest = 0;
+
+	async refreshRemovedBranches() {
+		this.#removedBranchesRequest += 1;
+		const request = this.#removedBranchesRequest;
+		const isLatest = () => request === this.#removedBranchesRequest;
+		try {
+			const removed = await ipc.fs.removedBranches();
+			if (isLatest()) {
+				this.branchSwitcher.removed = removed;
+			}
+		} catch (err) {
+			if (isLatest()) {
+				this.branchSwitcher.removed = [];
+				this.flash(`Removed branches failed: ${formatError(err)}`);
+			}
+		}
+	}
+
+	async restoreRemovedBranch(branch: RemovedBranch) {
+		if (this.branchSwitcher.restoring) {
+			return;
+		}
+		this.branchSwitcher.restoring = true;
+		try {
+			await ipc.fs.restoreBranch(branch.reference);
+			this.flash(`Restored ${branch.name}.`);
+		} catch (err) {
+			this.flash(`Could not restore ${branch.name}: ${formatError(err)}`);
+		} finally {
+			this.branchSwitcher.restoring = false;
+		}
+		// Not waited for: the pull requests in the list can take a while.
+		void this.refreshBranchList();
+		void this.refreshRemovedBranches();
 	}
 
 	/**

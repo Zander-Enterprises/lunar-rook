@@ -775,6 +775,17 @@ export type BranchListEntry =
 	  };
 
 /**
+ * A branch removed in the last 7 days, which can still be restored.
+ * Mirrors `moon_protocol::git::RemovedBranch`.
+ */
+export type RemovedBranch = {
+	reference: string;
+	name: string;
+	lastCommitSubject: string;
+	daysLeft: number;
+};
+
+/**
  * Why the PR section of `BranchList.prs` is empty. The frontend
  * uses this to render the right empty-state row (or suppress the
  * section entirely for `unsupportedRemote`). Mirrors

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { workspace } from '../state.svelte';
-	import type { BranchListEntry, BranchSwitchTarget } from '../protocol';
+	import type { BranchListEntry, BranchSwitchTarget, RemovedBranch } from '../protocol';
 	import BranchIcon from './icons/BranchIcon.svelte';
 	import SparklesIcon from './icons/SparklesIcon.svelte';
 
@@ -15,6 +15,7 @@
 	// (filtering ought to surface stale matches too).
 	const DEFAULT_BRANCH_LIMIT = 10;
 	let branchesExpanded = $state(false);
+	let removedExpanded = $state(false);
 
 	// `[section, entry]` pairs flatten the two backend slices into a
 	// single navigation array so the same `selected` index addresses
@@ -60,6 +61,37 @@
 		);
 	}
 
+	const removedRows = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		return workspace.branchSwitcher.removed.filter(
+			(branch) => branch.name.toLowerCase().includes(q) || branch.lastCommitSubject.toLowerCase().includes(q),
+		);
+	});
+	// A query opens the list, as it does the collapsed branches.
+	const removedOpen: boolean = $derived.by(() => removedExpanded || query.trim() !== '');
+
+	function daysLeftText(days: number): string {
+		if (days === 0) {
+			return 'last day';
+		}
+		return days === 1 ? '1 day left' : `${days} days left`;
+	}
+
+	function toggleRemoved() {
+		// A query keeps the list open.
+		if (query.trim() === '') {
+			removedExpanded = !removedExpanded;
+		}
+		// Escape and the arrow keys are read from the input.
+		inputEl?.focus();
+	}
+
+	async function restore(branch: RemovedBranch) {
+		await workspace.restoreRemovedBranch(branch);
+		// The clicked button is disabled or gone.
+		inputEl?.focus();
+	}
+
 	$effect(() => {
 		if (workspace.branchSwitcher.open && inputEl) {
 			inputEl.focus();
@@ -67,6 +99,7 @@
 		}
 		if (!workspace.branchSwitcher.open) {
 			branchesExpanded = false;
+			removedExpanded = false;
 		}
 	});
 
@@ -310,6 +343,33 @@
 						Show {hiddenLocalCount} more {hiddenLocalCount === 1 ? 'branch' : 'branches'}
 					</li>
 				{/if}
+				{#if removedRows.length > 0}
+					<li class="removed-toggle" role="presentation">
+						<button type="button" aria-expanded={removedOpen} onclick={toggleRemoved}>
+							Recently removed ({removedRows.length})
+						</button>
+					</li>
+					{#if removedOpen}
+						{#each removedRows as branch (branch.reference)}
+							<li class="removed" role="presentation">
+								<span class="title">
+									<span class="branch-name">{branch.name}</span>
+									<span class="subject">{branch.lastCommitSubject}</span>
+								</span>
+								<span class="meta">{daysLeftText(branch.daysLeft)}</span>
+								<button
+									type="button"
+									class="restore"
+									aria-label="Restore {branch.name}"
+									disabled={workspace.branchSwitcher.restoring}
+									onclick={() => restore(branch)}
+								>
+									Restore
+								</button>
+							</li>
+						{/each}
+					{/if}
+				{/if}
 				{#if showPrSection}
 					<li class="section">Open PRs</li>
 					{#if firstPrIndex !== -1}
@@ -367,7 +427,7 @@
 						<li class="empty">{prEmptyMessage}</li>
 					{/if}
 				{/if}
-				{#if rows.length === 0 && !workspace.branchSwitcher.loading && query.trim() !== ''}
+				{#if rows.length === 0 && removedRows.length === 0 && !workspace.branchSwitcher.loading && query.trim() !== ''}
 					<li class="empty">No matches.</li>
 				{/if}
 			</ul>
@@ -596,6 +656,40 @@
 	}
 	.expand:hover {
 		color: var(--m-fg);
+	}
+	.removed-toggle button {
+		width: 100%;
+		padding: 6px 14px;
+		border: none;
+		background: transparent;
+		font-size: 13px;
+		color: var(--m-fg-subtle);
+		cursor: pointer;
+		text-align: left;
+	}
+	.removed-toggle button:hover {
+		color: var(--m-fg);
+	}
+	.removed {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		padding: 4px 14px;
+		color: var(--m-fg-muted);
+	}
+	.restore {
+		flex-shrink: 0;
+		padding: 2px 6px;
+		border: 1px solid var(--m-border);
+		border-radius: 4px;
+		background: transparent;
+		color: var(--m-fg-muted);
+		font-size: 13px;
+		cursor: pointer;
+	}
+	.restore:hover {
+		color: var(--m-accent-strong);
+		border-color: var(--m-accent);
 	}
 	.hint {
 		display: flex;

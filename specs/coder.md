@@ -2692,6 +2692,8 @@ changed or new files are refused without force, which drives the force
 re-confirm, and go along with it. If the trash fails, the folder stays.
 Rook notes each folder it trashes and deletes it from there after 7 days, as it
 does the commits it saved ([ADR 0204](decisions/0204-trashed-folders-expire.md)).
+A branch Rook removes is hidden and can be restored from the branch menu for as
+long ([ADR 0205](decisions/0205-removed-branches-can-be-restored.md)).
 A **half-gone** checkout — git already forgot it but ignored
 leftovers (`node_modules`, build output) kept the directory alive,
 where `git worktree remove` fails "is not a working tree" with or

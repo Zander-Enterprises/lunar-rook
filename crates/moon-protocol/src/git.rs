@@ -319,6 +319,21 @@ pub enum BranchListEntry {
 	},
 }
 
+/// A branch removed in the last 7 days, which can still be restored.
+#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovedBranch {
+	/// The hidden ref that holds it; what restore takes.
+	pub reference: String,
+	/// The branch's short name.
+	pub name: String,
+	/// First line of the tip commit.
+	pub last_commit_subject: String,
+	/// Whole days until it is deleted for good, rounded up.
+	pub days_left: u32,
+}
+
 /// Why the PR section of [`BranchList`] is empty. Surfaced in the
 /// palette as the section's empty-state row so the user knows
 /// whether to install gh, run `gh auth login` / `fj auth login`,

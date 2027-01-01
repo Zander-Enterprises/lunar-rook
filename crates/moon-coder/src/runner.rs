@@ -11773,7 +11773,7 @@ async fn close_one_worker(
 			if let Err(err) = parent.host.git_delete_branch(name, parsed.force).await {
 				return Err(CoderError::invalid_args(
 					TOOL,
-					format!("the worktree is gone, but branch `{name}` was not deleted: {err} — pass `force: true` to drop unmerged work, or close again without `delete_branch`"),
+					format!("the worktree is gone, but branch `{name}` was not deleted: {err} — pass `force: true` to drop unmerged work (the branch can be restored for 7 days), or close again without `delete_branch`"),
 				));
 			}
 			branch_deleted = true;

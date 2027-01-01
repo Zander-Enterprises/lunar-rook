@@ -4,6 +4,7 @@ use moon_protocol::fs::{CollectPathsResult, DirEntry, ReadFileResult, StatResult
 use moon_protocol::git::{
 	BranchDiffStatus, BranchList, BranchSwitchTarget, CommitDiff, CommitEntry, GitBranchInfo, GitChangeSummary,
 	GitCommitResult, GitFileBlame, GitFileStatus, GitMergeState, GitPermalink, GitStatusEntry, GitWorktree, PrListScope,
+	RemovedBranch,
 };
 use moon_protocol::git::{GitHead, GitHeadCommit, GitPick, GitReviewText};
 use moon_protocol::review::{PublishReviewRequest, PublishReviewResult};
@@ -682,6 +683,18 @@ pub async fn fs_branch_list(app: &AppCore, pr_scope: PrListScope) -> Result<Bran
 	entry.host.branch_list(pr_scope).await
 }
 
+/// Branches of the active folder removed in the last 7 days.
+pub async fn fs_removed_branches(app: &AppCore) -> Result<Vec<RemovedBranch>, MoonError> {
+	let entry = app.workspaces.require_active_folder().await?;
+	entry.host.git_removed_branches().await
+}
+
+/// Bring back a removed branch of the active folder.
+pub async fn fs_restore_branch(app: &AppCore, reference: String) -> Result<(), MoonError> {
+	let entry = app.workspaces.require_active_folder().await?;
+	entry.host.git_restore_branch(&reference).await
+}
+
 /// URL of the open PR for the active folder's current branch, or
 /// `null` when there's no matching PR / the forge's data path
 /// isn't available. The SCM panel uses this to retarget the "Open
@@ -836,6 +849,8 @@ crate::commands! {
 	fs_git_merge_state([app]),
 	fs_git_merge_abort([app]),
 	fs_branch_list([app] pr_scope: PrListScope),
+	fs_removed_branches([app]),
+	fs_restore_branch([app] reference: String),
 	fs_git_existing_pr_url([app]),
 	fs_branch_switch([app] target: BranchSwitchTarget),
 	fs_git_fetch([app]),

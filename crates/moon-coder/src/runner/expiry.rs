@@ -1,12 +1,13 @@
-//! Work folders Rook trashed, and commits it saved, are deleted for good after
-//! 7 days. Folders are noted as they go; a daily look deletes what is due.
+//! Work folders Rook trashed, commits it saved and branches it removed are
+//! deleted for good after 7 days. Folders are noted as they go; a daily look
+//! deletes what is due.
 
 use std::sync::atomic::Ordering;
 use std::sync::Weak;
 use std::time::Duration;
 
 use moon_core::trashed::{self, Note};
-use moon_core::worktree::drop_expired_commits;
+use moon_core::worktree::drop_expired_refs;
 use moon_core::WorkspaceHost;
 use moon_protocol::workspace::FolderOrigin;
 use moon_protocol::MoonResult;
@@ -85,7 +86,7 @@ async fn look(state: &CoderState) {
 	let looked = tokio::task::spawn_blocking(move || {
 		trashed::look(&notes, trashed::now(), |due_at| {
 			for project in projects {
-				if let Err(err) = drop_expired_commits(&project, due_at) {
+				if let Err(err) = drop_expired_refs(&project, due_at) {
 					tracing::warn!(error = %err, project = %project, "could not look for expired commits");
 				}
 			}

@@ -83,6 +83,7 @@ mod graph_mcp;
 mod job_tests;
 mod jobs;
 mod opencode;
+mod silence;
 mod work_map;
 mod worker_permissions;
 
@@ -249,6 +250,8 @@ struct CoderState {
 	/// What the user allowed "for this session", by Claude Code
 	/// session id. In memory: a restart asks again.
 	claude_grants: std::sync::Mutex<HashMap<String, claude_code::Grants>>,
+	/// How long a turn may be silent. Only tests set one of their own.
+	patience: std::sync::OnceLock<silence::Patience>,
 	/// See [`TurnSettled`].
 	turn_settled: broadcast::Sender<TurnSettled>,
 	/// Set in the Canopy popup only: its chat oversees sessions with the
@@ -1296,6 +1299,10 @@ impl Session {
 pub type Coder = CoderHandle;
 
 impl CoderState {
+	fn patience(&self) -> silence::Patience {
+		self.patience.get().copied().unwrap_or_default()
+	}
+
 	/// Get the [`FolderSession`] for `folder_path`, creating it on
 	/// first call. Cheap-clone return so callers can hold an `Arc`
 	/// across `await` boundaries without contending with the map's
@@ -1634,6 +1641,7 @@ impl CoderHandle {
 				awake: crate::awake::Awake::default(),
 				claude_usage: std::sync::Mutex::new(HashMap::new()),
 				claude_grants: std::sync::Mutex::new(HashMap::new()),
+				patience: Default::default(),
 				turn_settled,
 				overseer: std::sync::OnceLock::new(),
 				sessions_by_folder: Arc::new(RwLock::new(HashMap::new())),

@@ -2246,6 +2246,9 @@ nothing to wake it.
   how it ended, and whether the agent was told. After a restart, one that
   was running is `lost`: the chat is told once and looks into it, and no
   command is run again. A chat that can't go on by itself says so.
+- **Silence ends a turn** ([ADR 0202](decisions/0202-a-silent-turn-ends.md)):
+  after 15 minutes without a word, or 60 while a tool runs, it stops with an
+  error that the coordinator hears of too. An open card is not silence.
 - **Waiting is not finished.** A worker that ended its turn with jobs
   running has them in `waiting_for` (`observe_worker`, `list_workers`), and
   its coordinator is told so.

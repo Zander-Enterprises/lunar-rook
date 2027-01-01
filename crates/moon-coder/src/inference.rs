@@ -49,6 +49,11 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// instead.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
+/// How long a model may send nothing before its turn counts as stuck
+/// (ADR 0202). A local model can take minutes to read a long chat, and
+/// Claude Code waits ten for its own model before it asks again.
+pub(crate) const SILENCE_LIMIT: Duration = Duration::from_secs(15 * 60);
+
 /// Transient-status backoff (429 rate limits plus the 502/503/504
 /// gateway/overload class): retries sleep 2 s doubling per attempt
 /// up to a 2 min ceiling (2, 4, 8, 16, 32, 64, 120), then the
@@ -66,6 +71,15 @@ pub(crate) const RATE_LIMIT_MAX_RETRIES: u32 = 7;
 /// stays snappy.
 pub(crate) const ROTATION_MAX_RETRIES: u32 = 1;
 const RATE_LIMIT_BACKOFF_CAP: Duration = Duration::from_secs(120);
+
+fn http_client(silence_limit: Duration) -> Result<reqwest::Client, CoderError> {
+	reqwest::Client::builder()
+		.user_agent(concat!("moon-ide/", env!("CARGO_PKG_VERSION")))
+		.connect_timeout(CONNECT_TIMEOUT)
+		.read_timeout(silence_limit)
+		.build()
+		.map_err(CoderError::from)
+}
 
 /// Statuses worth the backoff ladder — and, once it's exhausted,
 /// model rotation. See the module doc above `RATE_LIMIT_MAX_RETRIES`.
@@ -1344,13 +1358,9 @@ impl InferenceClient {
 		// client-wide `.timeout()` here: a streaming generation can run
 		// for minutes and a blanket timeout would kill legitimate long
 		// turns. Non-streaming sends opt into a per-request timeout
-		// instead (see `send_once`). Streaming sends rely on the
-		// cancel-token `select!` plus the SSE read loop's own liveness.
-		let http = reqwest::Client::builder()
-			.user_agent(concat!("moon-ide/", env!("CARGO_PKG_VERSION")))
-			.connect_timeout(CONNECT_TIMEOUT)
-			.build()
-			.map_err(CoderError::from)?;
+		// instead (see `send_once`). Streaming sends end when nothing
+		// arrives for `SILENCE_LIMIT`; each piece starts that anew.
+		let http = http_client(SILENCE_LIMIT)?;
 		Ok(Self {
 			http,
 			auth,
@@ -3908,6 +3918,55 @@ mod tests {
 		assert!(find_event_boundary(b"data: x\r\n\r\nrest").is_some());
 		assert!(find_event_boundary(b"data: x\n").is_none());
 	}
+
+	/// A server that takes a request, sends `start` and then nothing more.
+	async fn silent_server(start: &'static str) -> String {
+		use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let address = format!("http://{}", listener.local_addr().unwrap());
+		tokio::spawn(async move {
+			let (mut stream, _) = listener.accept().await.unwrap();
+			let _ = stream.read(&mut [0u8; 4096]).await;
+			let _ = stream.write_all(start.as_bytes()).await;
+			std::future::pending::<()>().await;
+		});
+		address
+	}
+
+	/// What a request to it comes to. Fails the test if that is nothing.
+	async fn outcome_with(start: &'static str) -> Result<AssistantResponse, CoderError> {
+		let client = http_client(std::time::Duration::from_millis(300)).unwrap();
+		let address = silent_server(start).await;
+		let cancel = tokio_util::sync::CancellationToken::new();
+		let answer = async {
+			let response = client.get(address).send().await.map_err(CoderError::from)?;
+			consume_sse_stream(response, &cancel, |_| {}).await
+		};
+		tokio::time::timeout(std::time::Duration::from_secs(20), answer)
+			.await
+			.expect("it waited on a silent model")
+	}
+
+	#[tokio::test]
+	async fn a_model_that_goes_silent_is_not_waited_for() {
+		let never_answers = outcome_with("").await;
+		assert!(
+			matches!(never_answers, Err(CoderError::Transport(_))),
+			"{never_answers:?}"
+		);
+		let stops_midway = outcome_with(concat!(
+			"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n",
+			r#"data: {"choices":[{"index":0,"delta":{"content":"Hel"}}]}"#,
+			"\n\n"
+		))
+		.await;
+		assert!(
+			matches!(stops_midway, Err(CoderError::Transport(_))),
+			"{stops_midway:?}"
+		);
+	}
+
 	#[test]
 	fn a_413_names_its_byte_cap() {
 		let openrouter =

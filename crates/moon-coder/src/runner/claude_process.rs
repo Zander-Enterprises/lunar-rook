@@ -50,6 +50,8 @@ pub(super) struct ClaudeProcess {
 	in_background: HashSet<String>,
 	/// The commands of tool calls without a result yet.
 	commands: HashMap<String, String>,
+	/// The tool calls without a result yet.
+	calls: HashSet<String>,
 	/// Jobs it saw end without having answered to that yet.
 	untold: HashSet<String>,
 	/// How many of the chat's messages it was given or wrote.
@@ -104,6 +106,7 @@ impl ClaudeProcess {
 			tasks: HashMap::new(),
 			in_background: HashSet::new(),
 			commands: HashMap::new(),
+			calls: HashSet::new(),
 			untold: HashSet::new(),
 			knows: 0,
 			stops,
@@ -124,6 +127,15 @@ impl ClaudeProcess {
 	/// either about to be, or it was dropped, and must not be waited for.
 	pub(super) fn is_silent_about_a_message(&self) -> bool {
 		self.tells_state && self.resting && !self.unseen.is_empty()
+	}
+
+	/// Whether a message to it was not taken up yet.
+	pub(super) fn has_unseen(&self) -> bool {
+		!self.unseen.is_empty()
+	}
+
+	pub(super) fn runs_a_tool(&self) -> bool {
+		!self.calls.is_empty()
 	}
 
 	pub(super) fn forget_unseen(&mut self) {
@@ -267,7 +279,12 @@ impl ClaudeProcess {
 			}
 			("assistant", _) => {
 				self.untold.clear();
-				self.note_commands(&message["message"]["content"]);
+				self.note_calls(&message["message"]["content"]);
+				Vec::new()
+			}
+			// Calls that were cut off get no result of their own.
+			("result", _) => {
+				self.calls.clear();
 				Vec::new()
 			}
 			("user", _) => {
@@ -323,9 +340,14 @@ impl ClaudeProcess {
 		}))
 	}
 
-	fn note_commands(&mut self, blocks: &Value) {
-		for block in blocks.as_array().into_iter().flatten() {
-			if let (Some(id), Some(command)) = (block["id"].as_str(), block["input"]["command"].as_str()) {
+	fn note_calls(&mut self, blocks: &Value) {
+		let blocks = blocks.as_array().into_iter().flatten();
+		for block in blocks.filter(|block| block["type"] == "tool_use") {
+			let Some(id) = block["id"].as_str() else {
+				continue;
+			};
+			self.calls.insert(id.to_owned());
+			if let Some(command) = block["input"]["command"].as_str() {
 				self.commands.insert(id.to_owned(), command.to_owned());
 			}
 		}
@@ -339,6 +361,7 @@ impl ClaudeProcess {
 				continue;
 			};
 			self.commands.remove(call);
+			self.calls.remove(call);
 			let task = self.tasks.iter().find(|(_, (started_by, _))| started_by == call);
 			let text = claude_code::tool_result_text(block.get("content"));
 			if let (Some((id, _)), Some(path)) = (task, output_path(&text)) {

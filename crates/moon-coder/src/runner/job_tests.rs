@@ -35,10 +35,14 @@ impl Stage {
 	/// A chat whose `claude` took up its first message and is at work.
 	pub async fn with_a_running_turn() -> Stage {
 		let stage = Stage::new().await;
-		stage.coder.send("run the tests".into(), Vec::new()).await.unwrap();
-		stage.take_up("run the tests").await;
-		stage.say(&[state_of("running"), json!({ "type": "system", "subtype": "init" })]);
+		stage.start_turn().await;
 		stage
+	}
+
+	pub async fn start_turn(&self) {
+		self.coder.send("run the tests".into(), Vec::new()).await.unwrap();
+		self.take_up("run the tests").await;
+		self.say(&[state_of("running"), json!({ "type": "system", "subtype": "init" })]);
 	}
 
 	/// The same after it started the job `b1` and ended its turn.

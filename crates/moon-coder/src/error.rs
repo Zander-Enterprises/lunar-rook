@@ -115,6 +115,11 @@ pub enum CoderError {
 	#[error("turn was aborted")]
 	Aborted,
 
+	/// The program that ran the turn said nothing for so long that it
+	/// counts as stuck (ADR 0202).
+	#[error("{who} said nothing for {minutes} minutes, so Rook stopped this turn. The work so far is kept. Send a message to go on")]
+	WentSilent { who: &'static str, minutes: u64 },
+
 	/// Errors propagated from the workspace host (filesystem ops,
 	/// editorconfig, git). Pre-flattened to a string so the loop's
 	/// per-tool error path stays uniform.

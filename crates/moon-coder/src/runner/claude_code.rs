@@ -403,6 +403,8 @@ pub(super) async fn run_claude_code_turn(
 		folder: &folder_entry,
 		interrupted: None,
 		settles_at: None,
+		heard_at: tokio::time::Instant::now(),
+		has_answered: false,
 	};
 	let outcome = talk.hold(&mut claude, &mut turn, model.trim(), &prompt).await;
 	turn.finish_assistant().await;
@@ -447,6 +449,10 @@ struct Talk<'a> {
 	interrupted: Option<tokio::time::Instant>,
 	/// When a `claude` that doesn't tell its state counts as done.
 	settles_at: Option<tokio::time::Instant>,
+	/// When Claude last showed that it is at work.
+	heard_at: tokio::time::Instant,
+	/// Whether an answer ended and nothing followed it.
+	has_answered: bool,
 }
 
 impl Talk<'_> {
@@ -473,6 +479,7 @@ impl Talk<'_> {
 					return answer;
 				}
 			}
+			let patience = self.patience(claude);
 			tokio::select! {
 				heard = claude.hear() => {
 					let (message, is_held_back) = match heard {
@@ -484,7 +491,13 @@ impl Talk<'_> {
 						}
 						Heard::Ended => return answer.and(turn.exited(self.interrupted.is_some(), &claude.stderr)),
 					};
-					if let Some(result) = self.take(claude, turn, &message, is_held_back).await? {
+					let ended = self.take(claude, turn, &message, is_held_back).await?;
+					// Only now: the user may have taken hours to answer a card.
+					if shows_work(&message) {
+						self.heard_at = tokio::time::Instant::now();
+					}
+					if let Some(result) = ended {
+						self.has_answered = true;
 						answer = result;
 						if !claude.tells_state {
 							self.result_of_a_silent_one(&mut answer)?;
@@ -504,8 +517,29 @@ impl Talk<'_> {
 					claude.is_stuck = true;
 					return Err(CoderError::Aborted);
 				}
+				() = tokio::time::sleep_until(self.heard_at + patience), if self.interrupted.is_none() => {
+					if self.only_rest_is_missing(claude) {
+						return answer;
+					}
+					claude.is_stuck = true;
+					return Err(silence::went_silent("Claude Code", patience));
+				}
 			}
 		}
+	}
+
+	/// How long Claude may say nothing where it is now.
+	fn patience(&self, claude: &ClaudeProcess) -> Duration {
+		let patience = self.state.patience();
+		match self.only_rest_is_missing(claude) {
+			true => patience.answered,
+			false => patience.at_work(claude.runs_a_tool()),
+		}
+	}
+
+	/// Whether Claude answered all it was sent, and didn't say that it rests.
+	fn only_rest_is_missing(&self, claude: &ClaudeProcess) -> bool {
+		self.has_answered && !claude.has_unseen()
 	}
 
 	/// Acts on one message; `Some` when it ended an answer.
@@ -523,6 +557,7 @@ impl Talk<'_> {
 		let kind = message.get("type").and_then(Value::as_str);
 		if matches!(kind, Some("control_request" | "assistant" | "user" | "stream_event")) {
 			self.settles_at = None;
+			self.has_answered = false;
 		}
 		if claude.is_silent_about_a_message() {
 			self.settles_at = Some(tokio::time::Instant::now() + SETTLE_AFTER_RESULT);
@@ -631,6 +666,12 @@ pub(super) fn unanswered_user_messages(messages: &[ChatMessage]) -> Vec<(String,
 	}
 	out.reverse();
 	out
+}
+
+/// Whether `message` means that Claude gets on with its work. These two only
+/// say that the program is there, also when what it waits for never comes.
+fn shows_work(message: &Value) -> bool {
+	!matches!(message["type"].as_str(), Some("keep_alive" | "tool_progress"))
 }
 
 /// Whether Claude Code is between two steps. It looks at new messages
@@ -2362,6 +2403,23 @@ cat > /dev/null
 		assert!(replies[0].contains(crate::goal::TOOL), "{}", replies[0]);
 		// Not only unlisted: calling one by name is refused.
 		assert!(replies[1].contains("there is no tool `list_workers`"), "{}", replies[1]);
+	}
+
+	#[test]
+	fn a_sign_of_life_is_not_work() {
+		for kind in ["keep_alive", "tool_progress"] {
+			assert!(!shows_work(&json!({ "type": kind })), "{kind}");
+		}
+		for kind in [
+			"assistant",
+			"user",
+			"stream_event",
+			"control_request",
+			"result",
+			"system",
+		] {
+			assert!(shows_work(&json!({ "type": kind })), "{kind}");
+		}
 	}
 
 	#[test]

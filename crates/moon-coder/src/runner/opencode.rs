@@ -2,6 +2,7 @@
 //! (ADR 0156). OpenCode lives in the app's sandbox, and the two talk over the
 //! Agent Client Protocol: one line of JSON a message, on its stdin and stdout.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -19,6 +20,7 @@ use super::claude_code::{
 };
 use super::goals;
 use super::graph_mcp::{GraphServer, Served};
+use super::silence;
 use super::{
 	drain_pending_steers, graph_rule_for, read_agent_rules, read_personal_instructions, session_routing_path, CoderState,
 	FolderEventSink, SessionRuntime,
@@ -304,6 +306,7 @@ pub(super) async fn run_opencode_turn(
 		session_id: String::new(),
 		turn,
 		saying: Saying::default(),
+		running: HashSet::new(),
 		not_run: Vec::new(),
 		servers: graph.as_ref().map_or_else(|| json!([]), GraphServer::listed),
 		rt,
@@ -423,6 +426,8 @@ struct OpenCode<'a> {
 	session_id: String,
 	turn: TurnTranslator,
 	saying: Saying,
+	/// The tool calls that run now.
+	running: HashSet<String>,
 	/// What the model has to know of calls that OpenCode did not make itself.
 	not_run: Vec<String>,
 	/// The servers of the app that OpenCode may call.
@@ -550,6 +555,8 @@ impl OpenCode<'_> {
 	}
 
 	async fn next_message(&mut self) -> Result<Value, CoderError> {
+		let patience = self.state.patience().at_work(!self.running.is_empty());
+		let stuck_at = tokio::time::Instant::now() + patience;
 		loop {
 			let line = tokio::select! {
 				biased;
@@ -559,6 +566,7 @@ impl OpenCode<'_> {
 					return Err(CoderError::Aborted);
 				}
 				line = self.lines.next_line() => line,
+				() = tokio::time::sleep_until(stuck_at) => return Err(silence::went_silent("OpenCode", patience)),
 			};
 			let line = line
 				.map_err(|err| CoderError::Internal(format!("opencode: reading its output failed: {err}")))?
@@ -638,6 +646,11 @@ impl OpenCode<'_> {
 	/// A tool call that starts, with its whole input, or that ended.
 	async fn tool(&mut self, update: &Value) {
 		let id = update["toolCallId"].as_str().unwrap_or_default();
+		match update["status"].as_str() {
+			Some("in_progress") => self.running.insert(id.to_owned()),
+			Some("completed" | "failed") => self.running.remove(id),
+			_ => false,
+		};
 		match update["status"].as_str() {
 			Some("in_progress") if !self.turn.knows_call(id) => {
 				let (name, input) = shown_tool(update);

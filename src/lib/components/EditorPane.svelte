@@ -18,6 +18,8 @@
 	import { workspace, type SplitSide } from '../state.svelte';
 	import { isMarkdownPath } from '../util/markdown';
 	import { isReviewPath } from '../util/reviewPath';
+	import { isComposePath } from '../util/composePath';
+	import CommitComposeView from './CommitComposeView.svelte';
 	import { isGraphPath } from '../util/graphPath';
 	import { isInboxPath } from '../util/inboxPath';
 	import GraphView from './GraphView.svelte';
@@ -103,6 +105,9 @@
 		// everything else for that path.
 		if (isReviewPath(file.path)) {
 			return { path, file, kind: 'review' as const };
+		}
+		if (isComposePath(file.path)) {
+			return { path, file, kind: 'compose' as const };
 		}
 		// Diff view: explicit user gesture (tab toggle, palette,
 		// Ctrl+Shift+D, gutter click, SCM changes-tree click on a
@@ -273,6 +278,10 @@
 			{:else if view.file && view.kind === 'issue'}
 				{#key view.file.path}
 					<IssueView {side} />
+				{/key}
+			{:else if view.file && view.kind === 'compose'}
+				{#key workspace.activeFolderPath}
+					<CommitComposeView {side} />
 				{/key}
 			{:else if view.file && view.kind === 'review'}
 				{#key view.file.path}

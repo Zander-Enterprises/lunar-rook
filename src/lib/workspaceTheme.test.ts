@@ -1,7 +1,15 @@
 // @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 
-import { applyWorkspaceScheme, parseHexColor, rgbToHsl } from './workspaceTheme';
+import { NDER_SWATCHES } from './workspaceColors';
+import {
+	applyWorkspaceScheme,
+	contrastRatio,
+	DARK_SURFACE,
+	LIGHT_SURFACE,
+	parseHexColor,
+	readableAccent,
+} from './workspaceTheme';
 
 describe('parseHexColor', () => {
 	it('parses 6-digit hex with and without the leading #', () => {
@@ -15,7 +23,7 @@ describe('parseHexColor', () => {
 		expect(parseHexColor('0a8')).toEqual({ r: 0, g: 170, b: 136 });
 	});
 
-	it('rejects garbage that must fall back to the hash hue', () => {
+	it('rejects garbage that must fall back to the default', () => {
 		expect(parseHexColor('')).toBeNull();
 		expect(parseHexColor('#ffff')).toBeNull();
 		expect(parseHexColor('#gggggg')).toBeNull();
@@ -24,19 +32,26 @@ describe('parseHexColor', () => {
 	});
 });
 
-describe('rgbToHsl', () => {
-	it('round-trips the primaries', () => {
-		expect(rgbToHsl({ r: 255, g: 0, b: 0 })).toEqual({ h: 0, s: 1, l: 0.5 });
-		const green = rgbToHsl({ r: 0, g: 255, b: 0 });
-		expect(green.h).toBe(120);
-		const blue = rgbToHsl({ r: 0, g: 0, b: 255 });
-		expect(blue.h).toBe(240);
+describe('readableAccent', () => {
+	const white = { r: 255, g: 255, b: 255 };
+	const black = { r: 0, g: 0, b: 0 };
+	const picks = [...NDER_SWATCHES.map((swatch) => swatch.value), '#000000', '#ffffff', '#ff0000', '#808080'];
+
+	it.each(picks)('keeps %s readable in both themes', (pick) => {
+		const rgb = parseHexColor(pick)!;
+		expect(contrastRatio(readableAccent(rgb, DARK_SURFACE, white), DARK_SURFACE)).toBeGreaterThanOrEqual(4.5);
+		expect(contrastRatio(readableAccent(rgb, LIGHT_SURFACE, black), LIGHT_SURFACE)).toBeGreaterThanOrEqual(4.5);
 	});
 
-	it('reports zero hue and saturation for achromatic greys', () => {
-		expect(rgbToHsl({ r: 128, g: 128, b: 128 })).toEqual({ h: 0, s: 0, l: 128 / 255 });
-		expect(rgbToHsl({ r: 0, g: 0, b: 0 }).s).toBe(0);
-		expect(rgbToHsl({ r: 255, g: 255, b: 255 }).s).toBe(0);
+	it('leaves an already readable pick exactly as chosen', () => {
+		const lavender = parseHexColor('#c1b3ff')!;
+		expect(readableAccent(lavender, DARK_SURFACE, white)).toEqual(lavender);
+	});
+
+	it('keeps a grey grey', () => {
+		const { r, g, b } = readableAccent(parseHexColor('#333333')!, DARK_SURFACE, white);
+		expect(r).toBe(g);
+		expect(g).toBe(b);
 	});
 });
 
@@ -48,19 +63,21 @@ function schemeCss(): string {
 }
 
 describe('applyWorkspaceScheme', () => {
-	it('writes the picked hue into both palettes', () => {
-		applyWorkspaceScheme('dummy', '#ffd700');
+	it('writes the picked colour into both palettes', () => {
+		applyWorkspaceScheme('dummy', '#9eeab7');
 		const css = schemeCss();
-		expect(css).toContain('--m-accent: hsl(51 65% 72%)');
-		expect(css).toContain('--m-accent-light: hsl(51 60% 38%)');
+		expect(css).toContain('--m-accent: rgb(158 234 183)');
+		expect(css).toContain('--m-current: rgb(158 234 183)');
+		expect(css).toMatch(/--m-accent-light: rgb\(/);
+		expect(css).toMatch(/--m-current-light: rgb\(/);
 	});
 
-	it('never tints surfaces, borders or text', () => {
-		applyWorkspaceScheme('dummy', '#ffd700');
-		expect(schemeCss()).not.toMatch(/--m-(bg|border|fg)/);
+	it('never tints surfaces, text, focus or status colours', () => {
+		applyWorkspaceScheme('dummy', '#ff0000');
+		expect(schemeCss()).not.toMatch(/--m-(bg|border|fg|focus|success|warning|danger|git|syntax)/);
 	});
 
-	it.each([null, 'not-a-color', '#333333'])('stays neutral for %s, clearing an earlier accent', (color) => {
+	it.each([null, 'not-a-color'])('uses the defaults for %s, clearing an earlier accent', (color) => {
 		applyWorkspaceScheme('dummy', '#ffd700');
 		applyWorkspaceScheme('dummy', color);
 		expect(schemeCss()).toBe('');
@@ -80,8 +97,8 @@ describe('applyWorkspaceScheme', () => {
 	// while :root itself carries no inline `--m-accent`.
 	it('does not inline the scheme on :root (theme flip must win the cascade)', () => {
 		document.documentElement.style.removeProperty('--m-accent');
-		applyWorkspaceScheme('dummy', '#7ea3ff');
+		applyWorkspaceScheme('dummy', '#c1b3ff');
 		expect(document.documentElement.style.getPropertyValue('--m-accent')).toBe('');
-		expect(schemeCss()).toContain('--m-accent: hsl(223 65% 72%)');
+		expect(schemeCss()).toContain('--m-accent: rgb(193 179 255)');
 	});
 });

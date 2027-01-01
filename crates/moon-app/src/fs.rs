@@ -5,7 +5,7 @@ use moon_protocol::git::{
 	BranchDiffStatus, BranchList, BranchSwitchTarget, CommitDiff, CommitEntry, GitBranchInfo, GitChangeSummary,
 	GitCommitResult, GitFileBlame, GitFileStatus, GitMergeState, GitPermalink, GitStatusEntry, GitWorktree, PrListScope,
 };
-use moon_protocol::git::{GitPick, GitReviewText};
+use moon_protocol::git::{GitHead, GitHeadCommit, GitPick, GitReviewText};
 use moon_protocol::review::{PublishReviewRequest, PublishReviewResult};
 use moon_protocol::MoonError;
 
@@ -554,7 +554,7 @@ pub async fn fs_git_commit_selected(
 	app: &AppCore,
 	folder: String,
 	message: String,
-	amend: bool,
+	amend: Option<GitHead>,
 	picks: Vec<GitPick>,
 	replace_staged: bool,
 	new_branch: Option<String>,
@@ -753,15 +753,11 @@ pub async fn fs_git_fetch(app: &AppCore) -> Result<(), MoonError> {
 	entry.host.git_fetch().await
 }
 
-/// `git log -1 --pretty=%B` — subject + body of the current `HEAD`
-/// commit. Used by the SCM panel to prefill the commit message
-/// when the user toggles "amend" on with an empty draft. Empty
-/// string when there's nothing to read (no commits yet, not a
-/// repo, git unavailable); the panel renders that as "amend with
-/// no prefill" rather than a flash toast.
-pub async fn fs_git_head_commit_message(app: &AppCore) -> Result<String, MoonError> {
+/// The last commit's message and identity, for an amend. `None` before the
+/// first commit.
+pub async fn fs_git_head_commit(app: &AppCore) -> Result<Option<GitHeadCommit>, MoonError> {
 	let entry = app.workspaces.require_active_folder().await?;
-	entry.host.git_head_commit_message().await
+	entry.host.git_head_commit().await
 }
 
 /// Recent commits on the current branch for the SCM panel's
@@ -828,7 +824,7 @@ crate::commands! {
 	fs_git_review_text([app] folder: String, path: String),
 	fs_git_selected_patch([app] folder: String, picks: Vec<GitPick>),
 	fs_git_staged_apart([app] folder: String, picks: Vec<GitPick>),
-	fs_git_commit_selected([app] folder: String, message: String, amend: bool, picks: Vec<GitPick>, replace_staged: bool, new_branch: Option<String>),
+	fs_git_commit_selected([app] folder: String, message: String, amend: Option<GitHead>, picks: Vec<GitPick>, replace_staged: bool, new_branch: Option<String>),
 	fs_git_commit([app] message: String, amend: bool),
 	fs_git_worktree_add([app] path: String, branch: String),
 	fs_git_worktree_list([app]),
@@ -843,7 +839,7 @@ crate::commands! {
 	fs_git_existing_pr_url([app]),
 	fs_branch_switch([app] target: BranchSwitchTarget),
 	fs_git_fetch([app]),
-	fs_git_head_commit_message([app]),
+	fs_git_head_commit([app]),
 	fs_git_log([app] limit: Option<u32>),
 	fs_git_commit_diff([app] sha: String),
 	fs_git_revert([app] sha: String),

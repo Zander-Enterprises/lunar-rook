@@ -1,13 +1,23 @@
 <script lang="ts">
 	import { workspaceCreate } from '../workspaceCreate.svelte';
+	import WorkspaceColorField from './WorkspaceColorField.svelte';
+
+	// Creating goes on without the dialog, so closing it would only hide that.
+	function dismiss() {
+		if (!workspaceCreate.busy) {
+			workspaceCreate.close();
+		}
+	}
 
 	function onKeydown(event: KeyboardEvent) {
 		if (event.key === 'Escape') {
 			event.preventDefault();
-			workspaceCreate.close();
+			dismiss();
 			return;
 		}
-		if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey) {
+		// Enter on the colour controls is theirs.
+		const isInName = event.target instanceof HTMLInputElement && event.target.type === 'text';
+		if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && isInName) {
 			event.preventDefault();
 			void workspaceCreate.submit();
 		}
@@ -22,10 +32,10 @@
 	<div
 		class="backdrop"
 		role="presentation"
-		onclick={() => workspaceCreate.close()}
+		onclick={dismiss}
 		onkeydown={(e) => {
 			if (e.key === 'Escape') {
-				workspaceCreate.close();
+				dismiss();
 			}
 		}}
 		tabindex="-1"
@@ -50,13 +60,16 @@
 				autocomplete="off"
 				spellcheck="false"
 			/>
+			<WorkspaceColorField
+				value={workspaceCreate.color}
+				disabled={workspaceCreate.busy}
+				onpick={(color) => (workspaceCreate.color = color)}
+			/>
 			{#if workspaceCreate.error}
 				<p class="error" role="alert">{workspaceCreate.error}</p>
 			{/if}
 			<div class="actions">
-				<button type="button" class="ghost" onclick={() => workspaceCreate.close()} disabled={workspaceCreate.busy}
-					>Cancel</button
-				>
+				<button type="button" class="ghost" onclick={dismiss} disabled={workspaceCreate.busy}>Cancel</button>
 				<button
 					type="button"
 					class="primary"
@@ -104,10 +117,10 @@
 		letter-spacing: -0.024em;
 		line-height: 1.5;
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
-	input {
+	input[type='text'] {
 		background: var(--m-bg-2);
 		border: 1px solid var(--m-border);
 		border-radius: var(--m-radius-md);
@@ -116,13 +129,13 @@
 		color: var(--m-fg);
 		font-family: inherit;
 	}
-	input:focus {
+	input[type='text']:focus {
 		outline: 2px solid var(--m-focus);
 		outline-offset: 2px;
 	}
 	.error {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 	}
 	.actions {

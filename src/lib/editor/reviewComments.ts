@@ -660,7 +660,7 @@ const reviewBaseTheme = EditorView.baseTheme({
 		border: 'none',
 		borderRadius: '3px',
 		color: 'var(--m-bg)',
-		fontSize: '11px',
+		fontSize: '13px',
 		fontWeight: '700',
 		lineHeight: '1',
 		cursor: 'pointer',
@@ -683,7 +683,7 @@ const reviewBaseTheme = EditorView.baseTheme({
 	},
 	'.cm-review-card-range': {
 		fontFamily: 'var(--m-font-mono, monospace)',
-		fontSize: '10px',
+		fontSize: '13px',
 		fontVariantNumeric: 'tabular-nums',
 		color: 'var(--m-fg-muted)',
 		background: 'var(--m-bg-overlay, var(--m-bg))',
@@ -704,11 +704,11 @@ const reviewBaseTheme = EditorView.baseTheme({
 	},
 	'.cm-review-card-time': {
 		color: 'var(--m-fg-muted)',
-		fontSize: '11px',
+		fontSize: '13px',
 	},
 	'.cm-review-card-staleflag': {
 		color: 'var(--m-git-modified, #e2c08d)',
-		fontSize: '10px',
+		fontSize: '13px',
 		textTransform: 'uppercase',
 		letterSpacing: '0.03em',
 	},
@@ -726,7 +726,7 @@ const reviewBaseTheme = EditorView.baseTheme({
 		border: '1px solid transparent',
 		borderRadius: '4px',
 		color: 'var(--m-fg-muted)',
-		fontSize: '11px',
+		fontSize: '13px',
 		cursor: 'pointer',
 	},
 	'.cm-review-card-btn:hover': {
@@ -758,14 +758,14 @@ const reviewBaseTheme = EditorView.baseTheme({
 	},
 	'.cm-review-markdown code': {
 		fontFamily: 'var(--m-font-mono, monospace)',
-		fontSize: '11px',
+		fontSize: '13px',
 	},
 	'.cm-review-composer': {
 		padding: '6px',
 	},
 	'.cm-review-composer-range': {
 		fontFamily: 'var(--m-font-mono, monospace)',
-		fontSize: '10px',
+		fontSize: '13px',
 		fontVariantNumeric: 'tabular-nums',
 		color: 'var(--m-fg-muted)',
 		background: 'var(--m-bg-overlay, var(--m-bg))',
@@ -805,7 +805,7 @@ const reviewBaseTheme = EditorView.baseTheme({
 		border: '1px solid var(--m-border)',
 		borderRadius: '4px',
 		color: 'var(--m-fg)',
-		fontSize: '11px',
+		fontSize: '13px',
 		cursor: 'pointer',
 	},
 	'.cm-review-composer-btn:hover': {

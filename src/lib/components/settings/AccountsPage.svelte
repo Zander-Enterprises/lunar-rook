@@ -9,15 +9,17 @@
 	import type { ChatGptAccount, ChatGptDeviceCode, CoderProviderConfig, ProviderKind } from '../../protocol';
 
 	import CloudWorkspaces from './CloudWorkspaces.svelte';
+	import { reportUnsaved } from './unsaved';
 
 	type Props = {
 		/** Open straight on this kind's form. */
 		addKind: ProviderKind | null;
 		/** An account was added. `ready`: it can answer without choosing a model first. */
 		onAdded: (ready: boolean) => void;
-		onClose: () => void;
+		/** Close the dialog, if the user agrees, and then do `next`. */
+		closeFor: (next: () => void) => void;
 	};
-	let { addKind, onAdded, onClose }: Props = $props();
+	let { addKind, onAdded, closeFor }: Props = $props();
 
 	type Preset = {
 		kind: ProviderKind;
@@ -67,6 +69,9 @@
 		is_new: boolean;
 	};
 	let draft = $state<Draft | null>(null);
+	/** The form as it was opened, to tell whether anything was typed. */
+	let openedDraft = '';
+	reportUnsaved(() => draft !== null && JSON.stringify(draft) !== openedDraft);
 	let busy = $state(false);
 	let message = $state<string | null>(null);
 	let error = $state<string | null>(null);
@@ -129,6 +134,7 @@
 		}
 		const id = await coder.newProviderId();
 		draft = { ...preset, id, api_key: '', payload_cap: '', is_new: true };
+		openedDraft = JSON.stringify(draft);
 	}
 
 	function openEdit(account: CoderProviderConfig): void {
@@ -142,6 +148,7 @@
 			payload_cap: account.payload_cap_mb ? String(account.payload_cap_mb) : '',
 			is_new: false,
 		};
+		openedDraft = JSON.stringify(draft);
 	}
 
 	function reset(): void {
@@ -312,8 +319,7 @@
 					type="button"
 					onclick={() => {
 						// Its code shows in a dialog of its own.
-						onClose();
-						void coder.startDeviceFlow();
+						closeFor(() => void coder.startDeviceFlow());
 					}}>Hugging Face</button
 				>
 			{/if}

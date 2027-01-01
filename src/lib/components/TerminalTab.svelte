@@ -597,7 +597,7 @@
 		box-shadow: 0 8px 28px rgb(0 0 0 / 35%);
 	}
 	.cmd-prompt-label {
-		font-size: 11px;
+		font-size: 13px;
 		font-weight: 600;
 		letter-spacing: 0.03em;
 		text-transform: uppercase;
@@ -618,7 +618,7 @@
 		border-color: var(--m-accent, #4f8cff);
 	}
 	.cmd-prompt-hint {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-muted, var(--m-fg));
 		min-height: 14px;
 	}

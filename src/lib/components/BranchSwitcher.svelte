@@ -452,7 +452,7 @@
 	}
 	.section {
 		padding: 6px 14px 2px 14px;
-		font-size: 10px;
+		font-size: 13px;
 		text-transform: uppercase;
 		letter-spacing: 0.08em;
 		color: var(--m-fg-subtle);
@@ -493,13 +493,13 @@
 	}
 	.branch-name {
 		font-family: var(--m-font-mono);
-		font-size: 12px;
+		font-size: 13px;
 		color: inherit;
 		flex: 1;
 	}
 	.pr-num {
 		font-family: var(--m-font-mono);
-		font-size: 12px;
+		font-size: 13px;
 		color: inherit;
 		opacity: 0.85;
 		/* Keep the PR number whole even when the row is tight; the
@@ -511,13 +511,13 @@
 	.pr-title {
 		color: inherit;
 		opacity: 0.75;
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.meta {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-size: 11px;
+		font-size: 13px;
 		color: inherit;
 		opacity: 0.7;
 		white-space: nowrap;
@@ -573,7 +573,7 @@
 		opacity: 1;
 	}
 	.badge {
-		font-size: 10px;
+		font-size: 13px;
 		padding: 0 5px;
 		border-radius: 3px;
 		background: var(--m-bg-3);
@@ -585,11 +585,11 @@
 	.empty {
 		padding: 8px 14px;
 		color: var(--m-fg-subtle);
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.expand {
 		padding: 6px 14px;
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		cursor: pointer;
 		text-align: left;
@@ -603,7 +603,7 @@
 		justify-content: space-between;
 		padding: 6px 12px;
 		border-top: 1px solid var(--m-border);
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 	}
 	.modes {
@@ -615,7 +615,7 @@
 		border: 1px solid var(--m-border);
 		border-radius: 4px;
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 		background: transparent;
 		cursor: pointer;
 	}

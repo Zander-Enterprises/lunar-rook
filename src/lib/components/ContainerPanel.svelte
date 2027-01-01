@@ -186,7 +186,7 @@
 		border-radius: 6px;
 		padding: 10px 12px;
 		box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 		display: flex;
 		flex-direction: column;
@@ -243,7 +243,7 @@
 		flex: 1 1 0;
 		min-width: 0;
 		font: inherit;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 		background: var(--m-bg-overlay);
 		color: var(--m-fg);
@@ -303,7 +303,7 @@
 			Menlo,
 			Consolas,
 			monospace;
-		font-size: 11px;
+		font-size: 13px;
 		resize: vertical;
 	}
 	.persist-save {
@@ -325,7 +325,7 @@
 			Menlo,
 			Consolas,
 			monospace;
-		font-size: 11px;
+		font-size: 13px;
 		line-height: 1.4;
 		max-height: 240px;
 		overflow: auto;

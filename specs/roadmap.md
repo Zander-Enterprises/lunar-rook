@@ -226,3 +226,9 @@ Decision: [ADR 0128 — file-backed secrets for headless processes](decisions/01
 ## Phase 18 — Claude plan through Claude Code (removed)
 
 Removed in [ADR 0133](decisions/0133-remove-claude-code.md).
+
+## Phase 21 — Approved visual design
+
+Black and silver surfaces, text at 13px or more, a workspace accent chosen at creation, settings as a list of sections, and a Git panel that picks files while the commit is written in a tab. Decisions: [ADR 0190](decisions/0190-workspace-accent-chosen-at-creation.md), [ADR 0191](decisions/0191-commit-written-in-a-tab.md), [ADR 0192](decisions/0192-settings-sections.md). Real local dictation is later work.
+
+**Acceptance**: colour chosen at creation and kept across reopen and rename; settings pages keep their saving and unsaved input; every Git action still reachable, and no commit pushes.

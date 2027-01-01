@@ -312,3 +312,7 @@ most 12 per turn, and after the turn has finished.
 - Players have controls and never autoplay. A file the webview can't play says
   so. SVG is drawn as an image, so no script runs; HTML is not media.
 - Remote URLs are never turned into players or fetched by the strip.
+
+## Type size
+
+UI and code text is 13px or larger; long-form transcript text is 14px. Narrow panels use truncation or scrolling, never smaller type.

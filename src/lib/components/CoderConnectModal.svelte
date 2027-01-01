@@ -128,7 +128,7 @@
 	}
 	.lede {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 		line-height: 1.5;
 	}
@@ -169,12 +169,12 @@
 		opacity: 0.6;
 	}
 	.link {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		word-break: break-all;
 	}
 	.hint {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		margin: 0;
 	}
@@ -182,7 +182,7 @@
 		color: var(--m-fg-muted);
 	}
 	.error {
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 		background: color-mix(in srgb, var(--m-danger) 12%, transparent);
 		border-radius: 4px;

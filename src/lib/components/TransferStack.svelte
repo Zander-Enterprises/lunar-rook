@@ -60,7 +60,7 @@
 		padding: 8px 12px;
 		border-radius: 6px;
 		box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.row.failed {
 		border-color: var(--m-danger);
@@ -83,7 +83,7 @@
 		color: var(--m-fg-muted);
 		border-radius: 4px;
 		padding: 1px 8px;
-		font-size: 11px;
+		font-size: 13px;
 		cursor: pointer;
 	}
 	.action:hover {

@@ -1,4 +1,5 @@
 import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
+import { CommitComposer } from './commitComposer.svelte';
 import { GitSelection } from './gitSelection.svelte';
 import { fileUrl, subscribe } from './transport';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -8,6 +9,7 @@ import { ipc } from './ipc';
 import { setMarkdownRepoUrl } from './markdown';
 import { reviewNotes } from './reviewNotes.svelte';
 import {
+	type GitHead,
 	defaultEditorConfig,
 	formatError,
 	type AppState,
@@ -67,6 +69,7 @@ import { fingerprint, fingerprintEquals, type ContentFingerprint } from './util/
 import { fileKindFor, isPreviewKind, type FileKind, type PreviewKind } from './util/fileKind';
 import { isMarkdownPath } from './util/markdown';
 import { isReviewPath, REVIEW_PATH } from './util/reviewPath';
+import { COMPOSE_PATH, isComposePath } from './util/composePath';
 import { GRAPH_PATH, isGraphPath } from './util/graphPath';
 import { INBOX_PATH, isInboxPath } from './util/inboxPath';
 import { inbox } from './inbox.svelte';
@@ -439,7 +442,7 @@ class FolderState {
 	// per folder. In-memory only (not in `FolderSession` on
 	// disk); IDE restart clears the draft, which matches how
 	// editor scratch buffers behave today.
-	commitDraft = $state('');
+	readonly commitComposer = new CommitComposer();
 
 	// Scroll-restore snapshot for this folder's Review changes
 	// pseudo-tab. `ReviewView` writes it on unmount (the file whose
@@ -1290,13 +1293,9 @@ class WorkspaceState {
 	 * that case (the SCM panel doesn't render without a folder
 	 * anyway).
 	 */
-	get commitDraft(): string {
-		return this.activeFolderState?.commitDraft ?? '';
-	}
-	set commitDraft(value: string) {
-		if (this.activeFolderState) {
-			this.activeFolderState.commitDraft = value;
-		}
+	private readonly emptyComposer = new CommitComposer();
+	get commitComposer(): CommitComposer {
+		return this.activeFolderState?.commitComposer ?? this.emptyComposer;
 	}
 
 	activePath: string | null = $derived(this.focusedSide === 'left' ? this.leftActive : this.rightActive);
@@ -3297,7 +3296,8 @@ class WorkspaceState {
 	 * re-fetch so the tree's git status, blame, and the branch
 	 * label all settle.
 	 */
-	async commitChanges(message: string, amend = false) {
+	async commitChanges(message: string, amend: GitHead | null = null) {
+		const composer = this.commitComposer;
 		const trimmed = message.trim();
 		if (trimmed.length === 0 && !amend) {
 			this.flash('Commit message is empty.');
@@ -3331,7 +3331,8 @@ class WorkspaceState {
 			void coder.associateActiveSessionBranch();
 			return true;
 		} catch (err) {
-			this.flash(`Commit failed: ${formatError(err)}`);
+			composer.error = `Commit failed: ${formatError(err)}`;
+			this.flash(composer.error);
 			return false;
 		}
 	}
@@ -3366,6 +3367,7 @@ class WorkspaceState {
 	}
 
 	async commitChangesOnNewBranch(branch: string, message: string) {
+		const composer = this.commitComposer;
 		const trimmedBranch = branch.trim();
 		const trimmedMessage = message.trim();
 		if (trimmedBranch.length === 0) {
@@ -3388,14 +3390,7 @@ class WorkspaceState {
 			if (replacesStaged === null) {
 				return false;
 			}
-			const result = await ipc.fs.gitCommitSelected(
-				folder,
-				trimmedMessage,
-				false,
-				picks,
-				replacesStaged,
-				trimmedBranch,
-			);
+			const result = await ipc.fs.gitCommitSelected(folder, trimmedMessage, null, picks, replacesStaged, trimmedBranch);
 			selection.lastCommit = null;
 			selection.committed(picks);
 			this.flash(result.warning ?? `Committed ${result.shortSha} on ${trimmedBranch}: ${result.summary}`);
@@ -3410,7 +3405,8 @@ class WorkspaceState {
 			void this.syncWorktreeBranchLabel();
 			return true;
 		} catch (err) {
-			this.flash(`Commit failed: ${formatError(err)}`);
+			composer.error = `Commit failed: ${formatError(err)}`;
+			this.flash(composer.error);
 			return false;
 		}
 	}
@@ -3575,6 +3571,7 @@ class WorkspaceState {
 	 * letting git produce the merge commit.
 	 */
 	async commitMerge(message: string) {
+		const composer = this.commitComposer;
 		const suspicious = await this.findLeftoverConflictMarkerFiles();
 		if (suspicious.length > 0) {
 			const ok = await confirm(
@@ -3585,12 +3582,15 @@ class WorkspaceState {
 				return false;
 			}
 		}
+		if (composer !== this.commitComposer) {
+			return false;
+		}
 		try {
 			const result = await ipc.fs.gitCommit(message, false);
 			this.flash(`Committed ${result.shortSha}: ${result.summary}`);
 			// Refresh `gitMergeState` *before* returning so the SCM
 			// panel's merge-prefill `$effect` sees `inProgress: false`
-			// the moment the local handler clears `commitDraft`. The
+			// the moment the local handler clears the draft. The
 			// fs-watcher would refresh us too once `.git/MERGE_HEAD`
 			// disappears, but on that path there's a window where the
 			// effect re-runs with stale `inProgress: true` +
@@ -3600,7 +3600,8 @@ class WorkspaceState {
 			void this.refreshActiveFolder();
 			return true;
 		} catch (err) {
-			this.flash(`Commit merge failed: ${formatError(err)}`);
+			composer.error = `Commit merge failed: ${formatError(err)}`;
+			this.flash(composer.error);
 			return false;
 		}
 	}
@@ -3663,7 +3664,7 @@ class WorkspaceState {
 			// Refresh `gitMergeState` synchronously alongside the
 			// branch so the panel's merge-prefill `$effect` sees
 			// `inProgress: false` before the local handler touches
-			// `commitDraft`. Same race as `commitMerge`.
+			// the draft. Same race as `commitMerge`.
 			await Promise.all([this.refreshGitBranch(), this.refreshGitMergeState()]);
 			void this.refreshActiveFolder();
 			return true;
@@ -4993,12 +4994,21 @@ class WorkspaceState {
 	 * and HEAD fetch all skip it (see `isSyntheticBufferPath`).
 	 */
 	openReviewTab(side: SplitSide = this.focusedSide) {
-		const path = REVIEW_PATH;
+		this.openSyntheticTab(REVIEW_PATH, 'Review changes', side);
+	}
+
+	/** Open (or focus) the tab where the next commit is written. */
+	openCommitComposer(side: SplitSide = this.focusedSide) {
+		this.openSyntheticTab(COMPOSE_PATH, 'Commit changes', side);
+	}
+
+	/** A tab that backs onto no file; see `isSyntheticBufferPath`. */
+	private openSyntheticTab(path: string, name: string, side: SplitSide) {
 		const existing = this.openFiles.find((f) => f.path === path);
 		if (!existing) {
 			const file: OpenFile = {
 				path,
-				name: 'Review changes',
+				name,
 				kind: 'text',
 				isUntitled: false,
 				text: '',
@@ -5491,6 +5501,10 @@ class WorkspaceState {
 		// stub buffer on demand.
 		if (isReviewPath(path)) {
 			this.openReviewTab(side);
+			return;
+		}
+		if (isComposePath(path)) {
+			this.openCommitComposer(side);
 			return;
 		}
 		if (isInboxPath(path)) {
@@ -7900,6 +7914,7 @@ export function isSyntheticBufferPath(path: string): boolean {
 	return (
 		isUntitledPath(path) ||
 		isReviewPath(path) ||
+		isComposePath(path) ||
 		isCommitPath(path) ||
 		isPrPath(path) ||
 		isIssuePath(path) ||

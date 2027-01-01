@@ -108,7 +108,7 @@ function moonTheme(dark: boolean): Extension {
 				alignItems: 'center',
 				gap: '6px',
 				padding: '6px 8px',
-				fontSize: '12px',
+				fontSize: '13px',
 				lineHeight: '1.45',
 			},
 			'.cm-diagnosticText': {
@@ -131,7 +131,7 @@ function moonTheme(dark: boolean): Extension {
 				borderRadius: '4px',
 				padding: '2px 8px',
 				margin: '0',
-				fontSize: '11px',
+				fontSize: '13px',
 				cursor: 'pointer',
 			},
 			'.cm-diagnosticAction:hover': {
@@ -155,7 +155,7 @@ function moonTheme(dark: boolean): Extension {
 				maxWidth: '72ch',
 				maxHeight: '360px',
 				overflow: 'auto',
-				fontSize: '12px',
+				fontSize: '13px',
 				lineHeight: '1.5',
 				color: 'var(--m-fg)',
 			},
@@ -187,7 +187,7 @@ function moonTheme(dark: boolean): Extension {
 				alignItems: 'center',
 				gap: '8px',
 				padding: '6px 8px',
-				fontSize: '12px',
+				fontSize: '13px',
 			},
 			'.cm-lsp-rename-label': {
 				color: 'var(--m-fg-muted)',
@@ -271,7 +271,7 @@ function moonTheme(dark: boolean): Extension {
 			},
 			'.cm-panel.cm-search label': {
 				color: 'var(--m-fg-muted)',
-				fontSize: '12px',
+				fontSize: '13px',
 			},
 			'.cm-panel.cm-search [name=close]': {
 				color: 'var(--m-fg-muted)',

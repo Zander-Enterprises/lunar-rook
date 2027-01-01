@@ -136,7 +136,7 @@
 		align-items: center;
 		justify-content: center;
 		font: inherit;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 		background: var(--m-bg-overlay);
 		border: 1px solid var(--m-border);

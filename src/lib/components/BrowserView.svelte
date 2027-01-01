@@ -103,7 +103,7 @@
 		min-width: 0;
 		padding: 3px 8px;
 		font-family: var(--m-font-mono);
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 		background: var(--m-bg);
 		border: 1px solid var(--m-border);
@@ -132,7 +132,7 @@
 		cursor: default;
 	}
 	.badge {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 	}
 	.frame {

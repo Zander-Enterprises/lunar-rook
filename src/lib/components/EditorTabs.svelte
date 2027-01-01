@@ -984,7 +984,7 @@
 	}
 	.dirty {
 		color: var(--m-warning);
-		font-size: 9px;
+		font-size: 13px;
 		line-height: 1;
 	}
 	.pending-edit {

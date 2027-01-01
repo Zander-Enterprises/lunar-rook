@@ -6,6 +6,7 @@
 	import { coder } from '../../coder.svelte';
 	import { formatError } from '../../protocol';
 	import { workspace } from '../../state.svelte';
+	import { reportUnsaved } from './unsaved';
 
 	onMount(() => {
 		void coder.loadWebSearchConfigured();
@@ -137,6 +138,13 @@
 	let mcpDraft = $state<McpDraft | null>(null);
 	let mcpBusy = $state(false);
 	let mcpError = $state<string | null>(null);
+
+	reportUnsaved(
+		() =>
+			webKeyDraft.trim() !== '' ||
+			slackDraft.trim() !== '' ||
+			(mcpDraft !== null && Object.values(mcpDraft).some((field) => field.trim() !== '')),
+	);
 
 	// One `KEY=VALUE` per line; blank lines ignored. Anything
 	// without an `=` is a user error worth surfacing — silently

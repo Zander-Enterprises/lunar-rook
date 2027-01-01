@@ -1,39 +1,104 @@
 <script lang="ts">
-	// The settings: a page each for the models, the accounts they come
-	// from, instructions, tools, and the rest. Changes save as they are made.
-	import { onMount } from 'svelte';
+	// The settings: a list of sections, basic first, and one page at a time.
+	import { onMount, tick } from 'svelte';
 	import { coder } from '../coder.svelte';
 	import type { CoderModelSettings, ProviderKind } from '../protocol';
+	import { workspacePicker } from '../workspacePicker.svelte';
 	import { formatError } from '../protocol';
 	import CloseIcon from './icons/CloseIcon.svelte';
 	import AccountsPage from './settings/AccountsPage.svelte';
 	import AdvancedPage from './settings/AdvancedPage.svelte';
+	import AppearancePage from './settings/AppearancePage.svelte';
+	import GeneralPage from './settings/GeneralPage.svelte';
 	import InstructionsPage from './settings/InstructionsPage.svelte';
 	import JobsPage from './settings/JobsPage.svelte';
 	import ModelsPage from './settings/ModelsPage.svelte';
 	import MemoryPage from './settings/MemoryPage.svelte';
 	import SkillsPage from './settings/SkillsPage.svelte';
 	import ToolsPage from './settings/ToolsPage.svelte';
+	import { trackUnsaved } from './settings/unsaved';
+	import { PAGE_GROUPS, type SettingsPage } from './settings/pages';
 
 	type Props = {
 		onClose: () => void;
 		/** Open straight on this kind's add form. */
 		addKind?: ProviderKind | null;
+		initialPage?: SettingsPage;
 	};
-	let { onClose, addKind = null }: Props = $props();
+	let { onClose, addKind = null, initialPage = 'General' }: Props = $props();
 
-	const PAGES = ['Models', 'Jobs', 'Accounts', 'Instructions', 'Memory', 'Skills', 'Tools', 'Advanced'] as const;
+	const hasUnsaved = trackUnsaved();
 
 	// svelte-ignore state_referenced_locally
-	let page = $state<(typeof PAGES)[number]>(addKind === null ? 'Models' : 'Accounts');
+	const firstPage: SettingsPage = addKind === null ? initialPage : 'Accounts';
+	let page = $state<SettingsPage>(firstPage);
+	// Visited pages stay mounted, so what was typed in one survives a look at another.
+	let visited = $state<SettingsPage[]>([firstPage]);
 	let adding = $state(false);
+	/** What to do once the user agrees to discard unsaved input. */
+	let leaving = $state<(() => void) | null>(null);
 	let error = $state<string | null>(null);
 	let card: HTMLDivElement | undefined = $state();
+	let keepButton: HTMLButtonElement | undefined = $state();
+	let focusBeforeAsking: Element | null = null;
 
 	onMount(() => {
+		const opener = document.activeElement;
 		card?.focus();
 		void coder.loadModelSettings().then(() => coder.loadCatalogs());
+		return () => {
+			if (opener instanceof HTMLElement && opener.isConnected) {
+				opener.focus();
+			}
+		};
 	});
+
+	function open(next: SettingsPage): void {
+		page = next;
+		if (!visited.includes(next)) {
+			visited.push(next);
+		}
+		void tick().then(() => keepFocusInside(document.activeElement));
+	}
+
+	/** Focus on a hidden or removed control would leave Escape unheard. */
+	function keepFocusInside(wanted: Element | null): void {
+		const isUsable = wanted instanceof HTMLElement && card?.contains(wanted) && !wanted.closest('[hidden]');
+		(isUsable ? wanted : card)?.focus();
+	}
+
+	function leave(then: () => void): void {
+		if (!hasUnsaved()) {
+			then();
+			return;
+		}
+		if (leaving === null) {
+			focusBeforeAsking = document.activeElement;
+		}
+		leaving = then;
+		void tick().then(() => keepButton?.focus());
+	}
+
+	function keepEditing(): void {
+		leaving = null;
+		void tick().then(() => keepFocusInside(focusBeforeAsking));
+	}
+
+	function close(): void {
+		leave(onClose);
+	}
+
+	/** Close the dialog for something that takes its place. */
+	function closeFor(next: () => void): void {
+		leave(() => {
+			onClose();
+			next();
+		});
+	}
+
+	function editWorkspace(): void {
+		closeFor(() => void workspacePicker.open());
+	}
 
 	// One at a time, so a quick second change builds on the first.
 	let saving: Promise<void> = Promise.resolve();
@@ -54,21 +119,35 @@
 
 	function onAdded(ready: boolean): void {
 		if (ready && addKind !== null) {
-			onClose();
+			close();
 			return;
 		}
-		page = 'Models';
+		open('Models');
 		// Its models are on the list by themselves until the user has their own.
 		adding = !ready || (coder.modelSettings?.model_list ?? []).length > 0;
 	}
 
 	function onKeyDown(event: KeyboardEvent): void {
-		if (event.key === 'Escape') {
-			event.stopPropagation();
-			onClose();
+		if (event.key !== 'Escape') {
+			return;
+		}
+		event.stopPropagation();
+		if (leaving !== null) {
+			keepEditing();
+			return;
+		}
+		close();
+	}
+
+	// With nothing focused, the key never reaches the dialog.
+	function onStrayKeyDown(event: KeyboardEvent): void {
+		if (event.target === document.body) {
+			onKeyDown(event);
 		}
 	}
 </script>
+
+<svelte:window onkeydown={onStrayKeyDown} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
@@ -76,7 +155,7 @@
 	role="presentation"
 	onclick={(event) => {
 		if (event.target === event.currentTarget) {
-			onClose();
+			close();
 		}
 	}}
 >
@@ -89,44 +168,63 @@
 		bind:this={card}
 		onkeydown={onKeyDown}
 	>
-		<nav aria-label="Settings">
-			{#each PAGES as name (name)}
-				<button
-					type="button"
-					class:active={page === name}
-					aria-current={page === name ? 'page' : undefined}
-					onclick={() => {
-						page = name;
-						adding = false;
-					}}>{name}</button
-				>
+		<header>
+			<h2>Settings</h2>
+			<button type="button" class="close" title="Close (Esc)" aria-label="Close" onclick={close}>
+				<CloseIcon size={16} />
+			</button>
+		</header>
+		{#if leaving !== null}
+			<div class="discard" role="alertdialog" aria-label="Discard unsaved changes?">
+				<span>Some of what you typed is not saved.</span>
+				<button type="button" bind:this={keepButton} onclick={keepEditing}>Keep editing</button>
+				<button type="button" class="danger" onclick={() => leaving?.()}>Discard</button>
+			</div>
+		{/if}
+		<div class="body">
+			<nav aria-label="Settings sections">
+				{#each PAGE_GROUPS as group (group[0])}
+					<div class="group">
+						{#each group as name (name)}
+							<button
+								type="button"
+								class:active={page === name}
+								aria-current={page === name ? 'page' : undefined}
+								onclick={() => open(name)}>{name}</button
+							>
+						{/each}
+					</div>
+				{/each}
+			</nav>
+			{#each visited as name (name)}
+				<div class="settings-page" hidden={page !== name}>
+					{#if error !== null}
+						<p class="error" role="alert">Not saved: {error}</p>
+					{/if}
+					{#if name === 'General'}
+						<GeneralPage onOpen={open} onEditWorkspace={editWorkspace} />
+					{:else if name === 'Appearance & editor'}
+						<AppearancePage />
+					{:else if name === 'Models'}
+						<ModelsPage bind:adding {save} onAddAccount={() => open('Accounts')} />
+					{:else if name === 'Jobs'}
+						<JobsPage {save} />
+					{:else if name === 'Accounts'}
+						<AccountsPage {addKind} {onAdded} {closeFor} />
+					{:else if name === 'Instructions'}
+						<InstructionsPage />
+					{:else if name === 'Memory'}
+						<MemoryPage />
+					{:else if name === 'Skills'}
+						<SkillsPage />
+					{:else if name === 'Tools'}
+						<ToolsPage />
+					{:else}
+						<AdvancedPage {save} />
+					{/if}
+				</div>
 			{/each}
-		</nav>
-		<div class="settings-page">
-			{#if error !== null}
-				<p class="error" role="alert">Not saved: {error}</p>
-			{/if}
-			{#if page === 'Models'}
-				<ModelsPage bind:adding {save} onAddAccount={() => (page = 'Accounts')} />
-			{:else if page === 'Jobs'}
-				<JobsPage {save} />
-			{:else if page === 'Accounts'}
-				<AccountsPage {addKind} {onAdded} {onClose} />
-			{:else if page === 'Instructions'}
-				<InstructionsPage />
-			{:else if page === 'Memory'}
-				<MemoryPage />
-			{:else if page === 'Skills'}
-				<SkillsPage />
-			{:else if page === 'Tools'}
-				<ToolsPage />
-			{:else}
-				<AdvancedPage {save} />
-			{/if}
 		</div>
-		<button type="button" class="close" title="Close (Esc)" aria-label="Close" onclick={onClose}>
-			<CloseIcon size={15} />
-		</button>
 	</div>
 </div>
 
@@ -141,32 +239,71 @@
 		background: rgba(0, 0, 0, 0.6);
 	}
 	.card {
-		position: relative;
 		display: flex;
-		width: min(780px, calc(100% - 32px));
-		height: min(600px, calc(100% - 32px));
+		flex-direction: column;
+		width: min(960px, calc(100% - 32px));
+		height: min(720px, calc(100% - 32px));
 		overflow: hidden;
 		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-lg);
+		border-radius: var(--m-radius-md);
 		background: var(--m-bg);
 		box-shadow: var(--m-shadow-pop);
 		font-size: var(--m-text-md);
 		outline: none;
 	}
+	header {
+		display: flex;
+		flex: 0 0 56px;
+		align-items: center;
+		justify-content: space-between;
+		padding: 0 var(--m-space-3) 0 var(--m-space-4);
+		border-bottom: 1px solid var(--m-border);
+	}
+	h2 {
+		margin: 0;
+		font-size: 18px;
+		font-weight: 600;
+		line-height: 26px;
+	}
+	.discard {
+		display: flex;
+		align-items: center;
+		gap: var(--m-space-2);
+		padding: var(--m-space-2) var(--m-space-4);
+		border-bottom: 1px solid var(--m-border);
+		color: var(--m-warning);
+	}
+	.discard span {
+		flex: 1;
+	}
+	.body {
+		display: flex;
+		flex: 1;
+		min-height: 0;
+	}
 	nav {
 		display: flex;
-		flex: 0 0 150px;
+		flex: 0 0 208px;
 		flex-direction: column;
-		gap: 2px;
+		gap: var(--m-space-3);
+		overflow-y: auto;
 		padding: var(--m-space-3) var(--m-space-2);
+		background: var(--m-bg-1);
 		border-right: 1px solid var(--m-border);
 	}
+	.group {
+		display: flex;
+		flex-direction: column;
+		gap: 2px;
+	}
 	nav button,
-	.close {
-		height: 30px;
+	.close,
+	.discard button {
+		height: 36px;
 		padding: 0 var(--m-space-3);
 		border: 0;
-		border-radius: var(--m-radius-md);
+		border-left: 2px solid transparent;
+		border-radius: var(--m-radius-sm);
 		background: transparent;
 		color: var(--m-fg-muted);
 		font: inherit;
@@ -178,18 +315,38 @@
 		color: var(--m-fg);
 	}
 	nav button.active {
+		border-left-color: var(--m-current);
 		background: var(--m-bg-3);
 		color: var(--m-fg);
 	}
 	.close {
-		position: absolute;
-		top: var(--m-space-3);
-		right: var(--m-space-3);
 		display: inline-flex;
 		align-items: center;
 		justify-content: center;
-		width: 30px;
+		width: 32px;
+		height: 32px;
 		padding: 0;
+		border: 0;
+	}
+	.discard button {
+		height: 32px;
+		border: 1px solid var(--m-border-strong);
+		color: var(--m-fg);
+	}
+	.discard button.danger {
+		color: var(--m-danger);
+	}
+	button:focus-visible {
+		outline: 2px solid var(--m-focus);
+		outline-offset: 2px;
+	}
+	@media (max-width: 760px) {
+		nav {
+			flex-basis: 176px;
+		}
+		.settings-page {
+			padding: 20px;
+		}
 	}
 
 	/* The look the pages share. */
@@ -199,8 +356,11 @@
 		flex-direction: column;
 		gap: var(--m-space-4);
 		min-width: 0;
-		padding: var(--m-space-4) 56px var(--m-space-4) var(--m-space-4);
+		padding: 32px;
 		overflow-y: auto;
+	}
+	.settings-page[hidden] {
+		display: none;
 	}
 	.settings-page :global {
 		h3,
@@ -238,7 +398,7 @@
 		}
 		.hint {
 			color: var(--m-fg-muted);
-			font-size: var(--m-text-sm);
+			font-size: var(--m-text-md);
 			line-height: 1.5;
 		}
 		.error {
@@ -277,7 +437,7 @@
 			min-width: 0;
 			overflow: hidden;
 			color: var(--m-fg-subtle);
-			font-size: var(--m-text-sm);
+			font-size: var(--m-text-md);
 			text-overflow: ellipsis;
 			white-space: nowrap;
 		}
@@ -286,11 +446,11 @@
 		}
 		.default {
 			padding: 0 var(--m-space-2);
-			font-size: var(--m-text-sm);
+			font-size: var(--m-text-md);
 		}
 		button {
 			flex: none;
-			height: 30px;
+			height: 32px;
 			padding: 0 var(--m-space-3);
 			border: 0;
 			border-radius: var(--m-radius-md);
@@ -316,7 +476,7 @@
 			padding: 0 var(--m-space-2);
 			background: transparent;
 			color: var(--m-fg-muted);
-			font-size: var(--m-text-sm);
+			font-size: var(--m-text-md);
 		}
 		button.quiet:hover:not(:disabled) {
 			background: var(--m-bg-3);
@@ -356,7 +516,7 @@
 			box-sizing: border-box;
 			flex: none;
 			width: 100%;
-			height: 34px;
+			height: 32px;
 			padding: 0 var(--m-space-3);
 			border: 1px solid transparent;
 			border-radius: var(--m-radius-md);

@@ -420,7 +420,7 @@
 		border-radius: 6px;
 		padding: 10px 12px;
 		box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 		display: flex;
 		flex-direction: column;
@@ -506,7 +506,7 @@
 		display: grid;
 		grid-template-columns: max-content 1fr;
 		gap: 2px 8px;
-		font-size: 11px;
+		font-size: 13px;
 	}
 	.meta dt {
 		color: var(--m-fg-subtle);
@@ -542,7 +542,7 @@
 		flex: 1 1 0;
 		min-width: 0;
 		font: inherit;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 		background: var(--m-bg-overlay);
 		color: var(--m-fg);
@@ -646,7 +646,7 @@
 	}
 	.svc-btn {
 		font: inherit;
-		font-size: 10px;
+		font-size: 13px;
 		line-height: 1;
 		background: transparent;
 		color: var(--m-fg-muted);
@@ -708,7 +708,7 @@
 	   project-wide Start). Quiet by design — the tooltip carries
 	   the explanation. */
 	.svc-profile {
-		font-size: 10px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		background: var(--m-bg-overlay);
 		border: 1px solid var(--m-border);
@@ -721,7 +721,7 @@
 	}
 	.svc-state {
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 	}
 	.svc-running {
 		color: var(--m-success);
@@ -735,22 +735,22 @@
 	   the row word still says "running". */
 	.health-ok {
 		color: var(--m-success);
-		font-size: 11px;
+		font-size: 13px;
 		margin-left: 4px;
 	}
 	.health-warn {
 		color: var(--m-warning, var(--m-fg-muted));
-		font-size: 11px;
+		font-size: 13px;
 		margin-left: 4px;
 	}
 	.health-bad {
 		color: var(--m-danger);
-		font-size: 11px;
+		font-size: 13px;
 		margin-left: 4px;
 	}
 	.health-text {
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 		margin-left: 4px;
 	}
 	.svc-paused,

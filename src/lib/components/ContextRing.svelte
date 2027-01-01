@@ -194,7 +194,7 @@
 		gap: 2px;
 	}
 	.cache-tell {
-		font-size: 9px;
+		font-size: 13px;
 		line-height: 1;
 		color: var(--m-fg-muted);
 		white-space: nowrap;

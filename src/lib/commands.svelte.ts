@@ -446,7 +446,7 @@ export const builtInCommands: Command[] = [
 	{
 		id: 'settings.open',
 		title: 'Settings: Open',
-		run: () => coder.openSettings(),
+		run: () => coder.openSettings(null, 'General'),
 	},
 	{
 		id: 'graph.open',

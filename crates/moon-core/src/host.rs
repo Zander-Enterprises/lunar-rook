@@ -15,7 +15,7 @@ use moon_protocol::git::{
 	GitBaseCheckFile, GitBranchInfo, GitCommitResult, GitFileBlame, GitFileStatus, GitLineBlame, GitMergeState,
 	GitPermalink, GitStatusEntry, GitWorktree, PrListScope, PrListStatus,
 };
-use moon_protocol::git::{GitPick, GitReviewText};
+use moon_protocol::git::{GitHead, GitHeadCommit, GitPick, GitReviewText};
 use moon_protocol::review::{PrDiffFile, PublishReviewRequest, PublishReviewResult, ReviewEvent, ReviewSide};
 use moon_protocol::{MoonError, MoonResult};
 use std::sync::Arc;
@@ -459,10 +459,11 @@ pub trait WorkspaceHost: Send + Sync {
 	/// Commit the picked changes only. `replace_staged` is the user's yes to
 	/// dropping what [`Self::git_staged_apart`] lists. With `new_branch`, a
 	/// branch of that name is made for it, and removed again if it fails.
+	/// With `amend`, the last commit is replaced only while `HEAD` still is that.
 	async fn git_commit_selected(
 		&self,
 		message: String,
-		amend: bool,
+		amend: Option<GitHead>,
 		picks: Vec<GitPick>,
 		replace_staged: bool,
 		new_branch: Option<String>,
@@ -624,15 +625,9 @@ pub trait WorkspaceHost: Send + Sync {
 	/// refuses to clobber) propagate stderr verbatim.
 	async fn git_merge_abort(&self) -> MoonResult<()>;
 
-	/// Subject + body of the current `HEAD` commit (`git log -1
-	/// --pretty=%B`). Used by the SCM panel to prefill the commit
-	/// composer when "amend" is toggled on with an empty message
-	/// — the user almost always wants to start from the existing
-	/// message and edit, not re-type it. Returns an empty string
-	/// when the repo has no commits yet, isn't a repo at all, or
-	/// git is unavailable; callers treat the empty case as "nothing
-	/// to prefill" without branching on `Result`.
-	async fn git_head_commit_message(&self) -> MoonResult<String>;
+	/// The last commit's full message and identity, to prefill an amend and
+	/// to name what it replaces. `None` before the first commit.
+	async fn git_head_commit(&self) -> MoonResult<Option<GitHeadCommit>>;
 
 	/// Working-tree diff against `HEAD` (`git diff HEAD --no-color`),
 	/// capped at ~64 KB so a sprawling refactor doesn't blow up the
@@ -2351,7 +2346,7 @@ impl WorkspaceHost for LocalHost {
 	async fn git_commit_selected(
 		&self,
 		message: String,
-		amend: bool,
+		amend: Option<GitHead>,
 		picks: Vec<GitPick>,
 		replace_staged: bool,
 		new_branch: Option<String>,
@@ -2363,7 +2358,7 @@ impl WorkspaceHost for LocalHost {
 			let _guard = guard;
 			let wanted = selection::Wanted {
 				message: message.trim(),
-				amend,
+				amend: amend.as_ref(),
 				picks: &picks,
 				replace_staged,
 				new_branch: new_branch.as_deref(),
@@ -2570,11 +2565,12 @@ impl WorkspaceHost for LocalHost {
 		.map_err(|e| MoonError::Internal(format!("branch_switch join error: {e}")))?
 	}
 
-	async fn git_head_commit_message(&self) -> MoonResult<String> {
+	async fn git_head_commit(&self) -> MoonResult<Option<GitHeadCommit>> {
+		let target = self.shell_target().await;
 		let root = self.root.clone();
-		tokio::task::spawn_blocking(move || Ok(run_git_head_commit_message(&root)))
+		tokio::task::spawn_blocking(move || selection::head_commit(&root, &target))
 			.await
-			.map_err(|e| MoonError::Internal(format!("git_head_commit_message join error: {e}")))?
+			.map_err(|e| MoonError::internal(e.to_string()))?
 	}
 
 	async fn git_diff_patch(&self) -> MoonResult<String> {
@@ -4322,29 +4318,6 @@ fn list_unmerged_paths(root: &Utf8Path) -> Vec<String> {
 		paths.insert(path.replace('\\', "/"));
 	}
 	paths.into_iter().collect()
-}
-
-/// `git log -1 --pretty=%B` for the current `HEAD`. Returns the
-/// raw subject + body verbatim (with whatever trailing newlines git
-/// emits stripped); empty string on any failure (no repo, no
-/// commits yet, git unavailable). Synchronous; runs on the
-/// blocking pool via `git_head_commit_message`.
-fn run_git_head_commit_message(root: &Utf8Path) -> String {
-	let output = crate::git::command()
-		.arg("-C")
-		.arg(root.as_std_path())
-		.args(["log", "-1", "--pretty=%B"])
-		.output();
-	let Ok(output) = output else {
-		return String::new();
-	};
-	if !output.status.success() {
-		return String::new();
-	}
-	String::from_utf8(output.stdout)
-		.unwrap_or_default()
-		.trim_end_matches('\n')
-		.to_string()
 }
 
 /// Recent commits on the current branch for the SCM panel's
@@ -7689,12 +7662,12 @@ mod tests {
 		let mut stale = selected.clone();
 		stale.partial.as_mut().unwrap().working = None;
 		assert!(host
-			.git_commit_selected("stale".into(), false, vec![stale], false, None)
+			.git_commit_selected("stale".into(), None, vec![stale], false, None)
 			.await
 			.is_err());
 		assert_eq!(show("HEAD:a file").stdout, b"old\n");
 		let result = host
-			.git_commit_selected("partial".into(), false, vec![selected.clone()], false, None)
+			.git_commit_selected("partial".into(), None, vec![selected.clone()], false, None)
 			.await
 			.unwrap();
 		assert_eq!(show("HEAD:a file").stdout, b"new\n");
@@ -7711,7 +7684,7 @@ mod tests {
 		// The undone version isn't left staged, so the same can be committed again.
 		assert_eq!(show(":a file").stdout, b"old\n");
 		host
-			.git_commit_selected("again".into(), false, vec![selected], false, None)
+			.git_commit_selected("again".into(), None, vec![selected], false, None)
 			.await
 			.unwrap();
 		assert_eq!(show("HEAD:a file").stdout, b"new\n");
@@ -7758,15 +7731,69 @@ mod tests {
 		};
 		assert_eq!(host.git_staged_apart(whole()).await.unwrap(), ["a"]);
 		assert!(host
-			.git_commit_selected("no".into(), false, whole(), false, None)
+			.git_commit_selected("no".into(), None, whole(), false, None)
 			.await
 			.is_err());
 		assert_eq!((show("HEAD:a"), show(":a")), ("one\n".into(), "staged\n".into()));
 		host
-			.git_commit_selected("yes".into(), false, whole(), true, None)
+			.git_commit_selected("yes".into(), None, whole(), true, None)
 			.await
 			.unwrap();
 		assert_eq!((show("HEAD:a"), show(":a")), ("on disk\n".into(), "on disk\n".into()));
+	}
+
+	#[tokio::test]
+	async fn an_amend_replaces_only_the_commit_it_was_started_on() {
+		let Some(git) = which_git() else { return };
+		let dir = TempDir::new().unwrap();
+		let root = dir.path();
+		let run = |args: &[&str]| run_git(&git, root, args);
+		run(&["init", "-q"]);
+		run(&["config", "user.name", "T"]);
+		run(&["config", "user.email", "t@example.com"]);
+		let write = |text: &str| std::fs::write(root.join("a"), text).unwrap();
+		let read = |args: &[&str]| {
+			let output = std::process::Command::new(&git).current_dir(root).args(args).output();
+			String::from_utf8(output.unwrap().stdout).unwrap()
+		};
+		let state = || (read(&["log", "--format=%H %s"]), read(&["ls-files", "--stage"]));
+		let whole = || {
+			vec![GitPick {
+				path: "a".into(),
+				partial: None,
+			}]
+		};
+		write("one\n");
+		run(&["add", "."]);
+		run(&["commit", "-qm", "initial"]);
+		let host = host(&dir);
+		let first = host.git_head_commit().await.unwrap().unwrap();
+		assert_eq!(first.message, "initial");
+
+		write("two\n");
+		run(&["commit", "-qam", "newer"]);
+		write("three\n");
+		let before = state();
+		for picks in [whole(), Vec::new()] {
+			let refused = host.git_commit_selected("stale".into(), Some(first.head.clone()), picks, false, None);
+			assert!(refused.await.is_err());
+		}
+		assert_eq!(state(), before);
+
+		// The same commit on another branch is another target.
+		let newer = host.git_head_commit().await.unwrap().unwrap().head;
+		run(&["checkout", "-qb", "other"]);
+		let refused = host.git_commit_selected("stale".into(), Some(newer), Vec::new(), false, None);
+		assert!(refused.await.is_err());
+		assert_eq!(state(), before);
+
+		let current = host.git_head_commit().await.unwrap().unwrap().head;
+		host
+			.git_commit_selected("reworded".into(), Some(current), Vec::new(), false, None)
+			.await
+			.unwrap();
+		assert_eq!(read(&["log", "--format=%s"]), "reworded\ninitial\n");
+		assert_eq!(std::fs::read_to_string(root.join("a")).unwrap(), "three\n");
 	}
 
 	#[tokio::test]
@@ -7796,7 +7823,7 @@ mod tests {
 			}),
 		};
 		host
-			.git_commit_selected("one line".into(), false, vec![pick], false, None)
+			.git_commit_selected("one line".into(), None, vec![pick], false, None)
 			.await
 			.unwrap();
 		let shown = std::process::Command::new(&git)
@@ -9160,7 +9187,7 @@ mod tests {
 				"Body line one.\nBody line two.",
 			],
 		);
-		let msg = host(&dir).git_head_commit_message().await.unwrap();
+		let msg = host(&dir).git_head_commit().await.unwrap().unwrap().message;
 		assert!(msg.starts_with("Add bucket sync"), "got {msg:?}");
 		assert!(msg.contains("Body line one."), "got {msg:?}");
 		// Subject + body separator survives; trailing newline does not.
@@ -9178,7 +9205,7 @@ mod tests {
 		// Fresh repo, no commits yet — `git log -1` exits non-zero;
 		// host returns empty string, callers treat as "nothing to
 		// prefill".
-		assert_eq!(host(&dir).git_head_commit_message().await.unwrap(), "");
+		assert_eq!(host(&dir).git_head_commit().await.unwrap(), None);
 	}
 
 	#[tokio::test]

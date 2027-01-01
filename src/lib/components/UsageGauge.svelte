@@ -117,7 +117,7 @@
 		border-radius: 4px;
 		background: none;
 		font: inherit;
-		font-size: 11px;
+		font-size: 13px;
 		font-variant-numeric: tabular-nums;
 		cursor: pointer;
 		line-height: 1;
@@ -147,7 +147,7 @@
 		border: 1px solid var(--m-border-strong);
 		border-radius: 6px;
 		box-shadow: 0 6px 24px rgba(0, 0, 0, 0.5);
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 	}
 	/* The card's parts, shared by every meter. */
@@ -160,7 +160,7 @@
 	.usage-popover :global(.usage-reached) {
 		margin-left: auto;
 		font-weight: 500;
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-danger);
 	}
 	.usage-popover :global(.usage-window) {
@@ -195,7 +195,7 @@
 		background: var(--m-danger);
 	}
 	.usage-popover :global(.usage-note) {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 	}
 </style>

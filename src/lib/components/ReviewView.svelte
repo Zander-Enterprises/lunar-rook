@@ -1052,7 +1052,7 @@
 		margin: 0 -12px;
 		padding: 10px 16px 8px;
 		color: var(--m-fg-muted);
-		font-size: 12px;
+		font-size: 13px;
 		/* Stick to the top of the scroller so the reader always has
 		 * a "you are here" file label, even when a tall diff fills
 		 * the viewport and the per-section header is out of view. */
@@ -1092,7 +1092,7 @@
 		border: 1px solid var(--m-border);
 		border-radius: 4px;
 		color: var(--m-fg);
-		font-size: 11px;
+		font-size: 13px;
 		font-weight: 600;
 		cursor: pointer;
 	}
@@ -1116,7 +1116,7 @@
 		border: 1px solid var(--m-border);
 		border-radius: 4px;
 		color: var(--m-fg);
-		font-size: 11px;
+		font-size: 13px;
 		font-weight: 600;
 		cursor: pointer;
 	}
@@ -1145,7 +1145,7 @@
 		border: 1px solid var(--m-accent, #4ec9b0);
 		border-radius: 4px;
 		color: var(--m-bg);
-		font-size: 11px;
+		font-size: 13px;
 		font-weight: 600;
 		cursor: pointer;
 	}
@@ -1180,7 +1180,7 @@
 		background: var(--m-bg);
 		border-bottom: 1px solid var(--m-border);
 		color: var(--m-fg);
-		font-size: 12px;
+		font-size: 13px;
 		font-family: var(--m-font-mono, monospace);
 		outline: none;
 	}
@@ -1200,7 +1200,7 @@
 	.files-empty {
 		padding: 12px;
 		color: var(--m-fg-muted);
-		font-size: 12px;
+		font-size: 13px;
 		font-style: italic;
 		text-align: center;
 	}
@@ -1215,7 +1215,7 @@
 		border-radius: 4px;
 		color: var(--m-fg);
 		font-family: var(--m-font-mono, monospace);
-		font-size: 12px;
+		font-size: 13px;
 		text-align: left;
 		cursor: pointer;
 		white-space: nowrap;
@@ -1290,7 +1290,7 @@
 	.pub-lede,
 	.pub-outcome {
 		color: var(--m-fg-muted);
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1.5;
 		margin: 0 0 10px;
 	}
@@ -1331,7 +1331,7 @@
 		border-radius: 4px;
 		color: var(--m-fg);
 		font-family: var(--m-font-sans, system-ui, sans-serif);
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1.4;
 	}
 	.pub-summary:focus {
@@ -1359,7 +1359,7 @@
 	}
 	.pub-draft-path {
 		font-family: var(--m-font-mono, monospace);
-		font-size: 11px;
+		font-size: 13px;
 		margin-bottom: 4px;
 		overflow: hidden;
 		text-overflow: ellipsis;
@@ -1396,7 +1396,7 @@
 		border-radius: 3px;
 		color: var(--m-fg-muted);
 		font-family: var(--m-font-mono, monospace);
-		font-size: 10px;
+		font-size: 13px;
 		cursor: pointer;
 		line-height: 1.4;
 	}
@@ -1412,7 +1412,7 @@
 		white-space: nowrap;
 	}
 	.pub-draft-body {
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1.4;
 		color: var(--m-fg);
 		word-break: break-word;
@@ -1435,7 +1435,7 @@
 		border: 1px solid var(--m-border);
 		border-radius: 4px;
 		color: var(--m-fg);
-		font-size: 12px;
+		font-size: 13px;
 		cursor: pointer;
 	}
 	.pub-btn:hover:not(:disabled) {

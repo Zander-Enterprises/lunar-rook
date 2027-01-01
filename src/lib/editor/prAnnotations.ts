@@ -346,7 +346,7 @@ const prAnnotationsTheme = EditorView.baseTheme({
 	},
 	'.cm-pr-tag': {
 		flexShrink: '0',
-		fontSize: '10px',
+		fontSize: '13px',
 		fontWeight: '600',
 		letterSpacing: '0.05em',
 		textTransform: 'uppercase',

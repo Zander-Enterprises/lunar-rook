@@ -5142,7 +5142,7 @@
 	}
 	.turn-diff .diff-content {
 		font-family: var(--m-font-mono, monospace);
-		font-size: 11px;
+		font-size: 13px;
 		line-height: 1.4;
 		color: var(--m-fg);
 		background: var(--m-bg);
@@ -5541,7 +5541,7 @@
 		color: var(--m-fg-subtle);
 
 		& code {
-			font-size: 10px;
+			font-size: 13px;
 			overflow-wrap: anywhere;
 			user-select: all;
 		}

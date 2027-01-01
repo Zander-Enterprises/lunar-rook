@@ -425,7 +425,7 @@
 		border: 1px solid var(--m-border-strong);
 		border-radius: 6px;
 		box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
-		font-size: 12px;
+		font-size: 13px;
 		/* Float over the article without consuming its layout
 		   space — the sticky top keeps it pinned while scrolling. */
 		z-index: 2;

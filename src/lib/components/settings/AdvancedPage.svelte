@@ -5,6 +5,7 @@
 	import { defaultModel, fromPick, shownAccount, toLock, toPick, type ModelRef } from '../../modelList';
 	import type { CoderModelSettings, SubagentModelPick } from '../../protocol';
 	import { workspace } from '../../state.svelte';
+	import { reportUnsaved } from './unsaved';
 
 	type Props = { save: (change: (now: CoderModelSettings) => CoderModelSettings) => Promise<void> };
 	let { save }: Props = $props();
@@ -90,6 +91,7 @@
 	// Organisations that may pay, of those the user allowed at sign-in.
 	const payers = $derived((coder.identity?.orgs ?? []).filter((org) => org.role_in_org !== null && org.can_pay));
 	let fallback = $state('');
+	reportUnsaved(() => fallback.trim() !== '');
 
 	function setPayer(bill_to: string): void {
 		void save((now) => ({ ...now, bill_to }));

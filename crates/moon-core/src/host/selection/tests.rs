@@ -80,7 +80,7 @@ impl Scene {
 fn wanted(picks: &[GitPick]) -> Wanted<'_> {
 	Wanted {
 		message: "mine",
-		amend: false,
+		amend: None,
 		picks,
 		replace_staged: false,
 		new_branch: None,
@@ -119,11 +119,12 @@ fn nobody_can_commit_or_switch_during_a_commit() {
 		scene.write("one", "mine\n");
 		scene.hook(hook, AGENT);
 		let picks = whole(&["one"]);
+		let head = head_commit(&scene.root, &HERE).unwrap().unwrap().head;
 		commit(
 			&scene.root,
 			&HERE,
 			&Wanted {
-				amend,
+				amend: amend.then_some(&head),
 				..wanted(&picks)
 			},
 		)
@@ -137,6 +138,73 @@ fn nobody_can_commit_or_switch_during_a_commit() {
 		assert_eq!(scene.status(), " M two\n", "their edit is still there to commit");
 		scene.assert_unlocked();
 	}
+}
+
+#[test]
+fn an_amend_target_must_match_head_and_what_the_commit_was_built_from() {
+	let head = |branch: &str, sha: &str| GitHead {
+		branch: branch.to_owned(),
+		sha: sha.to_owned(),
+	};
+	let chosen = head("refs/heads/main", "a");
+	assert!(is_amend_target(&chosen, Some(&chosen), "a"));
+	assert!(!is_amend_target(&chosen, None, "a"));
+	assert!(!is_amend_target(&chosen, Some(&head("refs/heads/side", "a")), "a"));
+	assert!(!is_amend_target(&chosen, Some(&head("refs/heads/main", "b")), "a"));
+	// HEAD moved away while the private index was built, and back.
+	assert!(!is_amend_target(&chosen, Some(&chosen), "b"));
+}
+
+#[test]
+fn an_amend_cannot_also_make_a_branch_and_changes_nothing() {
+	let scene = Scene::new();
+	scene.write("one", "mine\n");
+	scene.git(&["add", "one"]);
+	scene.write("two", "unticked\n");
+	let chosen = head_commit(&scene.root, &HERE).unwrap().unwrap().head;
+	let state = || {
+		(
+			scene.git(&["symbolic-ref", "HEAD"]),
+			scene.git(&["for-each-ref"]),
+			scene.git(&["ls-files", "--stage"]),
+			scene.status(),
+			std::fs::read_to_string(scene.root.join("two")).unwrap(),
+		)
+	};
+	let before = state();
+	let picks = whole(&["one"]);
+	let both = Wanted {
+		amend: Some(&chosen),
+		new_branch: Some("side"),
+		..wanted(&picks)
+	};
+	commit(&scene.root, &HERE, &both).unwrap_err();
+	assert_eq!(state(), before);
+}
+
+#[test]
+fn a_detached_head_is_amended_only_where_it_was_keeping_an_unwritten_message() {
+	let scene = Scene::new();
+	scene.git(&["checkout", "-q", "--detach"]);
+	let chosen = head_commit(&scene.root, &HERE).unwrap().unwrap().head;
+	assert_eq!(chosen.branch, "");
+	scene.write("one", "mine\n");
+	let picks = whole(&["one"]);
+	let amend = Wanted {
+		message: "",
+		amend: Some(&chosen),
+		..wanted(&picks)
+	};
+	commit(&scene.root, &HERE, &amend).unwrap();
+	assert_eq!(scene.git(&["log", "--format=%s"]), "first\n");
+	assert_eq!(scene.git(&["show", "HEAD:one"]), "mine\n");
+
+	// The same request again names a commit that has been replaced.
+	scene.write("one", "again\n");
+	let before = scene.git(&["rev-parse", "HEAD"]);
+	let said = commit(&scene.root, &HERE, &amend).unwrap_err().to_string();
+	assert!(said.contains("changed since Amend"), "{said}");
+	assert_eq!(scene.git(&["rev-parse", "HEAD"]), before);
 }
 
 #[cfg(unix)]

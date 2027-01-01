@@ -6,6 +6,7 @@
 	import { ipc } from '../../ipc';
 	import { formatError, type BaseInstructions } from '../../protocol';
 	import { workspace } from '../../state.svelte';
+	import { reportUnsaved } from './unsaved';
 
 	let base = $state.raw<BaseInstructions | null>(null);
 	let baseText = $state('');
@@ -17,6 +18,7 @@
 	const isBaseChanged = $derived(base !== null && baseText.trim() !== base.text.trim());
 	const isWorkspaceChanged = $derived(saved !== null && workspaceText.trim() !== saved);
 	const isChanged = $derived(isBaseChanged || isWorkspaceChanged);
+	reportUnsaved(() => isChanged);
 
 	onMount(() => {
 		void run(async () => {

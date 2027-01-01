@@ -535,6 +535,26 @@ pub struct GitReviewText {
 	pub working: Option<String>,
 }
 
+/// Where `HEAD` was: what an amend is meant to replace.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHead {
+	/// The full ref name, or empty when `HEAD` is detached.
+	pub branch: String,
+	/// The full commit ID.
+	pub sha: String,
+}
+
+/// The last commit, read together with where it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct GitHeadCommit {
+	pub head: GitHead,
+	pub message: String,
+}
+
 /// A checked path, optionally restricted to a reviewed text snapshot.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -775,4 +795,24 @@ pub struct GitBaseCheck {
 	/// branch's own changes relative to the merge-base) with
 	/// per-file addition/deletion counts.
 	pub files: Vec<GitBaseCheckFile>,
+}
+
+#[cfg(test)]
+mod binding_tests {
+	use super::*;
+
+	/// The committed files are read when this is compiled: ts-rs's own export
+	/// tests rewrite them while the tests run, and nothing would show the drift.
+	#[test]
+	fn committed_head_bindings_are_what_ts_rs_generates() {
+		let config = ts_rs::Config::from_env();
+		assert_eq!(
+			GitHead::export_to_string(&config).unwrap(),
+			include_str!("../bindings/GitHead.ts")
+		);
+		assert_eq!(
+			GitHeadCommit::export_to_string(&config).unwrap(),
+			include_str!("../bindings/GitHeadCommit.ts")
+		);
+	}
 }

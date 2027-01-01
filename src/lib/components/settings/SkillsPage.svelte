@@ -5,6 +5,7 @@
 	import { ipc } from '../../ipc';
 	import { formatError, type OfferedSkill, type Skill } from '../../protocol';
 	import CloseIcon from '../icons/CloseIcon.svelte';
+	import { reportUnsaved } from './unsaved';
 
 	let skills = $state<Skill[] | null>(null);
 	let link = $state('');
@@ -12,6 +13,7 @@
 	let ticked = $state<string[]>([]);
 	let busy = $state<'looking' | 'saving' | null>(null);
 	let error = $state<string | null>(null);
+	reportUnsaved(() => link.trim() !== '');
 
 	onMount(() => run('saving', async () => void (skills = await ipc.coder.listSkills())));
 

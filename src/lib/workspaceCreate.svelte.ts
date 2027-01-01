@@ -11,17 +11,25 @@
 
 import { ipc } from './ipc';
 import { formatError } from './protocol';
+import type { WorkspaceMeta } from './protocol';
 import { currentAppInfo } from './workspace-id';
 
 class WorkspaceCreateStore {
 	visible = $state(false);
 	name = $state('');
+	/** `null` keeps the default accent. */
+	color = $state<string | null>(null);
 	error = $state<string | null>(null);
 	busy = $state(false);
 
 	open() {
+		// A second open would clear the busy state of a create still running.
+		if (this.busy) {
+			return;
+		}
 		this.visible = true;
 		this.name = '';
+		this.color = null;
 		this.error = null;
 		this.busy = false;
 	}
@@ -29,6 +37,7 @@ class WorkspaceCreateStore {
 	close() {
 		this.visible = false;
 		this.name = '';
+		this.color = null;
 		this.error = null;
 		this.busy = false;
 	}
@@ -41,9 +50,25 @@ class WorkspaceCreateStore {
 		}
 		this.busy = true;
 		this.error = null;
+		const meta = await this.save(trimmed);
+		if (meta === null) {
+			return false;
+		}
+		return this.openWindow(meta);
+	}
+
+	private async save(name: string): Promise<WorkspaceMeta | null> {
 		try {
 			// Empty slug = let the backend slugify the name.
-			const meta = await ipc.workspaces.create('', trimmed);
+			return await ipc.workspaces.create('', name, this.color);
+		} catch (err) {
+			this.fail(formatError(err));
+			return null;
+		}
+	}
+
+	private async openWindow(meta: WorkspaceMeta): Promise<boolean> {
+		try {
 			await ipc.window.open(meta.id);
 			if (currentAppInfo().mode === 'preboot') {
 				// Preboot: exit so the user is left with just
@@ -54,10 +79,14 @@ class WorkspaceCreateStore {
 			this.close();
 			return true;
 		} catch (err) {
-			this.error = formatError(err);
-			this.busy = false;
+			this.fail(`“${meta.name}” was saved, but its window did not open: ${formatError(err)}`);
 			return false;
 		}
+	}
+
+	private fail(message: string) {
+		this.error = message;
+		this.busy = false;
 	}
 }
 

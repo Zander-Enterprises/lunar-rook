@@ -538,7 +538,7 @@ const blameTheme = EditorView.baseTheme({
 	'.cm-blame-text': {
 		color: 'var(--m-fg-subtle)',
 		fontStyle: 'italic',
-		fontSize: '11px',
+		fontSize: '13px',
 		pointerEvents: 'auto',
 		cursor: 'default',
 	},

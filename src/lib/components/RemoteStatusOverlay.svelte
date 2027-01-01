@@ -55,7 +55,7 @@
 	}
 	p {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 	.error {

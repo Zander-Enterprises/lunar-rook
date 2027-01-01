@@ -683,6 +683,9 @@ export type GitBranchInfo = {
 	previousBranch: string | null;
 };
 
+export type { GitHead } from '../../crates/moon-protocol/bindings/GitHead';
+export type { GitHeadCommit } from '../../crates/moon-protocol/bindings/GitHeadCommit';
+
 /**
  * Outcome of `git_commit`. Echoed back to the SCM panel so the
  * post-commit toast can show the short SHA and confirm the

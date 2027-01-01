@@ -14,6 +14,7 @@
 	// wired (there's nothing to escape to).
 
 	import { workspaceCreate } from '../workspaceCreate.svelte';
+	import WorkspaceColorField from './WorkspaceColorField.svelte';
 
 	function focusOnMount(node: HTMLInputElement) {
 		queueMicrotask(() => node.focus());
@@ -41,6 +42,11 @@
 			onkeydown={onKeydown}
 			autocomplete="off"
 			spellcheck="false"
+		/>
+		<WorkspaceColorField
+			value={workspaceCreate.color}
+			disabled={workspaceCreate.busy}
+			onpick={(color) => (workspaceCreate.color = color)}
 		/>
 		{#if workspaceCreate.error}
 			<p class="error" role="alert">{workspaceCreate.error}</p>
@@ -96,7 +102,7 @@
 		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
-	input {
+	input[type='text'] {
 		background: var(--m-bg-2);
 		border: 1px solid var(--m-border);
 		border-radius: var(--m-radius-md);
@@ -106,13 +112,13 @@
 		font-family: inherit;
 		margin-top: 6px;
 	}
-	input:focus {
+	input[type='text']:focus {
 		outline: 2px solid var(--m-focus);
 		outline-offset: 2px;
 	}
 	.error {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 	}
 	.actions {

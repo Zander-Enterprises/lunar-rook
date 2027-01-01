@@ -35,7 +35,7 @@
 	--m-bg-3: #23252a;
 	--m-bg-overlay: rgba(255, 255, 255, 0.04);
 	--m-border: #28292d;
-	--m-border-strong: #414349;
+	--m-border-strong: #555b65;
 
 	/* Text */
 	--m-fg: #f6f8fb;
@@ -49,9 +49,9 @@
 	/* Accents */
 	--m-accent: #f6f8fb;
 	--m-accent-strong: #d9e0ea;
-	--m-success: #62c073;
-	--m-warning: #f2a700;
-	--m-danger: #ff6166;
+	--m-success: #9eeab7;
+	--m-warning: #e8c58e;
+	--m-danger: #f0a1aa;
 	/* A file's name by git status, in the file tree (fed to it just
 	   below) and wherever else files are listed. */
 	--m-git-added: #62c073;
@@ -88,8 +88,8 @@
 	--m-space-2: 8px;
 	--m-space-3: 12px;
 	--m-space-4: 16px;
-	--m-text-xs: 11px;
-	--m-text-sm: 12px;
+	--m-text-xs: 13px;
+	--m-text-sm: 13px;
 	--m-text-md: 13px;
 	--m-text-lg: 15px;
 	/* Long-form reading text (the coder transcript's message bodies). */
@@ -190,8 +190,8 @@
 
 :root.light {
 	color-scheme: light;
-	--m-current: #147444;
-	--m-focus: #175eb4;
+	--m-current: var(--m-current-light, #147444);
+	--m-focus: #315da8;
 	/* Workspace scheme light variants (ADR 0047): every token the
 	   workspace generator writes has a `*-light` twin; the light
 	   values below are the pre-hydrate fallbacks matching the
@@ -242,7 +242,7 @@
 	--m-syntax-inserted: #28813d;
 	--m-syntax-deleted: #cb2a2f;
 	--m-syntax-changed: #a35200;
-	--m-success: #28813d;
+	--m-success: #21664d;
 	--m-danger: #cb2a2f;
 }
 
@@ -416,7 +416,7 @@ button:focus-visible {
 	right: 6px;
 	padding: 2px 8px;
 	font: inherit;
-	font-size: 11px;
+	font-size: 13px;
 	color: var(--m-fg-muted);
 	/* Solid panel-bg fill so the label doesn't bleed through the
 	   syntax-highlighted code under the button. `--m-bg-overlay`
@@ -688,7 +688,7 @@ button:focus-visible {
 	border-radius: 6px;
 	box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
 	padding: 10px 12px;
-	font-size: 12px;
+	font-size: 13px;
 	line-height: 1.5;
 	color: var(--m-fg);
 	pointer-events: auto;
@@ -700,7 +700,7 @@ button:focus-visible {
 }
 .cm-blame-hover-meta {
 	color: var(--m-fg-muted);
-	font-size: 11px;
+	font-size: 13px;
 	display: flex;
 	flex-direction: column;
 	gap: 2px;
@@ -712,12 +712,12 @@ button:focus-visible {
 	white-space: pre-wrap;
 	color: var(--m-fg);
 	font-family: var(--m-font-mono);
-	font-size: 11px;
+	font-size: 13px;
 	max-height: 200px;
 	overflow-y: auto;
 }
 .cm-blame-pr-link {
-	color: var(--m-accent);
+	color: var(--m-syntax-link);
 	text-decoration: none;
 	cursor: pointer;
 }
@@ -745,7 +745,7 @@ button:focus-visible {
 	background: var(--m-diff-added-gutter);
 }
 .cm-gutter.cm-lineNumbers .cm-gutterElement.cm-gitline-modified {
-	background: color-mix(in srgb, var(--m-accent) 28%, transparent);
+	background: color-mix(in srgb, var(--m-git-modified) 28%, transparent);
 }
 .cm-gutter.cm-lineNumbers .cm-gutterElement.cm-gitline-deleted {
 	background: var(--m-diff-deleted-gutter);
@@ -943,7 +943,7 @@ button:focus-visible {
 	border: 1px solid color-mix(in srgb, var(--m-warning) 50%, transparent);
 	border-radius: 4px;
 	padding: 1px 8px;
-	font-size: 11px;
+	font-size: 13px;
 	font-family: var(--m-font-mono);
 	cursor: pointer;
 	line-height: 1.4;
@@ -1002,7 +1002,7 @@ button:focus-visible {
 	background: var(--m-success);
 }
 .cm-git-overview-modified {
-	background: var(--m-accent);
+	background: var(--m-git-modified);
 }
 .cm-git-overview-deleted {
 	background: var(--m-danger);
@@ -1049,7 +1049,7 @@ button:focus-visible {
 	background: var(--m-warning);
 }
 .cm-lsp-overview-info {
-	background: var(--m-accent);
+	background: var(--m-git-modified);
 }
 .cm-lsp-overview-hint {
 	background: var(--m-fg-muted);
@@ -1069,7 +1069,7 @@ button:focus-visible {
 	border: 0;
 	padding: 0;
 	font: inherit;
-	color: var(--m-accent, var(--m-fg));
+	color: var(--m-syntax-link);
 	text-align: left;
 	cursor: pointer;
 }
@@ -1078,7 +1078,7 @@ button:focus-visible {
 	text-decoration: underline;
 }
 .tool-link:focus-visible {
-	outline: 1px solid var(--m-accent, var(--m-fg));
+	outline: 1px solid var(--m-syntax-link);
 	outline-offset: 1px;
 	border-radius: 2px;
 }

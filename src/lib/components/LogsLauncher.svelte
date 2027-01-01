@@ -102,7 +102,7 @@
 	}
 	.trigger {
 		font: inherit;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 		display: inline-flex;
 		align-items: center;
@@ -120,11 +120,11 @@
 		color: var(--m-fg);
 	}
 	.icon {
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 	}
 	.label {
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.menu {
 		position: absolute;
@@ -152,7 +152,7 @@
 	}
 	.menu-head {
 		padding: 4px 8px 2px;
-		font-size: 11px;
+		font-size: 13px;
 		text-transform: uppercase;
 		letter-spacing: 0.5px;
 		color: var(--m-fg-subtle);
@@ -176,12 +176,12 @@
 		border-color: var(--m-border);
 	}
 	.item-title {
-		font-size: 12px;
+		font-size: 13px;
 		font-weight: 500;
 		font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
 	}
 	.item-sub {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 </style>

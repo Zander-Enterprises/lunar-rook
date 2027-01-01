@@ -91,14 +91,14 @@
 			<!-- Unseen on the Chat screen but still laid out: open folders,
 			     scroll position and a half-made commit survive the trip. -->
 			<div class="layer" class:hidden={onChat}>
-				<!-- Re-mounted per folder so the draft and the branch label
+				<!-- Re-mounted per folder so the filter and an open menu
 				     can't leak across folder switches. -->
 				<div class="git" class:hidden={!workspace.scmFilterOn}>
 					{#key workspace.activeFolderPath}
 						<ScmPanel />
 					{/key}
 				</div>
-				<div class="files" class:hidden={workspace.scmFilterOn && workspace.canSelectChanges}>
+				<div class="files" class:hidden={workspace.scmFilterOn}>
 					<FilesPanel />
 				</div>
 			</div>
@@ -185,14 +185,7 @@
 		pointer-events: none;
 	}
 	.git {
-		flex: 0 1 auto;
-		max-height: 60%;
-		overflow-y: auto;
-		scrollbar-width: thin;
-	}
-	.git:has(:global(.checklist)) {
 		flex: 1;
-		max-height: none;
 		min-height: 0;
 	}
 	.files {

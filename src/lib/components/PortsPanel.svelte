@@ -330,7 +330,7 @@
 		flex-direction: column;
 		gap: 10px;
 		padding: 10px 14px;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 		overflow: auto;
 	}
@@ -397,7 +397,7 @@
 		font-variant-numeric: tabular-nums;
 	}
 	.cell:focus {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 		outline-offset: -1px;
 	}
 	.dot {

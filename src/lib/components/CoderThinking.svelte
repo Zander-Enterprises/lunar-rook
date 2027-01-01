@@ -103,7 +103,7 @@
 		text-transform: uppercase;
 	}
 	.thinking summary::marker {
-		font-size: 10px;
+		font-size: 13px;
 	}
 	.thinking summary:hover {
 		color: var(--m-fg-muted);

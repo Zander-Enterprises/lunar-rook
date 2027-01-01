@@ -619,7 +619,7 @@
 	}
 	button:focus-visible,
 	input:focus-visible {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 	}
 	.primary,
 	.primary:hover {

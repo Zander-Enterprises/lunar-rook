@@ -21,6 +21,7 @@ beforeAll(() => {
 		configurable: true,
 		get: () => ({ isActive: active, hasBeenActive: active }),
 	});
+	// oxlint-disable-next-line typescript/no-implied-eval -- running the script as a frame would, with its own `Document`.
 	new Function('Document', SCRIPT)(documentClass);
 	document.addEventListener('copy', (event) => {
 		event.clipboardData?.setData('text/plain', 'secret');

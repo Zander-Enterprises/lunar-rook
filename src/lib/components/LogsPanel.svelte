@@ -196,7 +196,7 @@
 	.meta {
 		color: var(--m-fg-muted);
 		font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
-		font-size: 11px;
+		font-size: 13px;
 	}
 	.meta.count {
 		color: var(--m-fg-subtle);
@@ -206,7 +206,7 @@
 	}
 	.tb-btn {
 		font: inherit;
-		font-size: 11px;
+		font-size: 13px;
 		line-height: 1;
 		background: transparent;
 		color: var(--m-fg-muted);
@@ -233,12 +233,12 @@
 		overflow-x: auto;
 		padding: 4px 8px;
 		font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1.4;
 		background: var(--m-bg);
 	}
 	.body:focus {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 		outline-offset: -1px;
 	}
 	.empty {
@@ -258,7 +258,7 @@
 	}
 	.lv {
 		text-transform: uppercase;
-		font-size: 10px;
+		font-size: 13px;
 		letter-spacing: 0.5px;
 		padding: 1px 4px;
 		border-radius: 2px;
@@ -297,7 +297,7 @@
 	.trim-note {
 		flex-shrink: 0;
 		padding: 2px 8px;
-		font-size: 10px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		background: var(--m-bg-1);
 		border-top: 1px solid var(--m-border);

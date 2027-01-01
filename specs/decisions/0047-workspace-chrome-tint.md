@@ -1,5 +1,7 @@
 # ADR 0047: Per-workspace colour scheme
 
+Superseded in part by [ADR 0190](0190-workspace-accent-chosen-at-creation.md).
+
 ## Context
 
 With process-per-workspace (ADR 0014) a user routinely has several

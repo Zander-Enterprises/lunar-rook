@@ -223,7 +223,7 @@
 		margin: 0 -12px;
 		padding: 0 16px;
 		color: var(--m-fg-muted);
-		font-size: 12px;
+		font-size: 13px;
 		position: sticky;
 		top: 0;
 		z-index: 3;
@@ -256,7 +256,7 @@
 		border: 1px solid var(--m-border);
 		border-radius: 4px;
 		color: var(--m-fg);
-		font-size: 11px;
+		font-size: 13px;
 		font-weight: 600;
 		cursor: pointer;
 	}
@@ -271,7 +271,7 @@
 		border: 1px solid var(--m-border);
 		border-radius: 4px;
 		color: var(--m-fg);
-		font-size: 11px;
+		font-size: 13px;
 		font-weight: 600;
 		cursor: pointer;
 	}

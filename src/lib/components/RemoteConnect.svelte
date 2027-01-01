@@ -123,14 +123,14 @@
 	}
 	.hint {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 	label {
 		display: flex;
 		flex-direction: column;
 		gap: 4px;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 	code {
@@ -146,12 +146,12 @@
 		font-family: inherit;
 	}
 	input:focus {
-		outline: 2px solid var(--m-accent);
+		outline: 2px solid var(--m-focus);
 		outline-offset: -1px;
 	}
 	.error {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 	}
 	.actions {

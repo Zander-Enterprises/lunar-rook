@@ -178,7 +178,7 @@
 	button,
 	textarea {
 		font: inherit;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 		background: transparent;
 		border: 1px solid transparent;

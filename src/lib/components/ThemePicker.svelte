@@ -143,7 +143,7 @@
 	}
 	.icon {
 		display: inline-flex;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 	}
 	.label {
@@ -195,7 +195,7 @@
 		justify-content: center;
 		width: 14px;
 		text-align: center;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 	.item.selected .item-icon {

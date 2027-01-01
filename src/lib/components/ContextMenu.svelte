@@ -161,7 +161,7 @@
 		border-radius: 4px;
 		cursor: pointer;
 		text-align: left;
-		font-size: 12px;
+		font-size: 13px;
 		white-space: nowrap;
 	}
 	.item:hover:not(:disabled),

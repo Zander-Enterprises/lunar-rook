@@ -146,7 +146,7 @@
 		gap: 16px;
 		padding: 6px 12px;
 		border-top: 1px solid var(--m-border);
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 		background: var(--m-bg-1);
 	}

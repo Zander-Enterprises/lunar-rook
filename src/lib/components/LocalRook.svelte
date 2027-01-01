@@ -237,7 +237,7 @@
 	.row span,
 	label {
 		color: var(--m-fg-muted);
-		font-size: 12px;
+		font-size: 13px;
 	}
 	header span {
 		flex: 1;
@@ -272,7 +272,7 @@
 	}
 	textarea:focus,
 	button:focus-visible {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 	}
 	.row {
 		justify-content: space-between;
@@ -287,7 +287,7 @@
 		margin: 0;
 		white-space: pre-wrap;
 		overflow-wrap: anywhere;
-		font: 12px/1.6 monospace;
+		font: 13px/1.6 monospace;
 	}
 	.patch {
 		padding: 12px;

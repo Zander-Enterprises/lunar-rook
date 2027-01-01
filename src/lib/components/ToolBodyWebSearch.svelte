@@ -214,7 +214,7 @@
 		display: flex;
 		gap: 8px;
 		align-items: baseline;
-		font-size: 10.5px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		font-family: var(--m-font-mono, ui-monospace, monospace);
 	}
@@ -231,7 +231,7 @@
 	}
 	.ws-snippet {
 		margin: 2px 0 0;
-		font-size: 11.5px;
+		font-size: 13px;
 		line-height: 1.4;
 		color: var(--m-fg);
 	}

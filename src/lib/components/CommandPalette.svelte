@@ -657,7 +657,7 @@
 		background: var(--m-bg);
 		border-left: 1px solid var(--m-border);
 		padding: 12px;
-		font-size: 12px;
+		font-size: 13px;
 	}
 	aside b {
 		display: block;
@@ -767,7 +767,7 @@
 		color: var(--m-fg-muted);
 		font: inherit;
 		font-family: var(--m-font-mono, monospace);
-		font-size: 11px;
+		font-size: 13px;
 		line-height: 1;
 		cursor: pointer;
 	}
@@ -776,7 +776,7 @@
 		color: var(--m-fg);
 	}
 	.search-toggle:focus-visible {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 		outline-offset: -1px;
 	}
 	.search-toggle.active {
@@ -804,7 +804,7 @@
 		background: var(--m-accent);
 		color: var(--m-bg);
 		font: inherit;
-		font-size: 11px;
+		font-size: 13px;
 		line-height: 1;
 		cursor: pointer;
 		flex-shrink: 0;
@@ -813,7 +813,7 @@
 		filter: brightness(1.1);
 	}
 	.replace-all:focus-visible {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 		outline-offset: 2px;
 	}
 	.replace-all:disabled {
@@ -831,7 +831,7 @@
 	   second visible field label. */
 	.sub-prefix {
 		font-family: var(--m-font-mono);
-		font-size: 11px;
+		font-size: 13px;
 		text-transform: lowercase;
 		opacity: 0.7;
 	}
@@ -872,7 +872,7 @@
 	}
 	.shortcut {
 		font-family: var(--m-font-mono);
-		font-size: 11px;
+		font-size: 13px;
 		color: inherit;
 		opacity: 0.7;
 	}
@@ -881,7 +881,7 @@
 	.results-summary {
 		padding: 4px 14px 6px;
 		color: var(--m-fg-subtle);
-		font-size: 11px;
+		font-size: 13px;
 	}
 	/* File header that introduces each group of matches. Reads as a
 	   section break — tinted background + file glyph + the filename in
@@ -899,7 +899,7 @@
 		border-radius: 5px;
 		background: var(--m-bg-3);
 		color: var(--m-fg);
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.file-group .file-icon {
 		flex-shrink: 0;
@@ -931,7 +931,7 @@
 		border-radius: 9px;
 		background: var(--m-bg-2);
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 		line-height: 16px;
 		text-align: center;
 	}
@@ -963,12 +963,12 @@
 	}
 	.loc {
 		font-family: var(--m-font-mono);
-		font-size: 11px;
+		font-size: 13px;
 		opacity: 0.8;
 	}
 	.line {
 		font-family: var(--m-font-mono);
-		font-size: 12px;
+		font-size: 13px;
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
@@ -978,7 +978,7 @@
 	.empty {
 		padding: 8px 14px;
 		color: var(--m-fg-subtle);
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.hint {
 		display: flex;
@@ -986,7 +986,7 @@
 		justify-content: space-between;
 		padding: 6px 12px;
 		border-top: 1px solid var(--m-border);
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 	}
 	.modes {
@@ -998,7 +998,7 @@
 		border: 1px solid var(--m-border);
 		border-radius: var(--m-radius-pill);
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 	}
 	.modes button.active {
 		background: var(--m-bg-3);

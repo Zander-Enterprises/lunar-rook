@@ -1,24 +1,25 @@
 <script lang="ts">
-	import { confirm } from '@tauri-apps/plugin-dialog';
-	import { tick } from 'svelte';
+	// The Git panel: where you are, what changed, what goes into the next
+	// commit and what needs publishing. The message is written in the commit tab.
 	import { openUrl } from '@tauri-apps/plugin-opener';
 	import { workspace } from '../state.svelte';
-	import { coder } from '../coder.svelte';
 	import { ipc } from '../ipc';
-	import { formatError } from '../protocol';
-	import { textInputUndo } from '../actions/textInputUndo';
+	import {
+		abortMerge,
+		fetchOrigin,
+		publish,
+		revertAll,
+		setMode,
+		sync,
+		undoCommit,
+		updateFromDefault,
+	} from '../commitActions';
 	import { isReviewPath } from '../util/reviewPath';
+	import type { GitStatusEntry } from '../protocol';
+	import ContextMenu from './ContextMenu.svelte';
+	import type { ContextMenuItem } from './contextMenu';
 	import BranchIcon from './icons/BranchIcon.svelte';
-
-	import CloseIcon from './icons/CloseIcon.svelte';
-	import EditIcon from './icons/EditIcon.svelte';
-	import MergeIcon from './icons/MergeIcon.svelte';
-	import SwitchIcon from './icons/SwitchIcon.svelte';
-	import PullRequestIcon from './icons/PullRequestIcon.svelte';
 	import RefreshIcon from './icons/RefreshIcon.svelte';
-	import RevertIcon from './icons/RevertIcon.svelte';
-	import ReviewIcon from './icons/ReviewIcon.svelte';
-	import SparklesIcon from './icons/SparklesIcon.svelte';
 
 	const branch = $derived(workspace.gitBranch);
 
@@ -60,83 +61,13 @@
 		return null;
 	});
 
-	let amend = $state(false);
-	// Split into two flags so the commit-row spinner only fires
-	// during commit / commit-on-new-branch, not during sync /
-	// publish (which used to flash a spinner on the disabled
-	// commit button — implying "your commit is in progress" when
-	// it's actually a pull/push). The broader `busy` derived flag
-	// keeps gating "disable everything else while one git op
-	// runs" with no per-call-site changes. `revertAll` doesn't
-	// need its own flag — it's a one-shot, doesn't fan out into
-	// spinners.
-	let committing = $state(false);
-	let syncing = $state(false);
-	// `git merge origin/main` ("Update from main") gets its own
-	// busy flag so its button can spin independently while not
-	// firing the commit-row spinner. Folded into the broader
-	// `busy` gate so commit / sync stay disabled while a merge
-	// is in flight (and vice versa) — running two write-side
-	// git ops in parallel is a recipe for "what just happened
-	// to my working tree".
-	let merging = $state(false);
-	// `git merge --abort` gets its own flag for the same reason
-	// commit / sync / merge do — the button needs a spinner that
-	// doesn't piggy-back on a sibling op's busy state. Aborting
-	// is short (one git invocation, no hooks) but the user is in
-	// a "did this work?" frame of mind during a conflict, so the
-	// affordance has to feel definite.
-	let aborting = $state(false);
-	let busy = $derived(committing || syncing || merging || aborting);
-
-	// Master switch for the merge-in-progress UI shape. Reading
-	// off `workspace.gitMergeState.inProgress` keeps every
-	// reshape (merge banner, hidden sync buttons, commit-row
-	// label swap) on a single source of truth that the fs-watcher
-	// drives. The `Merging <ref>` banner prefers `mergingRef`;
-	// `mergingRef` itself falls back to a short SHA inside the
-	// backend, so a missing ref never blanks the banner.
+	const composer = $derived(workspace.commitComposer);
+	const busy = $derived(composer.running !== null);
 	const mergeMode = $derived(workspace.gitMergeState.inProgress);
 	const unmergedCount = $derived(workspace.gitMergeState.unmergedPaths.length);
 	const mergeRefLabel = $derived(workspace.gitMergeState.mergingRef ?? 'merge');
-	let textarea: HTMLTextAreaElement | undefined = $state();
-
-	// Tracks the bytes we wrote into `workspace.commitDraft` from
-	// `git_head_commit_message` when the amend toggle flipped on
-	// from an empty composer. If the user toggles amend off
-	// *without* editing the prefill, we clear the textarea so
-	// they're back at a fresh-commit composer; if they edited it,
-	// we leave their bytes alone. Set to `''` whenever the user
-	// types or the AI suggestion lands — those are user-driven
-	// values, not the prefill.
-	let amendPrefill = $state('');
-
-	// Tracks the bytes we wrote into `workspace.commitDraft`
-	// from `.git/MERGE_MSG` when the panel entered merge-in-
-	// progress mode with an empty composer. Same shape as
-	// `amendPrefill`: the abort handler only clears the
-	// composer when the bytes still match the prefill, so a
-	// user-typed message during resolution survives the abort.
-	let mergePrefill = $state('');
-
-	// "Commit to new branch" inline form. `newBranchOpen` toggles
-	// the branch-name input row visible above the commit button;
-	// `newBranchName` mirrors its input. Closing the form clears
-	// the name so a re-open doesn't carry stale text.
-	// `suggestingBranch` gates the branch-name sparkle while the
-	// fast-model call is in flight; `suggestingMessage` does the
-	// same for the composer-inset commit-message sparkle.
-	let newBranchOpen = $state(false);
-	let newBranchName = $state('');
-	let suggestingBranch = $state(false);
-	let suggestingMessage = $state(false);
-	let newBranchInput: HTMLInputElement | undefined = $state();
 
 	const changeCount = $derived(workspace.scmChangeCount);
-	let description = $state('');
-	const message = $derived(
-		!amend && description.trim() ? `${workspace.commitDraft.trim()}\n\n${description.trim()}` : workspace.commitDraft,
-	);
 	let historyOpen = $state(false);
 	let filter = $state('');
 	const selectable = $derived(workspace.canSelectChanges);
@@ -148,66 +79,42 @@
 		const wanted = filter.toLowerCase();
 		// Git names a path twice that was unstaged and is still there.
 		const seen = new Set<string>();
-		return workspace.gitStatusEntries.filter((entry) => {
+		const entries = workspace.gitStatusEntries.filter((entry) => {
 			if (entry.status === 'ignored' || seen.has(entry.path) || !entry.path.toLowerCase().includes(wanted)) {
 				return false;
 			}
 			seen.add(entry.path);
 			return true;
 		});
+		return entries.toSorted((one, other) => Number(isConflicted(other)) - Number(isConflicted(one)));
 	});
 	const commits = $derived(
 		workspace.gitCommits.filter((c) =>
 			(c.subject + ' ' + c.author + ' ' + c.sha).toLowerCase().includes(filter.toLowerCase()),
 		),
 	);
-	async function undoCommit() {
-		const last = selection.lastCommit;
-		const folder = workspace.activeFolderPath;
-		if (!last || !folder || busy) {
+	const canUndo = $derived(
+		selection.lastCommit !== null &&
+			selection.lastCommit.branch === branch.name &&
+			selection.lastCommit.sha === branch.headShortSha &&
+			(!branch.hasUpstream || branch.ahead > 0),
+	);
+	const checkout = $derived.by(() => {
+		const name = workspace.activeFolderPath?.split('/').at(-1) ?? '';
+		return workspace.activeFolder?.origin.kind === 'worktree' ? `Worktree ${name}` : `Checkout ${name}`;
+	});
+
+	function isConflicted(entry: GitStatusEntry): boolean {
+		return entry.status === 'conflicted';
+	}
+
+	function review(entry: GitStatusEntry) {
+		const { path } = entry;
+		// Only the plain editor offers Accept current / incoming / both.
+		if (isConflicted(entry)) {
+			openSource(path);
 			return;
 		}
-		if (
-			!(await confirm(`Undo ${last.sha} on ${last.branch}? Your files and staged changes will be kept.`, {
-				title: 'Undo local commit',
-				kind: 'warning',
-			}))
-		) {
-			return;
-		}
-		busy = true;
-		try {
-			await ipc.fs.gitUndoCommit(folder, last.branch, last.sha);
-			if (folder !== workspace.activeFolderPath) {
-				return;
-			}
-			selection.lastCommit = null;
-			if (!workspace.commitDraft && !description) {
-				workspace.commitDraft = last.message;
-			}
-			await workspace.refreshGitBranch();
-			await workspace.refreshActiveFolder();
-		} catch (error) {
-			workspace.flash(formatError(error));
-			// The commit can be undone and only its staged files left behind.
-			void workspace.refreshGitBranch();
-			void workspace.refreshActiveFolder();
-		} finally {
-			busy = false;
-		}
-	}
-	async function fetchOrigin() {
-		busy = true;
-		try {
-			await ipc.fs.gitFetch();
-			await workspace.refreshGitBranch();
-		} catch (error) {
-			workspace.flash(formatError(error));
-		} finally {
-			busy = false;
-		}
-	}
-	function review(path: string) {
 		if (workspace.isReviewTabVisible) {
 			workspace.requestReviewScroll(path);
 			return;
@@ -216,57 +123,15 @@
 		void workspace.openFile(path);
 	}
 
-	// Amend-with-empty-message is valid (preserve previous
-	// subject); fresh commits still need a message. Push and pull
-	// buttons just need "not currently busy". In merge-mode the
-	// gate adds "no unresolved conflicts remain" — git itself
-	// would refuse the commit otherwise, but disabling the button
-	// is the better surface.
-	const canCommit = $derived.by(() => {
-		if (busy) {
-			return false;
-		}
-		if (mergeMode) {
-			return unmergedCount === 0 && workspace.commitDraft.trim().length > 0;
-		}
-		return selectable && (amend || (selected.length > 0 && workspace.commitDraft.trim().length > 0));
-	});
+	function openSource(path: string) {
+		workspace.setDiffMode(path, false);
+		void workspace.openFile(path);
+	}
 
-	// "Commit to new branch" requires both a non-empty message and
-	// a non-empty branch name; amend doesn't apply (you can't
-	// amend HEAD into a new branch with the same gesture). The
-	// "branch toggle" pill is also disabled while busy.
-	const canCommitNewBranch = $derived(
-		selectable &&
-			selected.length > 0 &&
-			!busy &&
-			workspace.commitDraft.trim().length > 0 &&
-			newBranchName.trim().length > 0,
-	);
-
-	// Single gate for the unified commit button. In branch mode it
-	// requires the branch-name field too; otherwise it's the
-	// regular commit-or-amend gate.
-	const canSubmit = $derived(newBranchOpen ? canCommitNewBranch : canCommit);
-
-	// Main label for the unified commit button. The button's
-	// onclick branches on `newBranchOpen` to call the right
-	// backend; the label is the user-facing signal that "this
-	// gesture will do that thing".
-	const commitButtonLabel = $derived.by(() => {
-		if (mergeMode) {
-			return 'Commit merge';
-		}
-		if (newBranchOpen) {
-			return 'Commit to new branch';
-		}
-		if (amend) {
-			return 'Amend';
-		}
-		return selectable
-			? `Commit ${selected.length} ${selected.length === 1 ? 'file' : 'files'}${branch.name ? ' to ' + branch.name : ''}`
-			: 'Compare with HEAD to commit';
-	});
+	async function amendLastCommit() {
+		await setMode('amend');
+		workspace.openCommitComposer();
+	}
 
 	// "Publish branch" lives in the same slot as the sync button
 	// and takes priority: when a real branch is checked out but
@@ -460,546 +325,115 @@
 		return '';
 	});
 
-	async function commit() {
-		if (!canCommit) {
-			return;
+	const upstreamLabel = $derived.by(() => {
+		if (branch.name === null) {
+			return 'Detached HEAD: switch to a branch to publish';
 		}
-		committing = true;
-		try {
-			const ok = await workspace.commitChanges(message, amend);
-			if (ok) {
-				description = '';
-				workspace.commitDraft = '';
-				amend = false;
-				amendPrefill = '';
-				await tick();
-				autoSize();
-			}
-		} finally {
-			committing = false;
-			textarea?.focus();
+		if (needsPublish) {
+			return 'Not published';
 		}
-	}
-
-	async function commitOnNewBranch() {
-		if (!canCommitNewBranch) {
-			return;
+		if (!branch.upstreamTracked) {
+			return 'Upstream not tracked locally';
 		}
-		committing = true;
-		try {
-			const ok = await workspace.commitChangesOnNewBranch(newBranchName, message);
-			if (ok) {
-				description = '';
-				workspace.commitDraft = '';
-				newBranchName = '';
-				newBranchOpen = false;
-				amend = false;
-				amendPrefill = '';
-				await tick();
-				autoSize();
-			}
-		} finally {
-			committing = false;
-			textarea?.focus();
-		}
-	}
-
-	/**
-	 * Flip the amend toggle. Mutually exclusive with branch mode —
-	 * amending into a *new* branch isn't a coherent gesture, so
-	 * branch mode goes off when amend turns on (and vice versa via
-	 * `setNewBranch`).
-	 *
-	 * On amend → on with an empty composer, fetch the HEAD commit
-	 * subject + body and prefill the textarea so the user can
-	 * edit-from-existing rather than re-type. Bytes get tracked in
-	 * `amendPrefill`; toggling amend off only clears the textarea
-	 * if those bytes are still untouched (any user edit survives).
-	 */
-	async function setAmend(next: boolean) {
-		if (next === amend) {
-			return;
-		}
-		if (next) {
-			if (newBranchOpen) {
-				newBranchOpen = false;
-				newBranchName = '';
-			}
-			amend = true;
-			if (workspace.commitDraft.trim().length > 0) {
-				return;
-			}
-			try {
-				const head = await ipc.fs.gitHeadCommitMessage();
-				if (head.length === 0) {
-					return;
-				}
-				workspace.commitDraft = head;
-				amendPrefill = head;
-				await tick();
-				autoSize();
-			} catch {
-				// Best-effort prefill — failure is silent. Amend
-				// itself still works, the user just types a fresh
-				// message (or leaves it blank for `--no-edit`).
-			}
-			return;
-		}
-		amend = false;
-		if (amendPrefill.length > 0 && workspace.commitDraft === amendPrefill) {
-			workspace.commitDraft = '';
-			amendPrefill = '';
-			await tick();
-			autoSize();
-		}
-	}
-
-	/**
-	 * Flip the branch-mode toggle. Mutually exclusive with amend
-	 * (see `setAmend`). On open, focuses the freshly-revealed
-	 * branch-name input so the user can type immediately, and —
-	 * when the coder is signed in — fans out two AI suggestions
-	 * in parallel: one to fill the empty commit message and one
-	 * to fill the empty branch name. Both are silent on failure
-	 * and won't clobber bytes the user typed during the
-	 * roundtrip. They run independently — the branch-name
-	 * suggester pulls its own diff summary on the backend, so it
-	 * doesn't need to wait on the commit-message round-trip to
-	 * produce something useful.
-	 *
-	 * On close, clears the in-progress branch name so a re-open
-	 * doesn't carry stale text. The auto-suggested commit
-	 * message stays — the user moved away from "commit on a new
-	 * branch" but probably still wants to commit.
-	 */
-	async function setNewBranch(next: boolean) {
-		if (next === newBranchOpen) {
-			return;
-		}
-		if (next) {
-			if (amend) {
-				await setAmend(false);
-			}
-			newBranchOpen = true;
-			await tick();
-			newBranchInput?.focus();
-			if (coder.signedIn) {
-				if (workspace.commitDraft.trim().length === 0 && !suggestingMessage) {
-					void autoSuggestCommitMessage();
-				}
-				if (newBranchName.length === 0 && !suggestingBranch) {
-					void autoSuggestBranchName();
-				}
-			}
-			return;
-		}
-		newBranchOpen = false;
-		newBranchName = '';
-	}
-
-	/**
-	 * Auto-fill the branch-name input when branch-mode opens.
-	 * Distinct from the explicit sparkle-click
-	 * (`suggestBranchName`): silent on failure (no flash toast —
-	 * the user didn't ask), and re-checks `newBranchOpen` /
-	 * `newBranchName` after the await so we don't clobber bytes
-	 * the user typed during the roundtrip or fill a form they
-	 * already closed. Focus stays wherever the user put it; the
-	 * explicit sparkle is the gesture that grabs focus.
-	 */
-	async function autoSuggestBranchName() {
-		suggestingBranch = true;
-		try {
-			const name = await ipc.coder.suggestBranchName(workspace.commitDraft);
-			if (!newBranchOpen || newBranchName.length > 0) {
-				return;
-			}
-			if (name.trim().length === 0) {
-				return;
-			}
-			newBranchName = name;
-		} catch {
-			// Silent: the user didn't ask for this suggestion, so
-			// surfacing a toast would be noise. They can always
-			// click the sparkle for an explicit retry.
-		} finally {
-			suggestingBranch = false;
-		}
-	}
-
-	/**
-	 * Auto-fill the commit-message textarea when branch-mode
-	 * opens. Same silent-on-failure / no-clobber treatment as
-	 * `autoSuggestBranchName`: the user clicked branch toggle,
-	 * not the commit-message sparkle, so failure goes to debug
-	 * rather than a toast, and any bytes the user typed during
-	 * the roundtrip win.
-	 */
-	async function autoSuggestCommitMessage() {
-		suggestingMessage = true;
-		try {
-			const next = await ipc.coder.suggestCommitMessage(
-				workspace.commitDraft,
-				selectable ? selection.picks(paths) : null,
-			);
-			if (workspace.commitDraft.trim().length > 0) {
-				return;
-			}
-			if (next.trim().length === 0) {
-				return;
-			}
-			workspace.commitDraft = next;
-			// User-driven content for amend-toggle-off purposes —
-			// clear the prefill marker so toggling amend off
-			// later doesn't try to wipe the suggestion thinking
-			// it was an amend prefill.
-			amendPrefill = '';
-			await tick();
-			autoSize();
-		} catch {
-			// Silent for the same reason as the branch-name
-			// auto-suggester.
-		} finally {
-			suggestingMessage = false;
-		}
-	}
-
-	async function suggestCommitMessage() {
-		if (suggestingMessage || busy) {
-			return;
-		}
-		suggestingMessage = true;
-		try {
-			const next = await ipc.coder.suggestCommitMessage(
-				workspace.commitDraft,
-				selectable ? selection.picks(paths) : null,
-			);
-			if (next.trim().length === 0) {
-				return;
-			}
-			workspace.commitDraft = next;
-			// User-driven content; clear the prefill marker so a
-			// later amend-toggle-off doesn't try to wipe the AI
-			// suggestion thinking it was the prefill we wrote.
-			amendPrefill = '';
-			await tick();
-			autoSize();
-			textarea?.focus();
-		} catch (err) {
-			workspace.flash(`Could not suggest a commit message: ${formatError(err)}`);
-		} finally {
-			suggestingMessage = false;
-		}
-	}
-
-	async function onCommitClick() {
-		if (mergeMode) {
-			await commitMerge();
-			return;
-		}
-		if (newBranchOpen) {
-			await commitOnNewBranch();
-			return;
-		}
-		await commit();
-	}
-
-	/**
-	 * Finish the in-flight merge by committing the resolved tree.
-	 * The composer's bytes ride the regular `git_commit` path
-	 * server-side; with `.git/MERGE_HEAD` present, git produces a
-	 * two-parent merge commit. `workspace.commitMerge` handles
-	 * the post-success refresh + scm-filter reset.
-	 */
-	async function commitMerge() {
-		if (!canCommit) {
-			return;
-		}
-		committing = true;
-		try {
-			const ok = await workspace.commitMerge(workspace.commitDraft);
-			if (ok) {
-				workspace.commitDraft = '';
-				mergePrefill = '';
-				amend = false;
-				amendPrefill = '';
-				await tick();
-				autoSize();
-			}
-		} finally {
-			committing = false;
-			textarea?.focus();
-		}
-	}
-
-	/**
-	 * Abort the in-flight merge. Destructive (wipes whatever
-	 * conflict-resolution edits the user staged so far), but
-	 * cheaper to invoke than to undo by hand — the user can
-	 * always retry the merge. No confirm modal: the button label
-	 * is unambiguous, and stashing on cancel would require its
-	 * own UX. If a confirmation step turns out to be missed in
-	 * practice we'll add it then.
-	 */
-	async function abortMerge() {
-		if (busy) {
-			return;
-		}
-		aborting = true;
-		try {
-			const ok = await workspace.abortMerge();
-			if (ok) {
-				// Composer carried `MERGE_MSG`'s prefill or
-				// whatever the user typed during resolution.
-				// Either way it's no longer relevant once
-				// the merge is gone.
-				if (workspace.commitDraft === mergePrefill || mergePrefill.length === 0) {
-					workspace.commitDraft = '';
-				}
-				mergePrefill = '';
-				await tick();
-				autoSize();
-			}
-		} finally {
-			aborting = false;
-			textarea?.focus();
-		}
-	}
-
-	async function suggestBranchName() {
-		if (suggestingBranch) {
-			return;
-		}
-		suggestingBranch = true;
-		try {
-			const name = await ipc.coder.suggestBranchName(workspace.commitDraft);
-			newBranchName = name;
-			void tick().then(() => newBranchInput?.focus());
-		} catch (err) {
-			workspace.flash(`Could not suggest a branch name: ${formatError(err)}`);
-		} finally {
-			suggestingBranch = false;
-		}
-	}
-
-	function onNewBranchKey(event: KeyboardEvent) {
-		if (event.key === 'Enter' && !event.isComposing) {
-			event.preventDefault();
-			void commitOnNewBranch();
-			return;
-		}
-		if (event.key === 'Escape') {
-			event.preventDefault();
-			newBranchOpen = false;
-			newBranchName = '';
-			textarea?.focus();
-		}
-	}
-
-	/**
-	 * Single-button sync: pulls first if behind, then pushes if
-	 * the local branch was (or still is, after the pull) ahead.
-	 * If pull fails we bail early so the user doesn't end up with
-	 * a non-fast-forward push attempt on top of an unresolved
-	 * merge / conflict / dirty-tree situation.
-	 */
-	async function publish() {
-		if (busy) {
-			return;
-		}
-		syncing = true;
-		try {
-			await workspace.publishBranch();
-		} finally {
-			syncing = false;
-		}
-	}
-
-	async function mergeDefault() {
-		if (busy) {
-			return;
-		}
-		const ref = branch.defaultBranchRemoteRef;
-		if (ref === null) {
-			return;
-		}
-		merging = true;
-		try {
-			await workspace.mergeDefaultBranch(ref);
-			// Same await-the-refresh-before-clearing-busy pattern
-			// `sync()` uses, for the same reason: stop the button
-			// from briefly un-disabling between "merge returned"
-			// and "behind hit zero" before it unmounts.
-			await workspace.refreshGitBranch();
-		} finally {
-			merging = false;
-		}
-	}
-
-	async function sync() {
-		if (busy) {
-			return;
-		}
-		const initialAhead = branch.ahead;
-		const initialBehind = branch.behind;
-		// Untracked upstream (fork-PR config) has unknown counts —
-		// fall through to a plain push so the user can still
-		// publish their commits. `git push` reports "Everything
-		// up-to-date" with success when there's nothing to push,
-		// which is fine.
-		const untrackedUpstream = branch.hasUpstream && !branch.upstreamTracked;
-		if (!untrackedUpstream && initialAhead === 0 && initialBehind === 0) {
-			return;
-		}
-		syncing = true;
-		try {
-			if (initialBehind > 0) {
-				// `pullChanges` runs `git pull --rebase`; on
-				// conflict the backend aborts the rebase so the
-				// working tree is restored. When the branch is
-				// diverged (both ahead and behind) we *only*
-				// pull on this click — pushing immediately after
-				// a rebase would surprise the user who hasn't
-				// had a chance to see the rebased history. The
-				// next click sees ahead-only and pushes.
-				await workspace.pullChanges();
-				return;
-			}
-			if (initialAhead > 0 || untrackedUpstream) {
-				await workspace.pushChanges();
-			}
-			// Wait for the branch counters to refresh before
-			// flipping `syncing` off, so the button doesn't
-			// briefly un-disable between "pull/push returned"
-			// and "ahead/behind hit zero" — without this the
-			// button visibly flickers from disabled-spinning
-			// → enabled → unmounted as the post-sync git
-			// state catches up. `refreshGitBranch` is a
-			// single `git symbolic-ref` + `git rev-list
-			// --count`, so the extra await is cheap.
-			await workspace.refreshGitBranch();
-		} finally {
-			syncing = false;
-		}
-	}
-
-	/**
-	 * "Revert all changes" — discards every non-ignored entry in
-	 * `gitStatusEntries`. Tracked-changed paths route through
-	 * `git restore --source=HEAD --staged --worktree`; untracked
-	 * paths route to the OS trash. `discardPaths` already wraps
-	 * the work in a confirm dialog, so this is just "build the
-	 * list and hand it over".
-	 */
-	async function revertAll() {
-		if (busy) {
-			return;
-		}
-		const discardedPaths = workspace.gitStatusEntries.filter((e) => e.status !== 'ignored').map((e) => e.path);
-		if (discardedPaths.length === 0) {
-			return;
-		}
-		// Reuse `committing` here — revert is a working-tree
-		// mutation in the same family as commit, and we want the
-		// same "everything is disabled while I rewrite the tree"
-		// gate. Borrowing the flag avoids a third per-row state.
-		committing = true;
-		try {
-			await workspace.discardPaths(discardedPaths);
-		} finally {
-			committing = false;
-		}
-	}
-
-	// Ctrl/Cmd+Enter commits; plain Enter falls through to the
-	// browser's default and inserts a newline (so a multi-line
-	// commit body composes naturally). Esc clears the draft so a
-	// quick "ah, never mind" doesn't leave the buffer dirty across
-	// panel re-renders.
-	function onKeydown(event: KeyboardEvent) {
-		if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
-			event.preventDefault();
-			void onCommitClick();
-			return;
-		}
-		if (event.key === 'Escape' && workspace.commitDraft.length > 0) {
-			event.preventDefault();
-			workspace.commitDraft = '';
-			void tick().then(autoSize);
-		}
-	}
-
-	// Manual autoresize: collapse with `height: auto`, then set
-	// height to the post-collapse `scrollHeight`. The CSS
-	// `max-height` caps multi-line bodies so they don't push the
-	// file tree off-screen. We toggle `overflow-y` based on
-	// whether we hit the cap because a permanent
-	// `overflow-y: auto` shows a scrollbar in the rare 1-2px
-	// rounding gap between `scrollHeight` and the rendered box —
-	// content fits, scrollbar appears anyway, looks broken. Hidden
-	// by default → switch to `auto` only when the content can't
-	// actually fit.
-	function autoSize() {
-		const el = textarea;
-		if (!el) {
-			return;
-		}
-		el.style.height = 'auto';
-		const cap = parseFloat(getComputedStyle(el).maxHeight);
-		const next = el.scrollHeight;
-		if (Number.isFinite(cap) && next > cap) {
-			el.style.height = `${cap}px`;
-			el.style.overflowY = 'auto';
-			return;
-		}
-		el.style.height = `${next}px`;
-		el.style.overflowY = 'hidden';
-	}
-
-	// Re-run autosize whenever the message string changes (clearing
-	// the draft after a commit needs the textarea to shrink back,
-	// and a folder switch may swap in a longer/shorter draft for
-	// the new folder).
-	$effect(() => {
-		void workspace.commitDraft;
-		autoSize();
+		const counts = [
+			branch.ahead > 0 ? `${branch.ahead} to push` : '',
+			branch.behind > 0 ? `${branch.behind} to pull` : '',
+		].filter((part) => part !== '');
+		return counts.join(' · ') || 'Up to date';
 	});
 
-	// Merge-in-progress prefill. When the panel notices a fresh
-	// merge (`mergeMode` flipped on, no draft yet), seed the
-	// composer with `.git/MERGE_MSG` — git's own default merge
-	// commit message — so the user only has to edit if they
-	// disagree. Same shape as the amend prefill: stamp the bytes
-	// into both the draft and `mergePrefill` so the abort
-	// handler can tell whether the user touched it.
+	const commitEntry = $derived.by(() => {
+		if (mergeMode) {
+			return 'Commit merge…';
+		}
+		if (composer.mode === 'amend') {
+			return 'Amend last commit…';
+		}
+		if (!selectable || selected.length === 0) {
+			return 'Commit…';
+		}
+		return `Commit ${selected.length} ${selected.length === 1 ? 'file' : 'files'}…`;
+	});
+
+	/** The branch menu keeps every branch action reachable at any height. */
+	function branchItems(): ContextMenuItem[] {
+		const items: ContextMenuItem[] = [];
+		const add = (group: string, label: string, onSelect: () => void, disabled = busy) =>
+			items.push({ id: label, group, label, onSelect, disabled });
+		add('switch', 'Switch branch…', () => workspace.openBranchSwitcher(), false);
+		if (canSwitchToDefault) {
+			add('switch', `Switch to ${defaultBranchShortName}`, () => void switchToDefault());
+		}
+		if (canSwitchToPrevious) {
+			add('switch', `Switch back to ${branch.previousBranch}`, () => void switchToPrevious());
+		}
+		if (prUrl !== null) {
+			add('remote', prIsExisting ? 'View pull request on GitHub' : 'Open pull request on GitHub', openPr, false);
+		}
+		add('remote', 'Fetch origin', () => void fetchOrigin());
+		if (!mergeMode && needsPublish) {
+			add('remote', 'Publish branch', () => void publish());
+		}
+		if (!mergeMode && canSync) {
+			add('remote', 'Sync changes', () => void sync());
+		}
+		if (!mergeMode && canMergeDefault) {
+			add('remote', `Update from ${defaultBranchShortName}`, () => void updateFromDefault());
+		}
+		if (changeCount > 0) {
+			items.push({
+				id: 'revert-all',
+				group: 'danger',
+				kind: 'danger',
+				label: 'Revert all changes…',
+				disabled: busy,
+				onSelect: () => void revertAll(),
+			});
+		}
+		return items;
+	}
+
+	type Menu = { items: ContextMenuItem[]; anchorRect: DOMRect | { left: number; top: number; width: 0; height: 0 } };
+	let menu = $state.raw<Menu | null>(null);
+
+	function openBranchMenu(event: MouseEvent & { currentTarget: HTMLButtonElement }) {
+		menu = { items: branchItems(), anchorRect: event.currentTarget.getBoundingClientRect() };
+	}
+
+	function openFileMenu(event: MouseEvent, path: string) {
+		event.preventDefault();
+		menu = {
+			anchorRect: { left: event.clientX, top: event.clientY, width: 0, height: 0 },
+			items: [
+				{ id: 'open', label: 'Open source', onSelect: () => openSource(path) },
+				{
+					id: 'revert',
+					label: 'Revert changes…',
+					kind: 'danger',
+					disabled: busy,
+					onSelect: () => void workspace.discardPaths([path]),
+				},
+			],
+		};
+	}
+
+	// Merge-in-progress prefill: seed an empty message with git's own
+	// `.git/MERGE_MSG`, and take it back if the merge ends untouched.
 	$effect(() => {
 		const state = workspace.gitMergeState;
 		if (!state.inProgress) {
-			// Coming out of merge mode (merge committed or aborted
-			// externally — e.g. via the terminal). If the composer
-			// still holds the untouched `MERGE_MSG` prefill, clear
-			// it: that message belonged to the merge that's now
-			// gone. A user-edited message survives, mirroring the
-			// abort handler's check. Then drop the prefill marker
-			// so a later, unrelated draft change doesn't
-			// accidentally match a stale value.
-			if (mergePrefill.length > 0 && workspace.commitDraft === mergePrefill) {
-				workspace.commitDraft = '';
-				void tick().then(autoSize);
+			if (composer.mergePrefill && composer.summary === composer.mergePrefill) {
+				composer.summary = '';
 			}
-			mergePrefill = '';
+			composer.mergePrefill = '';
 			return;
 		}
-		if (workspace.commitDraft.length > 0) {
+		const message = state.defaultMessage;
+		if (composer.summary.length > 0 || message === null || message.trim().length === 0) {
 			return;
 		}
-		const msg = state.defaultMessage;
-		if (msg === null || msg.trim().length === 0) {
-			return;
-		}
-		workspace.commitDraft = msg;
-		mergePrefill = msg;
-		void tick().then(autoSize);
+		composer.summary = message;
+		composer.mergePrefill = message;
 	});
 
 	// Post-flush marker for folder-swap profiling: fires after the
@@ -1013,505 +447,406 @@
 	});
 </script>
 
-<section class="scm" class:checklist={selectable} aria-label="Source control">
+<section class="scm" aria-label="Source control">
 	{#if branchLabel !== null}
-		<div class="header">
-			<button
-				type="button"
-				class="branch"
-				title={branch.name === null
-					? 'Detached HEAD — click to switch'
-					: `Branch: ${branch.name} — click to switch (Ctrl+Shift+B)`}
-				onclick={() => workspace.openBranchSwitcher()}
-			>
-				<span class="branch-icon" aria-hidden="true"><BranchIcon size={12} /></span>
-				<span class="branch-name">{branchLabel}</span>
-			</button>
-			<div class="actions">
-				{#if canSwitchToDefault}
-					<button
-						type="button"
-						class="icon-btn"
-						title={`Switch to ${defaultBranchShortName}`}
-						aria-label={`Switch to ${defaultBranchShortName}`}
-						disabled={busy}
-						onclick={switchToDefault}
-					>
-						<SwitchIcon />
-					</button>
-				{/if}
-				{#if canSwitchToPrevious}
-					<button
-						type="button"
-						class="icon-btn"
-						title={`Switch back to ${workspace.gitBranch.previousBranch}`}
-						aria-label={`Switch back to ${workspace.gitBranch.previousBranch}`}
-						disabled={busy}
-						onclick={switchToPrevious}
-					>
-						<SwitchIcon />
-					</button>
-				{/if}
-				{#if changeCount > 0}
-					<button
-						type="button"
-						class="icon-btn danger"
-						title="Revert all changes"
-						aria-label="Revert all changes"
-						disabled={busy}
-						onclick={revertAll}
-					>
-						<RevertIcon />
-					</button>
-				{/if}
-				{#if prUrl !== null}
-					{@const prLabel = prIsExisting ? 'View pull request on GitHub' : 'Open pull request on GitHub'}
-					<button type="button" class="icon-btn" title={`${prLabel} (${prUrl})`} aria-label={prLabel} onclick={openPr}>
-						<PullRequestIcon />
-					</button>
-				{/if}
-				{#if changeCount > 0}
-					{@const isDefault = workspace.compareBaseline === 'default'}
-					{@const reviewBaselineLabel = isDefault && compareLabel !== null ? compareLabel : 'HEAD'}
-					{@const reviewActive = workspace.activePath !== null && isReviewPath(workspace.activePath)}
-					<button
-						type="button"
-						class="icon-btn"
-						class:active={reviewActive}
-						title={reviewActive
-							? 'Close review (jump to file under cursor)'
-							: `Open aggregated diff against ${reviewBaselineLabel}`}
-						aria-label={reviewActive
-							? 'Close review (jump to file under cursor)'
-							: `Open aggregated diff against ${reviewBaselineLabel}`}
-						aria-pressed={reviewActive}
-						onclick={() => void workspace.toggleReviewTab()}
-					>
-						<ReviewIcon />
-					</button>
-				{/if}
-				{#if compareToggleApplicable}
-					{@const isDefault = workspace.compareBaseline === 'default'}
-					<button
-						type="button"
-						class="compare-pill"
-						class:active={isDefault}
-						title={isDefault
-							? `Comparing working tree against ${compareLabel} (click to compare against last commit instead)`
-							: `Click to show every file changed since branching off ${compareLabel}`}
-						aria-label={isDefault ? `Stop comparing against ${compareLabel}` : `Compare against ${compareLabel}`}
-						aria-pressed={isDefault}
-						onclick={() => workspace.setCompareBaseline(isDefault ? 'head' : 'default')}
-					>
-						vs {compareLabel}
-					</button>
-				{/if}
+		<div class="where">
+			<div class="branch-row">
+				<button
+					type="button"
+					class="branch"
+					title={branch.name === null
+						? 'Detached HEAD — click to switch'
+						: `Branch: ${branch.name} — click to switch (Ctrl+Shift+B)`}
+					onclick={() => workspace.openBranchSwitcher()}
+				>
+					<BranchIcon size={16} />
+					<span class="truncate mono">{branchLabel}</span>
+				</button>
+				<button
+					type="button"
+					class="quiet square"
+					aria-label="Branch actions"
+					title="Branch actions"
+					aria-haspopup="menu"
+					onpointerdown={(event) => event.stopPropagation()}
+					onclick={openBranchMenu}>⋯</button
+				>
 			</div>
+			<p class="truncate" title={workspace.activeFolderPath}>{checkout}</p>
+			<p class="truncate">{upstreamLabel}</p>
 		</div>
 	{/if}
 	{#if mergeMode}
-		<!-- Full-width banner that announces "you are inside a merge".
-			     Lives on its own row (rather than as a header pill) so a
-			     long `mergingRef` like `origin/feature/long-name` or a
-			     12-char SHA fallback can't crowd the branch label and the
-			     header icons. Inert; the actions live in the reshaped
-			     commit row below. -->
-		<div
-			class="merge-banner"
-			role="status"
-			aria-label={`Merge in progress: ${mergeRefLabel}`}
-			title={unmergedCount > 0
-				? `Merging ${mergeRefLabel} — ${unmergedCount} unresolved`
-				: `Merging ${mergeRefLabel} — ready to commit`}
-		>
-			<span class="merge-banner-label">Merging</span>
-			<span class="merge-banner-ref">{mergeRefLabel}</span>
+		<div class="merge-banner" role="status">
+			<strong>Merge in progress · {unmergedCount} unresolved</strong>
+			<span class="truncate mono" title={mergeRefLabel}>{mergeRefLabel}</span>
 		</div>
 	{/if}
-	{#if selectable}
-		<div class="switcher">
-			<button
-				aria-pressed={!historyOpen}
-				onclick={() => {
-					historyOpen = false;
-					filter = '';
-				}}>Changes</button
+	<div class="switcher">
+		<button
+			type="button"
+			aria-pressed={!historyOpen}
+			onclick={() => {
+				historyOpen = false;
+				filter = '';
+			}}>Changes</button
+		>
+		<button
+			type="button"
+			aria-pressed={historyOpen}
+			onclick={() => {
+				historyOpen = true;
+				filter = '';
+			}}>History</button
+		>
+		<button
+			type="button"
+			class="square fetch"
+			title="Fetch origin"
+			aria-label="Fetch origin"
+			disabled={busy}
+			onclick={fetchOrigin}><span class:rotating={composer.running === 'fetch'}><RefreshIcon size={16} /></span></button
+		>
+	</div>
+	{#if !historyOpen}
+		{#if compareToggleApplicable || workspace.compareBaseline === 'default'}
+			<select
+				aria-label="Compare the working tree against"
+				value={workspace.compareBaseline}
+				onchange={(event) => workspace.setCompareBaseline(event.currentTarget.value === 'default' ? 'default' : 'head')}
 			>
-			<button
-				aria-pressed={historyOpen}
-				onclick={() => {
-					historyOpen = true;
-					filter = '';
-				}}>History</button
-			>
-			<button title="Fetch origin" aria-label="Fetch origin" disabled={busy} onclick={fetchOrigin}
-				><RefreshIcon size={14} /></button
-			>
-		</div>
-		{#if selection.lastCommit && selection.lastCommit.branch === branch.name && selection.lastCommit.sha === branch.headShortSha && (!branch.hasUpstream || branch.ahead > 0)}
-			<button class="filter" disabled={busy} onclick={undoCommit}>Undo commit {selection.lastCommit.sha}</button>
+				<option value="head">Working tree · HEAD</option>
+				<option value="default">Branch changes · vs {compareLabel ?? 'default'}</option>
+			</select>
 		{/if}
-		{#if historyOpen || paths.length > 0}
-			<input
-				class="filter"
-				bind:value={filter}
-				placeholder={historyOpen ? 'Filter commits' : 'Filter files'}
-				aria-label={historyOpen ? 'Filter commits' : 'Filter files'}
-			/>
-		{/if}
-		{#if !historyOpen && paths.length > 0}
-			<label class="total"
-				><input
+		<button
+			type="button"
+			class="secondary"
+			disabled={changeCount === 0}
+			aria-pressed={workspace.activePath !== null && isReviewPath(workspace.activePath)}
+			onclick={() => void workspace.toggleReviewTab()}>Review changes</button
+		>
+	{/if}
+	<input
+		type="text"
+		bind:value={filter}
+		placeholder={historyOpen ? 'Filter commits' : 'Filter files'}
+		aria-label={historyOpen ? 'Filter commits' : 'Filter files'}
+	/>
+	{#if !historyOpen && paths.length > 0}
+		{#if selectable}
+			<label class="total">
+				<input
 					type="checkbox"
 					checked={allSelected}
 					indeterminate={!allSelected && selected.length > 0}
-					disabled={busy || !paths.length}
-					onchange={(e) => selection.set(paths, e.currentTarget.checked)}
-				/>{selected.length === paths.length
-					? `${paths.length} changed ${paths.length === 1 ? 'file' : 'files'}`
-					: `${selected.length} of ${paths.length} files to commit`}</label
-			>
+					disabled={busy}
+					onchange={(event) => selection.set(paths, event.currentTarget.checked)}
+				/>
+				{selected.length} of {paths.length} included
+			</label>
+		{:else}
+			<p class="total">{paths.length} changed {paths.length === 1 ? 'file' : 'files'}</p>
 		{/if}
-		<div class="changes-list">
-			{#if historyOpen}
-				{#each commits as c (c.sha)}
-					<button class="entry" title={c.subject} onclick={() => workspace.openCommitTab(c.sha, c.subject)}
-						><span>{c.subject}<small>{c.shortSha} · {c.author} · {c.dateRelative}</small></span></button
-					>
-				{:else}<small>No matching commits</small>{/each}
+	{/if}
+	<div class="changes-list">
+		{#if historyOpen}
+			{#each commits as c (c.sha)}
+				<button type="button" class="entry" title={c.subject} onclick={() => workspace.openCommitTab(c.sha, c.subject)}>
+					<span class="names">
+						<span class="truncate">{c.subject}</span>
+						<span class="truncate muted">{c.shortSha} · {c.author} · {c.dateRelative}</span>
+					</span>
+				</button>
 			{:else}
-				{#each visible as entry (entry.path)}
-					{@const path = entry.path}
-					{@const state = selection.get(path)}
-					<div class="change" class:current={workspace.activePath === path}>
+				<p class="nothing">No matching commits</p>
+			{/each}
+		{:else}
+			{#each visible as entry (entry.path)}
+				{@const path = entry.path}
+				{@const state = selection.get(path)}
+				<div class="change" class:current={workspace.activePath === path}>
+					{#if selectable}
 						<input
 							type="checkbox"
 							aria-label="Include {path}"
 							checked={state === undefined}
 							indeterminate={!!state}
 							disabled={busy}
-							onchange={(e) => selection.set([path], e.currentTarget.checked)}
+							onchange={(event) => selection.set([path], event.currentTarget.checked)}
 						/>
-						<button class="entry" title={path} onclick={() => review(path)}
-							><span
-								>{path.split('/').at(-1)}{#if path.includes('/')}<small
-										>{path.slice(0, path.lastIndexOf('/') + 1)}</small
-									>{/if}</span
-							><strong
-								class:added={entry.status === 'untracked' || entry.status === 'added'}
-								class:deleted={entry.status === 'deleted'}
-								>{entry.status === 'untracked' ? 'A' : entry.status.charAt(0).toUpperCase()}</strong
-							></button
-						>
-					</div>
-				{:else}
-					{#if paths.length > 0}
-						<small>No matching files</small>
-					{:else}
-						<div class="nothing">
-							<p>No changes to commit</p>
-							{#if !amend && !mergeMode}
-								<button type="button" disabled={busy} onclick={() => void setAmend(true)}>Edit the last commit</button>
-							{/if}
-						</div>
 					{/if}
-				{/each}
-			{/if}
-		</div>
-	{/if}
-	{#if !selectable || (!historyOpen && (paths.length > 0 || amend || mergeMode))}
-		<div class="composer">
-			<textarea
-				bind:this={textarea}
-				bind:value={() => workspace.commitDraft, (v) => (workspace.commitDraft = v)}
-				use:textInputUndo
-				class="input"
-				class:input-with-ai={coder.signedIn}
-				rows="1"
-				placeholder={mergeMode ? 'Merge commit message' : amend ? 'Amend message (leave empty to keep)' : 'Summary'}
-				aria-label="Commit message"
-				disabled={busy}
-				onkeydown={onKeydown}
-				oninput={autoSize}
-			></textarea>
-			{#if coder.signedIn}
-				<button
-					type="button"
-					class="composer-ai"
-					title="Suggest a commit message from the diff"
-					aria-label="Suggest a commit message"
-					disabled={busy || suggestingMessage}
-					onclick={suggestCommitMessage}
-				>
-					{#if suggestingMessage}
-						<span class="spinner" aria-hidden="true"></span>
-					{:else}
-						<SparklesIcon size={12} />
-					{/if}
-				</button>
-			{/if}
-		</div>
-		{#if selectable && !amend}
-			<textarea
-				class="filter description"
-				placeholder="Description"
-				aria-label="Commit description"
-				bind:value={description}
-				onkeydown={onKeydown}
-				disabled={busy}
-			></textarea>
-		{/if}
-		{#if newBranchOpen && !mergeMode}
-			<div class="new-branch-row">
-				<input
-					bind:this={newBranchInput}
-					bind:value={newBranchName}
-					use:textInputUndo
-					class="new-branch-input"
-					type="text"
-					spellcheck="false"
-					autocomplete="off"
-					autocapitalize="off"
-					placeholder="new-branch-name"
-					aria-label="New branch name"
-					disabled={busy}
-					onkeydown={onNewBranchKey}
-				/>
-				{#if coder.signedIn}
 					<button
 						type="button"
-						class="new-branch-suggest"
-						title="Suggest a branch name from the diff and message"
-						aria-label="Suggest a branch name"
-						disabled={busy || suggestingBranch}
-						onclick={suggestBranchName}
+						class="entry"
+						title={path}
+						onclick={() => review(entry)}
+						oncontextmenu={(event) => openFileMenu(event, path)}
 					>
-						{#if suggestingBranch}
-							<span class="spinner" aria-hidden="true"></span>
-						{:else}
-							<SparklesIcon size={12} />
-						{/if}
+						<span class="names">
+							<span class="truncate">{path.split('/').at(-1)}</span>
+							{#if path.includes('/')}
+								<span class="truncate muted">{path.slice(0, path.lastIndexOf('/') + 1)}</span>
+							{/if}
+						</span>
+						<strong
+							class="letter"
+							class:added={entry.status === 'untracked' || entry.status === 'added'}
+							class:deleted={entry.status === 'deleted' || entry.status === 'conflicted'}
+							title={entry.status}>{entry.status === 'untracked' ? 'A' : entry.status.charAt(0).toUpperCase()}</strong
+						>
 					</button>
+				</div>
+			{:else}
+				{#if paths.length > 0}
+					<p class="nothing">No matching files</p>
+				{:else}
+					<div class="nothing">
+						<p>No changes to commit</p>
+						{#if !mergeMode && selectable}
+							<button type="button" class="secondary" disabled={busy} onclick={amendLastCommit}>
+								Edit the last commit
+							</button>
+						{/if}
+					</div>
 				{/if}
-			</div>
+			{/each}
 		{/if}
-		<!-- Commit row. Two shapes:
-
-	     - Regular: split-button "[Commit ...] [⎇] [✎]" with the
-	       new-branch + amend toggles, plus the main label flipping
-	       between Commit / Amend / Commit to new branch.
-	     - Merge-in-progress: paired "[Commit merge] [Abort merge]"
-	       buttons. The toggles drop out (amending into a new
-	       branch mid-merge isn't a coherent gesture), and the
-	       unresolved-conflict count surfaces as a hint below
-	       when the user can't yet commit. -->
-		<div class="commit-row" class:busy>
+	</div>
+	<div class="footer">
+		{#if canUndo}
+			<button type="button" class="secondary" disabled={busy} onclick={undoCommit}>
+				Undo commit {selection.lastCommit?.sha} (keeps files)
+			</button>
+		{/if}
+		{#if !historyOpen && (paths.length > 0 || mergeMode || composer.mode === 'amend')}
+			<button type="button" class="primary" onclick={() => workspace.openCommitComposer()}>{commitEntry}</button>
+		{/if}
+		{#if mergeMode}
+			<button type="button" class="secondary danger" disabled={busy} onclick={abortMerge}>
+				{composer.running === 'abort' ? 'Aborting…' : 'Abort merge…'}
+			</button>
+		{:else if needsPublish}
 			<button
 				type="button"
-				class="commit-btn"
-				title={mergeMode && unmergedCount > 0
-					? `${unmergedCount} unresolved conflict${unmergedCount === 1 ? '' : 's'} — edit the file${unmergedCount === 1 ? '' : 's'} to resolve, then save`
-					: commitButtonLabel}
-				disabled={!canSubmit}
-				onclick={onCommitClick}
+				class="secondary"
+				title={`Push the local branch and set its upstream (git push -u origin ${branch.name ?? 'HEAD'})`}
+				disabled={busy}
+				onclick={publish}>{composer.running === 'sync' ? 'Publishing…' : 'Publish branch ↑'}</button
 			>
-				{#if committing}
-					<!-- Spinner only fires on actual commit (or revert,
-				     which borrows the same flag). Sync / publish
-				     leave the commit button quiet — they have their
-				     own spinning refresh icon below; doubling up
-				     read as "your commit is also in progress" when
-				     it isn't. -->
-					<span class="spinner spinner-on-accent" aria-hidden="true"></span>
-				{/if}
-				<span class="commit-btn-label">{commitButtonLabel}</span>
+		{:else if canSync}
+			<button type="button" class="secondary" title={syncTitle} disabled={busy} onclick={sync}>
+				{composer.running === 'sync' ? 'Syncing…' : 'Sync changes'}
+				{#if branch.behind > 0}<span>{branch.behind}↓</span>{/if}
+				{#if branch.ahead > 0}<span>{branch.ahead}↑</span>{/if}
 			</button>
-			{#if mergeMode}
-				<button
-					type="button"
-					class="commit-btn-toggle merge-abort"
-					title={`Abort the merge and restore the pre-merge working tree (git merge --abort)`}
-					aria-label="Abort merge"
-					disabled={busy}
-					onclick={() => void abortMerge()}
-				>
-					{#if aborting}
-						<span class="spinner" aria-hidden="true"></span>
-					{:else}
-						<CloseIcon size={12} />
-					{/if}
-				</button>
-			{:else}
-				<button
-					type="button"
-					class="commit-btn-toggle"
-					class:active={newBranchOpen}
-					title={newBranchOpen
-						? 'Cancel commit-to-new-branch'
-						: 'Commit on a new branch (creates a fresh branch from HEAD)'}
-					aria-label={newBranchOpen ? 'Cancel commit-to-new-branch' : 'Commit on a new branch'}
-					aria-pressed={newBranchOpen}
-					disabled={busy}
-					onclick={() => void setNewBranch(!newBranchOpen)}
-				>
-					<BranchIcon size={12} />
-				</button>
-				<button
-					type="button"
-					class="commit-btn-toggle"
-					class:active={amend}
-					title={amend ? 'Amend HEAD on next commit (click to disable)' : 'Amend HEAD on next commit'}
-					aria-label={amend ? 'Amend mode on' : 'Toggle amend mode'}
-					aria-pressed={amend}
-					disabled={busy}
-					onclick={() => void setAmend(!amend)}
-				>
-					<EditIcon size={12} />
-				</button>
-			{/if}
-		</div>
-		{#if mergeMode && unmergedCount > 0}
-			<div class="merge-hint" role="status">
-				{unmergedCount}
-				file{unmergedCount === 1 ? '' : 's'} still
-				{unmergedCount === 1 ? 'has' : 'have'}
-				unresolved conflict{unmergedCount === 1 ? '' : 's'}.
-			</div>
+		{:else if branch.name !== null}
+			<p class="muted up-to-date">Up to date</p>
 		{/if}
-	{/if}
-	{#if !mergeMode && needsPublish}
-		<button
-			type="button"
-			class="sync-btn"
-			title={syncing
-				? 'Publishing branch…'
-				: `Push the local branch and set its upstream (git push -u origin ${branch.name ?? 'HEAD'})`}
-			disabled={busy}
-			onclick={publish}
-		>
-			<span class="sync-btn-icon" class:rotating={syncing}><RefreshIcon size={12} /></span>
-			<span class="sync-btn-label">{syncing ? 'Publishing…' : 'Publish Branch'}</span>
-			{#if !syncing}
-				<span class="sync-btn-arrow" aria-hidden="true">↑</span>
-			{/if}
-		</button>
-	{:else if !mergeMode && canSync}
-		<button
-			type="button"
-			class="sync-btn"
-			title={syncing ? 'Syncing changes…' : syncTitle}
-			disabled={busy}
-			onclick={sync}
-		>
-			<span class="sync-btn-icon" class:rotating={syncing}><RefreshIcon size={12} /></span>
-			<span class="sync-btn-label">{syncing ? 'Syncing…' : 'Sync Changes'}</span>
-			{#if !syncing && branch.behind > 0}
-				<span class="sync-btn-count">
-					{branch.behind}<span class="sync-btn-arrow" aria-hidden="true">↓</span>
-				</span>
-			{/if}
-			{#if !syncing && branch.ahead > 0}
-				<span class="sync-btn-count">
-					{branch.ahead}<span class="sync-btn-arrow" aria-hidden="true">↑</span>
-				</span>
-			{/if}
-		</button>
-	{/if}
-	{#if !mergeMode && canMergeDefault && defaultBranchShortName !== null}
-		<!-- "Update from main" — separate button from sync because
-		     the underlying op is `git merge origin/main` against the
-		     *current* branch, not a pull of the current branch's
-		     own upstream. We render it secondary (outlined, accent
-		     text) so the primary sync action keeps the loud accent
-		     fill when both buttons are visible at once (branch
-		     ahead/behind upstream *and* main has new commits). -->
-		<button
-			type="button"
-			class="merge-default-btn"
-			title={merging
-				? `Merging ${branch.defaultBranchRemoteRef ?? defaultBranchShortName} into current branch…`
-				: `Merge ${branch.defaultBranchRemoteRef ?? defaultBranchShortName} into current branch (${branch.defaultBranchBehind} commit${branch.defaultBranchBehind === 1 ? '' : 's'})`}
-			disabled={busy}
-			onclick={mergeDefault}
-		>
-			<span class="merge-default-icon" aria-hidden="true">
-				{#if merging}
-					<!-- Replace the merge glyph with a spinner while
-					     in flight rather than rotating the glyph
-					     itself: a spinning merge icon reads as
-					     "branching" half the time around the
-					     rotation, which is the opposite of the
-					     gesture. Spinner is the unambiguous "this
-					     is busy" signal. -->
-					<span class="spinner"></span>
-				{:else}
-					<MergeIcon size={12} />
-				{/if}
-			</span>
-			<span class="merge-default-label"
-				>{merging ? `Merging ${defaultBranchShortName}…` : `Update from ${defaultBranchShortName}`}</span
+		{#if !mergeMode && canMergeDefault && defaultBranchShortName !== null}
+			<button
+				type="button"
+				class="secondary"
+				title={`Merge ${branch.defaultBranchRemoteRef} into the current branch`}
+				disabled={busy}
+				onclick={updateFromDefault}
 			>
-			{#if !merging}
-				<span class="merge-default-count">
-					{branch.defaultBranchBehind}<span class="merge-default-arrow" aria-hidden="true">↓</span>
-				</span>
-			{/if}
-		</button>
-	{/if}
+				{composer.running === 'merge'
+					? `Merging ${defaultBranchShortName}…`
+					: `Update from ${defaultBranchShortName} · ${branch.defaultBranchBehind}`}
+			</button>
+		{/if}
+	</div>
 </section>
 
+{#if menu !== null}
+	<ContextMenu items={menu.items} anchorRect={menu.anchorRect} onClose={() => (menu = null)} />
+{/if}
+
 <style>
-	.scm.checklist {
+	.scm {
+		display: flex;
+		flex-direction: column;
+		gap: var(--m-space-2);
 		height: 100%;
 		box-sizing: border-box;
+		padding: var(--m-space-1) var(--m-space-3) var(--m-space-2);
+		font-size: 13px;
+		line-height: 20px;
 	}
-	.changes-list {
-		min-height: 64px;
-		flex: 1;
-		overflow: auto;
-		scrollbar-width: thin;
+	p {
+		margin: 0;
 	}
-	.change,
-	.switcher,
+	.truncate {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.mono {
+		font-family: var(--m-font-mono, monospace);
+	}
+	.muted,
+	.where p,
 	.total,
-	.entry {
+	.nothing {
+		color: var(--m-fg-muted);
+	}
+	button,
+	select,
+	input[type='text'] {
+		box-sizing: border-box;
+		flex: none;
+		min-height: 32px;
+		border: 1px solid transparent;
+		border-radius: var(--m-radius-sm);
+		font: inherit;
+		color: var(--m-fg);
+	}
+	button {
+		background: transparent;
+		cursor: pointer;
+	}
+	button:hover:not(:disabled) {
+		background: var(--m-bg-3);
+	}
+	button:disabled {
+		opacity: 0.45;
+		cursor: default;
+	}
+	select,
+	input[type='text'] {
+		width: 100%;
+		padding: 0 var(--m-space-2);
+		border-color: var(--m-border-strong);
+		background: var(--m-bg-2);
+	}
+	.secondary {
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		font-size: var(--m-text-sm);
+		justify-content: center;
+		gap: var(--m-space-2);
+		padding: 0 var(--m-space-2);
+		border-color: var(--m-border-strong);
 	}
+	.secondary[aria-pressed='true'] {
+		background: var(--m-bg-3);
+	}
+	.secondary.danger {
+		color: var(--m-danger);
+	}
+	.primary,
+	.primary:hover:not(:disabled) {
+		background: var(--m-accent);
+		color: var(--m-bg);
+		font-weight: 550;
+	}
+	.square {
+		width: 32px;
+		padding: 0;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+	.branch-row,
 	.switcher {
-		gap: 2px;
+		display: flex;
+		align-items: center;
+		gap: var(--m-space-1);
+	}
+	.branch {
+		display: flex;
+		flex: 1;
+		align-items: center;
+		gap: var(--m-space-2);
+		min-width: 0;
+		padding: 0 var(--m-space-1);
+		text-align: left;
+	}
+	.merge-banner {
+		display: flex;
+		flex-direction: column;
+		padding: var(--m-space-2);
+		border: 1px solid var(--m-warning);
+		border-radius: var(--m-radius-sm);
+		color: var(--m-warning);
 	}
 	.switcher button {
-		height: 26px;
-		padding: 0 var(--m-space-2);
-		border: 0;
-		border-radius: var(--m-radius-md);
-		background: transparent;
+		min-height: 36px;
+		padding: 0 var(--m-space-3);
 		color: var(--m-fg-muted);
-		font: inherit;
-		cursor: pointer;
-	}
-	.switcher button:hover:not(:disabled) {
-		color: var(--m-fg);
-	}
-	.entry {
-		background: none;
-		color: var(--m-fg);
-		border: none;
-		text-align: left;
-		font: inherit;
-		cursor: pointer;
-		padding: 6px;
-		min-width: 0;
-	}
-	.switcher button:last-child {
-		margin-left: auto;
 	}
 	.switcher button[aria-pressed='true'] {
 		background: var(--m-bg-3);
 		color: var(--m-fg);
+	}
+	.switcher .fetch {
+		margin-left: auto;
+	}
+	.total {
+		display: flex;
+		align-items: center;
+		gap: var(--m-space-2);
+		min-height: 28px;
+		padding: 0 var(--m-space-1);
+	}
+	.changes-list {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-height: 64px;
+		overflow-y: auto;
+		scrollbar-width: thin;
+	}
+	.change {
+		display: flex;
+		flex: none;
+		align-items: center;
+		gap: var(--m-space-2);
+		padding: 0 var(--m-space-1);
+		border-radius: var(--m-radius-sm);
+	}
+	.change:hover,
+	.change.current {
+		background: var(--m-bg-2);
+	}
+	.entry {
+		display: flex;
+		flex: 1 0 auto;
+		align-items: center;
+		justify-content: space-between;
+		gap: var(--m-space-2);
+		min-width: 0;
+		min-height: 36px;
+		padding: var(--m-space-1);
+		text-align: left;
+	}
+	.change .entry {
+		flex: 1;
+	}
+	.names {
+		display: flex;
+		flex-direction: column;
+		min-width: 0;
+		line-height: 22px;
+	}
+	.letter {
+		color: var(--m-git-modified);
+		font-weight: 600;
+	}
+	.letter.added {
+		color: var(--m-git-added);
+	}
+	.letter.deleted {
+		color: var(--m-git-deleted);
+	}
+	input[type='checkbox'] {
+		flex: none;
+		width: 16px;
+		height: 16px;
+		margin: 0;
+		accent-color: var(--m-accent);
+		cursor: pointer;
 	}
 	.nothing {
 		display: flex;
@@ -1519,715 +854,35 @@
 		align-items: center;
 		gap: var(--m-space-2);
 		padding: var(--m-space-4) var(--m-space-2);
-		color: var(--m-fg-muted);
-		font-size: var(--m-text-sm);
 		text-align: center;
 	}
-	.nothing p {
-		margin: 0;
-	}
-	.nothing button {
-		height: 26px;
-		padding: 0 var(--m-space-3);
-		border: 0;
-		border-radius: var(--m-radius-md);
-		background: var(--m-bg-2);
-		color: var(--m-fg);
-		font: inherit;
-		cursor: pointer;
-	}
-	.nothing button:hover:not(:disabled) {
-		background: var(--m-bg-3);
-	}
-	.change,
-	.total {
-		padding: 2px 6px;
-		border-radius: 6px;
-	}
-	.change:hover,
-	.change.current,
-	.entry:hover {
-		background: var(--m-bg-2);
-	}
-	.entry {
-		flex: 1;
-		justify-content: space-between;
-		width: 100%;
-		font-size: var(--m-text-sm);
-	}
-	.entry span,
-	small {
-		display: block;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	small {
-		color: var(--m-fg-muted);
-		font-size: 12px;
-	}
-	strong {
-		color: var(--m-git-modified);
-		font-size: 12px;
-	}
-	.added {
-		color: var(--m-git-added);
-	}
-	.deleted {
-		color: var(--m-git-deleted);
-	}
-	input[type='checkbox'] {
-		accent-color: var(--m-accent);
-		cursor: pointer;
-	}
-	.filter {
-		min-width: 0;
-		border: 0;
-		border-radius: 6px;
-		padding: 7px;
-		background: var(--m-bg-2);
-		color: var(--m-fg);
-		font: inherit;
-		font-size: var(--m-text-sm);
-	}
-	.description {
-		height: 48px;
-		resize: vertical;
-	}
-
-	.scm {
+	.footer {
 		display: flex;
+		flex: none;
 		flex-direction: column;
-		gap: 6px;
-		padding: var(--m-space-1) var(--m-space-2) var(--m-space-2);
-		flex-shrink: 0;
-		container-type: inline-size;
-	}
-	.header {
-		display: flex;
-		align-items: center;
 		gap: var(--m-space-1);
-		color: var(--m-fg-muted);
-		font-size: var(--m-text-sm);
-		min-width: 0;
-		min-height: var(--m-row-h);
+		max-height: 45%;
+		overflow-y: auto;
 	}
-	.branch {
-		flex: 1;
-		min-width: 0;
-		display: flex;
-		align-items: center;
-		gap: var(--m-space-2);
-		background: transparent;
-		border: none;
-		border-radius: var(--m-radius-md);
-		padding: 0 var(--m-space-2);
-		margin: 0;
-		color: inherit;
-		font: inherit;
-		cursor: pointer;
-		text-align: left;
-		height: 26px;
+	.up-to-date {
+		text-align: center;
 	}
-	.branch:hover {
-		background: var(--m-bg-2);
-		color: var(--m-fg);
-	}
-	.branch:focus-visible {
-		outline: 1px solid var(--m-accent);
-		outline-offset: -1px;
-	}
-	.branch-icon {
+	.rotating {
 		display: inline-flex;
-		flex-shrink: 0;
-		font-size: 12px;
-		line-height: 1;
-		opacity: 0.8;
+		animation: spin 900ms linear infinite;
 	}
-	.branch-name {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-family: var(--m-font-mono, monospace);
-	}
-	.actions {
-		display: flex;
-		align-items: center;
-		gap: 2px;
-		flex-shrink: 0;
-	}
-	.icon-btn {
-		appearance: none;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: var(--m-icon-btn);
-		height: var(--m-icon-btn);
-		/* Drop the user-agent button padding so the 22×22 box is
-		   actually 22×22 of content. Without this the inner SVG
-		   (a flex item with default `flex-shrink: 1`) collapses to
-		   the leftover content area and renders as a sliver. */
-		padding: 0;
-		border: none;
-		background: transparent;
-		color: var(--m-fg-muted);
-		cursor: pointer;
-		font: inherit;
-		font-size: 14px;
-		line-height: 1;
-		border-radius: var(--m-radius-md);
-		flex-shrink: 0;
-	}
-	.icon-btn:hover:not(:disabled) {
-		background: var(--m-bg-3);
-		color: var(--m-fg);
-	}
-	.icon-btn:focus-visible {
-		outline: 1px solid var(--m-accent);
-		outline-offset: -1px;
-	}
-	.icon-btn:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-	/* Pressed/toggled icon: the review button is the only caller
-	   today, but the rule is generic so the next toggleable icon
-	   in this panel inherits it for free. Match the accent fill
-	   we use on `.compare-pill.active` so the two stay visually
-	   consistent. */
-	.icon-btn.active {
-		background: var(--m-accent-tint);
-		color: var(--m-accent);
-	}
-	.icon-btn.active:hover:not(:disabled) {
-		background: color-mix(in srgb, var(--m-accent) 26%, transparent);
-		color: var(--m-accent);
-	}
-	/* Destructive icon — revert / discard / delete. Hover reveals
-	   the danger color so the user gets a "this is destructive"
-	   warning before clicking. The neutral resting colour avoids
-	   permanently lighting up the panel like a fire-alarm; the
-	   confirm dialog inside `discardPaths` is the actual safety
-	   net. */
-	.icon-btn.danger:hover:not(:disabled) {
-		background: color-mix(in srgb, var(--m-danger) 14%, transparent);
-		color: var(--m-danger);
-	}
-	/* Composer wrapper hosts the textarea plus the AI sparkle
-	   inset in the top-right (chat-composer pattern). The
-	   textarea stretches the full container; the sparkle is
-	   absolutely positioned and the textarea reserves padding-right
-	   only when the sparkle actually renders (signed-in users) so
-	   the placeholder doesn't waste pixels for everyone else. */
-	.composer {
-		position: relative;
-	}
-	.input {
-		appearance: none;
-		display: block;
-		width: 100%;
-		box-sizing: border-box;
-		min-height: var(--m-control-h);
-		max-height: 240px;
-		padding: 5px var(--m-space-2);
-		border: 1px solid transparent;
-		border-radius: var(--m-radius-md);
-		background: var(--m-bg-2);
-		color: var(--m-fg);
-		font: inherit;
-		font-size: var(--m-text-md);
-		line-height: 16px;
-		resize: none;
-		/* `auto` toggled in JS only when scrollHeight exceeds
-		   max-height — see `autoSize`. The off-by-one rendering
-		   gap between scrollHeight and the actual textarea box is
-		   what was painting a phantom scrollbar with `auto` left
-		   on permanently. */
-		overflow-y: hidden;
-	}
-	/* Top-right padding clears the AI sparkle (20px button + 4px
-	   inset + a hair of slack). Only applied when the sparkle
-	   actually renders so the placeholder doesn't waste pixels
-	   for signed-out users. */
-	.input.input-with-ai {
-		padding-right: 30px;
-	}
-	.input::placeholder {
-		color: var(--m-fg-subtle);
-	}
-	.input:focus-visible {
-		outline: none;
-		border-color: var(--m-accent);
-	}
-	.input:disabled {
-		opacity: 0.6;
-	}
-	/* AI suggest-commit-message button, top-right of the textarea.
-	   Same visual vocabulary as the new-branch suggest button so
-	   a user who's seen one immediately recognises the other. */
-	.composer-ai {
-		appearance: none;
-		position: absolute;
-		top: 3px;
-		right: 3px;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 22px;
-		height: 22px;
-		padding: 0;
-		border: none;
-		border-radius: var(--m-radius-sm);
-		background: transparent;
-		color: var(--m-fg-muted);
-		font: inherit;
-		font-size: 12px;
-		line-height: 1;
-		cursor: pointer;
-	}
-	.composer-ai:hover:not(:disabled) {
-		background: var(--m-bg-3);
-		color: var(--m-fg);
-	}
-	.composer-ai:focus-visible {
-		outline: 1px solid var(--m-accent);
-		outline-offset: -1px;
-	}
-	.composer-ai:disabled {
-		opacity: 0.4;
-		cursor: not-allowed;
-	}
-	/* Split-button row: main commit affordance + branch / amend
-	   toggles, rendered as three siblings sharing one visual
-	   border. Each child carries its own border + radius so the
-	   keyboard focus ring stays per-child; the negative margin
-	   collapses adjoining borders so the row reads as one unit. */
-	.commit-row {
-		display: flex;
-		align-items: stretch;
-		gap: 0;
-		margin-top: 0;
-		border-radius: var(--m-radius-md);
-	}
-	.commit-btn {
-		appearance: none;
-		flex: 1;
-		min-width: 0;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		min-height: var(--m-control-h);
-		padding: 0 var(--m-space-3);
-		border: none;
-		border-top-right-radius: 0;
-		border-bottom-right-radius: 0;
-		border-top-left-radius: var(--m-radius-md);
-		border-bottom-left-radius: var(--m-radius-md);
-		background: var(--m-accent);
-		color: var(--m-bg);
-		font: inherit;
-		font-size: var(--m-text-sm);
-		font-weight: 600;
-		line-height: 1.2;
-		cursor: pointer;
-	}
-	.commit-btn:hover:not(:disabled) {
-		background: var(--m-accent-strong);
-	}
-	.commit-btn:focus-visible {
-		outline: 2px solid var(--m-accent);
-		outline-offset: 2px;
-		position: relative;
-		z-index: 1;
-	}
-	.commit-btn:disabled {
-		opacity: 1;
-		cursor: not-allowed;
-		background: var(--m-bg-3);
-		color: var(--m-fg-subtle);
-	}
-	.commit-btn-label {
-		flex-shrink: 0;
-	}
-	/* The toggles are segments of the commit button: same fill, a
-	   hairline between them, and the row's outer corners rounded so
-	   the three read as one control. */
-	.commit-btn-toggle {
-		appearance: none;
-		flex-shrink: 0;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: 28px;
-		min-height: var(--m-control-h);
-		padding: 0;
-		border: none;
-		border-radius: 0;
-		background: var(--m-accent);
-		color: var(--m-bg);
-		font: inherit;
-		line-height: 1;
-		cursor: pointer;
-		border-left: 1px solid color-mix(in srgb, var(--m-bg) 28%, transparent);
-	}
-	.commit-btn-toggle:last-child {
-		border-top-right-radius: var(--m-radius-md);
-		border-bottom-right-radius: var(--m-radius-md);
-	}
-	.commit-btn-toggle:hover:not(:disabled) {
-		background: var(--m-accent-strong);
-	}
-	.commit-btn-toggle:focus-visible {
-		outline: 2px solid var(--m-accent);
-		outline-offset: 2px;
-		position: relative;
-		z-index: 1;
-	}
-	/* A pressed segment darkens towards the panel, which reads the
-	   same way in both themes. */
-	.commit-btn-toggle.active {
-		background: color-mix(in srgb, var(--m-accent) 62%, var(--m-bg));
-	}
-	/* With nothing to commit the whole control goes quiet instead of
-	   leaving two bright segments beside a dimmed button. The toggles
-	   stay clickable. */
-	.commit-row:has(.commit-btn:disabled) .commit-btn-toggle {
-		background: var(--m-bg-3);
-		color: var(--m-fg-muted);
-	}
-	.commit-row:has(.commit-btn:disabled) .commit-btn-toggle:hover:not(:disabled) {
-		background: var(--m-border);
-		color: var(--m-fg);
-	}
-	.commit-row:has(.commit-btn:disabled) .commit-btn-toggle.active {
-		background: var(--m-accent-tint);
-		color: var(--m-accent);
-	}
-	.commit-btn-toggle:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-	/* Inline "new branch" row that appears under the composer when
-	   the user clicks the branch toggle. Sparkle (suggest) button
-	   only renders when the coder is signed in — without HF auth
-	   we couldn't call the inference router anyway. */
-	.new-branch-row {
-		display: flex;
-		align-items: stretch;
-		gap: 4px;
-	}
-	.new-branch-input {
-		appearance: none;
-		flex: 1;
-		min-width: 0;
-		box-sizing: border-box;
-		height: var(--m-control-h);
-		padding: 0 var(--m-space-2);
-		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-md);
-		background: var(--m-bg-2);
-		color: var(--m-fg);
-		font: inherit;
-		font-family: var(--m-font-mono, monospace);
-		font-size: var(--m-text-sm);
-		line-height: 1;
-	}
-	.new-branch-input::placeholder {
-		color: var(--m-fg-subtle);
-	}
-	.new-branch-input:focus-visible {
-		outline: none;
-		border-color: var(--m-accent);
-	}
-	.new-branch-input:disabled {
-		opacity: 0.6;
-	}
-	.new-branch-suggest {
-		appearance: none;
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		width: var(--m-control-h);
-		height: var(--m-control-h);
-		padding: 0;
-		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-md);
-		background: var(--m-bg-2);
-		color: var(--m-fg-muted);
-		cursor: pointer;
-		flex-shrink: 0;
-	}
-	.new-branch-suggest:hover:not(:disabled) {
-		background: var(--m-bg-3);
-		color: var(--m-fg);
-	}
-	.new-branch-suggest:focus-visible {
-		outline: 1px solid var(--m-accent);
-		outline-offset: -1px;
-	}
-	.new-branch-suggest:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-	/* Tiny inline spinner used by the suggest buttons while the
-	   fast-model call is in flight. Same size + color treatment as
-	   the SparklesIcon it replaces so the swap doesn't shift the
-	   button height. `spinner-on-accent` is the variant for the
-	   accent-filled commit button: the resting `currentColor` is
-	   the dark accent text, which would disappear on the accent
-	   background, so the variant inverts to the bg colour. */
-	.spinner {
-		display: inline-block;
-		width: 12px;
-		height: 12px;
-		border: 1.5px solid currentColor;
-		border-top-color: transparent;
-		border-radius: 50%;
-		animation: scm-spin 0.8s linear infinite;
-	}
-	.spinner-on-accent {
-		border-color: var(--m-bg);
-		border-top-color: transparent;
-	}
-	@keyframes scm-spin {
+	@keyframes spin {
 		to {
 			transform: rotate(360deg);
 		}
 	}
-	/* Compare-against-default-branch pill, sitting next to the
-	   change-count badge in the SCM header. Inactive state is a
-	   muted outlined pill ("vs main" — click to compare); active
-	   state mirrors the changes-badge's accent vocabulary. */
-	.compare-pill {
-		appearance: none;
-		display: inline-flex;
-		align-items: center;
-		height: 20px;
-		padding: 0 8px;
-		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-pill);
-		background: transparent;
-		color: var(--m-fg-muted);
-		font-size: var(--m-text-xs);
-		font-family: var(--m-font-mono);
-		cursor: pointer;
-		white-space: nowrap;
+	@media (prefers-reduced-motion: reduce) {
+		.rotating {
+			animation: none;
+		}
 	}
-	.compare-pill:hover {
-		color: var(--m-fg);
-		border-color: var(--m-border-strong);
-	}
-	.compare-pill.active {
-		background: var(--m-accent-tint);
-		border-color: transparent;
-		color: var(--m-accent);
-	}
-	.compare-pill.active:hover {
-		background: color-mix(in srgb, var(--m-accent) 24%, transparent);
-	}
-	/* "Merging <ref>" banner, only present while
-	   `workspace.gitMergeState.inProgress`. Sits on its own row
-	   between the header and composer so a long ref (or the
-	   short-SHA fallback) can't crowd the branch label and the
-	   header icons. Warning palette distinguishes it from the
-	   compare-baseline / changes pills — the user is in a
-	   do-something-now state and the chrome should make that
-	   obvious. The ref ellipsizes if it's longer than the panel
-	   is wide; the title attribute carries the full string plus
-	   the unresolved count. Inert (no hover / click); the
-	   actions live in the commit row below. */
-	.merge-banner {
-		display: flex;
-		align-items: baseline;
-		gap: var(--m-space-2);
-		min-width: 0;
-		padding: 5px var(--m-space-2);
-		border: none;
-		border-radius: var(--m-radius-md);
-		background: color-mix(in srgb, var(--m-warning) 14%, transparent);
-		color: var(--m-warning);
-		font-size: var(--m-text-sm);
-	}
-	.merge-banner-label {
-		flex-shrink: 0;
-		font-weight: 600;
-	}
-	.merge-banner-ref {
-		flex: 1;
-		min-width: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-		font-family: var(--m-font-mono);
-	}
-	/* Abort-merge button — sits in the commit-row toggle slot
-	   during merge mode. Same footprint as the regular toggles
-	   (so the row width stays stable when the panel flips
-	   modes), but loud danger colouring so it can't be confused
-	   with the harmless `✎` amend toggle. */
-	.commit-btn-toggle.merge-abort {
-		color: var(--m-danger);
-		background: var(--m-bg-3);
-		border-left: none;
-	}
-	.commit-btn-toggle.merge-abort:hover:not(:disabled) {
-		background: color-mix(in srgb, var(--m-danger) 18%, var(--m-bg-3));
-		color: var(--m-danger);
-	}
-	/* "N files still have unresolved conflicts" hint under the
-	   merge-mode commit row. Quiet (small, muted) so it informs
-	   without yelling — the buttons above already carry the
-	   loud signal. */
-	.merge-hint {
-		margin-top: 0;
-		padding: 0 var(--m-space-2);
-		font-size: var(--m-text-xs);
-		color: var(--m-warning);
-	}
-	/* Full-width sync button beneath the composer — the unified
-	   alternative to separate push/pull icons. Hidden when the
-	   branch has nothing to push or pull (`syncLabel === null`).
-	   Accent fill matches the badge's "this is the loud control
-	   right now" vocabulary; the label rewrites itself based on
-	   ahead/behind state ("Sync changes ↓N ↑M" / "Push N commits"
-	   / "Pull N commits"). */
-	.sync-btn {
-		appearance: none;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		width: 100%;
-		min-height: var(--m-control-h);
-		margin-top: 0;
-		padding: 0 var(--m-space-3);
-		border: none;
-		border-radius: var(--m-radius-md);
-		background: var(--m-bg-3);
-		color: var(--m-fg);
-		font: inherit;
-		font-size: var(--m-text-sm);
-		font-weight: 600;
-		line-height: 1.2;
-		cursor: pointer;
-		font-variant-numeric: tabular-nums;
-	}
-	.sync-btn-label {
-		flex-shrink: 0;
-	}
-	/* Wrapper around the RefreshIcon so we can rotate the SVG via
-	   a CSS class on the parent (the icon component itself doesn't
-	   take a className). `rotating` is on while `busy` so the user
-	   gets a visible "this is doing something" signal during the
-	   pull / push roundtrip. */
-	.sync-btn-icon {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-	}
-	.sync-btn-icon.rotating {
-		animation: scm-spin 0.8s linear infinite;
-	}
-	/* Per-direction `N↓` / `M↑` chip. The number sits flush against
-	   the arrow (no whitespace) so they read as a single token; the
-	   gap on the parent flex spaces neighbouring chips apart. */
-	.sync-btn-count {
-		display: inline-flex;
-		align-items: baseline;
-		gap: 1px;
-	}
-	.sync-btn-arrow {
-		font-weight: 700;
-		opacity: 0.9;
-	}
-	.sync-btn:hover:not(:disabled) {
-		background: var(--m-accent-strong);
-	}
-	.sync-btn:focus-visible {
-		outline: 2px solid var(--m-accent);
-		outline-offset: 2px;
-	}
-	.sync-btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
-	}
-	/* "Update from main" — secondary affordance, rendered outlined
-	   rather than filled so when it stacks under a primary sync
-	   button (branch ahead/behind upstream *and* main has new
-	   commits) the eye reads the sync as the main CTA and merge
-	   as the "also worth knowing" follow-up. When sync isn't
-	   showing this button is alone in the slot and reads as the
-	   primary call to action by default. Same shape + size as
-	   `.sync-btn` so toggling between the two doesn't shift the
-	   panel layout. */
-	.merge-default-btn {
-		appearance: none;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		gap: 6px;
-		width: 100%;
-		min-height: var(--m-control-h);
-		margin-top: 0;
-		padding: 0 var(--m-space-3);
-		border: 1px solid var(--m-border);
-		border-radius: var(--m-radius-md);
-		background: transparent;
-		color: var(--m-accent);
-		font: inherit;
-		font-size: var(--m-text-sm);
-		font-weight: 600;
-		line-height: 1.2;
-		cursor: pointer;
-		font-variant-numeric: tabular-nums;
-	}
-	.merge-default-icon {
-		display: inline-flex;
-		align-items: center;
-		justify-content: center;
-		flex-shrink: 0;
-		/* Horizontal flip — the Lucide `git-merge` glyph defaults
-		   to "target spine on the left, source branch arcing in
-		   from upper-right". For *this* specific button the
-		   gesture is "merge main → current branch", and the
-		   user reads the affordance left-to-right as `main → me`,
-		   so we want main (the source) on the left and the
-		   current-branch tip on the right. Mirroring with
-		   `scaleX(-1)` is the cheapest way to get it without
-		   shipping a second icon component, and it doesn't apply
-		   while the spinner is showing because the spinner is
-		   rotation-symmetric. */
-		transform: scaleX(-1);
-	}
-	.merge-default-label {
-		flex-shrink: 0;
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.merge-default-count {
-		display: inline-flex;
-		align-items: baseline;
-		gap: 1px;
-	}
-	.merge-default-arrow {
-		font-weight: 700;
-		opacity: 0.9;
-	}
-	.merge-default-btn:hover:not(:disabled) {
-		background: var(--m-accent-tint);
-		border-color: transparent;
-	}
-	.merge-default-btn:focus-visible {
-		outline: 2px solid var(--m-accent);
-		outline-offset: 2px;
-	}
-	.merge-default-btn:disabled {
-		opacity: 0.5;
-		cursor: not-allowed;
+	:is(button, select, input):focus-visible {
+		outline: 2px solid var(--m-focus);
+		outline-offset: -2px;
 	}
 </style>

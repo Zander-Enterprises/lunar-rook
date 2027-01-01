@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use super::{
-	classify_via_git_status, GitCommitResult, GitFileStatus, GitPick, GitReviewText, MoonError, MoonResult, ShellTarget,
-	Utf8Path,
+	classify_via_git_status, GitCommitResult, GitFileStatus, GitHead, GitHeadCommit, GitPick, GitReviewText, MoonError,
+	MoonResult, ShellTarget, Utf8Path,
 };
 
 use lock::SharedIndex;
@@ -585,7 +585,8 @@ pub(super) fn staged_apart(root: &Utf8Path, target: &ShellTarget, paths: &[&str]
 /// What to commit, and how.
 pub(super) struct Wanted<'a> {
 	pub message: &'a str,
-	pub amend: bool,
+	/// Replace the last commit, if `HEAD` still is this.
+	pub amend: Option<&'a GitHead>,
 	pub picks: &'a [GitPick],
 	/// The user's yes to losing what [`staged_apart`] lists.
 	pub replace_staged: bool,
@@ -597,8 +598,12 @@ pub(super) fn commit(root: &Utf8Path, target: &ShellTarget, wanted: &Wanted<'_>)
 	let Wanted {
 		message, amend, picks, ..
 	} = *wanted;
-	if !amend && (message.is_empty() || picks.is_empty()) {
+	if amend.is_none() && (message.is_empty() || picks.is_empty()) {
 		return Err(MoonError::invalid("Select changes and enter a commit message."));
+	}
+	// Refused before a branch is made: an amend rewrites the one it is on.
+	if amend.is_some() && wanted.new_branch.is_some() {
+		return Err(MoonError::invalid("An amend cannot be made on a new branch."));
 	}
 	let repository = Repository::of(root, target)?;
 	let shared = SharedIndex::lock(&repository)?;
@@ -617,7 +622,15 @@ pub(super) fn commit(root: &Utf8Path, target: &ShellTarget, wanted: &Wanted<'_>)
 		let here = || repository.text(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
 		let branch = wanted.new_branch.map(|name| NewBranch::make(index, name)).transpose()?;
 		let branch_before = here();
-		let made = index.commit(message, amend).map_err(|err| {
+		// Looked at under the index lock, and last, to leave others the least time.
+		if let Some(expected) = amend {
+			if !is_amend_target(expected, head_of(&repository)?.as_ref(), &index.from) {
+				return Err(MoonError::invalid(
+					"The branch or commit changed since Amend was chosen. Nothing was rewritten. Choose Normal, then Amend, to amend the current commit.",
+				));
+			}
+		}
+		let made = index.commit(message, amend.is_some()).map_err(|err| {
 			if let Some(branch) = &branch {
 				branch.take_back();
 			}
@@ -649,6 +662,38 @@ pub(super) fn commit(root: &Utf8Path, target: &ShellTarget, wanted: &Wanted<'_>)
 			warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
 		})
 	})
+}
+
+/// Whether `HEAD` is still the chosen commit, and so is the one the private
+/// index was built from.
+fn is_amend_target(expected: &GitHead, head: Option<&GitHead>, built_from: &str) -> bool {
+	head == Some(expected) && expected.sha == built_from
+}
+
+fn head_of(repository: &Repository<'_>) -> MoonResult<Option<GitHead>> {
+	let Some(sha) = repository.resolve("HEAD^{commit}")? else {
+		return Ok(None);
+	};
+	// Fails on a detached HEAD.
+	let branch = repository.text(&["symbolic-ref", "-q", "HEAD"]).unwrap_or_default();
+	Ok(Some(GitHead {
+		branch: branch.trim().to_owned(),
+		sha,
+	}))
+}
+
+/// The last commit and its message, or `None` before the first one.
+pub(super) fn head_commit(root: &Utf8Path, target: &ShellTarget) -> MoonResult<Option<GitHeadCommit>> {
+	let repository = Repository::of(root, target)?;
+	let Some(head) = head_of(&repository)? else {
+		return Ok(None);
+	};
+	// By ID, so the message belongs to the commit named even if HEAD moves.
+	let message = repository.text(&["log", "-1", "--format=%B", &head.sha])?;
+	Ok(Some(GitHeadCommit {
+		head,
+		message: message.trim_end_matches('\n').to_owned(),
+	}))
 }
 
 /// The selection as a diff, for a message suggestion or the chat.

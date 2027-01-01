@@ -60,7 +60,7 @@
 			title="Settings"
 			aria-label="Settings"
 			aria-haspopup="dialog"
-			onclick={() => coder.openSettings()}
+			onclick={() => coder.openSettings(null, 'General')}
 		>
 			<SettingsIcon size={15} />
 		</button>

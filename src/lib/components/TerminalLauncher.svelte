@@ -160,7 +160,7 @@
 	}
 	.icon {
 		display: inline-flex;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 	}
 	.label {

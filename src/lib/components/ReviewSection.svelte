@@ -961,7 +961,7 @@
 		border: none;
 		color: var(--m-fg-muted);
 		cursor: pointer;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 	}
 	.caret:hover {
@@ -984,7 +984,7 @@
 		border: none;
 		color: var(--m-fg);
 		font-family: var(--m-font-mono, monospace);
-		font-size: 12px;
+		font-size: 13px;
 		text-align: left;
 		cursor: pointer;
 		white-space: nowrap;
@@ -1014,7 +1014,7 @@
 		flex: 0 0 auto;
 		margin-left: auto;
 		padding: 1px 4px;
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 		cursor: pointer;
 		user-select: none;
@@ -1039,7 +1039,7 @@
 	.placeholder {
 		padding: 12px;
 		color: var(--m-fg-muted);
-		font-size: 12px;
+		font-size: 13px;
 		font-style: italic;
 		text-align: center;
 	}

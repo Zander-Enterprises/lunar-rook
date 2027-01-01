@@ -465,7 +465,7 @@
 	}
 	.container .icon {
 		display: inline-flex;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 	}
 	.pip {
@@ -574,7 +574,7 @@
 		background: var(--m-wash-hover);
 	}
 	.lsp-status:focus-visible {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 		outline-offset: 1px;
 	}
 </style>

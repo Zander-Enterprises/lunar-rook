@@ -241,7 +241,7 @@
 	}
 	.lede {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 		line-height: 1.5;
 	}
@@ -251,7 +251,7 @@
 		gap: 4px;
 	}
 	.label {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		text-transform: uppercase;
 		letter-spacing: 0.5px;
@@ -280,21 +280,21 @@
 		margin: 0;
 	}
 	.visibility legend {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		padding: 0 4px;
 		text-transform: uppercase;
 		letter-spacing: 0.5px;
 	}
 	.visibility label {
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 		display: flex;
 		align-items: center;
 		gap: 6px;
 	}
 	.hint {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		margin: 0;
 	}
@@ -335,7 +335,7 @@
 		border-color: var(--m-fg-muted);
 	}
 	.error {
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 		background: color-mix(in srgb, var(--m-danger) 12%, transparent);
 		border-radius: 4px;
@@ -344,6 +344,6 @@
 	}
 	code {
 		font-family: var(--m-font-mono, ui-monospace, monospace);
-		font-size: 11px;
+		font-size: 13px;
 	}
 </style>

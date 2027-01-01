@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { defaultWorkspaceColor, workspacePicker } from '../workspacePicker.svelte';
+	import { NDER_SWATCHES } from '../workspaceColors';
 	import { currentWorkspaceId } from '../workspace-id';
 	import type { WorkspaceMeta } from '../protocol';
 
@@ -41,7 +42,8 @@
 			workspacePicker.moveSelection(-1);
 			return;
 		}
-		if (event.key === 'Enter') {
+		// Enter on a focused row button presses that button.
+		if (event.key === 'Enter' && !(event.target instanceof HTMLButtonElement)) {
 			event.preventDefault();
 			const list = workspacePicker.filtered;
 			const meta = list[workspacePicker.selectedIndex];
@@ -199,6 +201,22 @@
 									Forget
 								</button>
 							{/if}
+							{#if isSelected}
+								<div class="presets" role="group" aria-label="Colour presets for {meta.name}">
+									{#each NDER_SWATCHES as swatch (swatch.value)}
+										<button
+											type="button"
+											class="preset"
+											style:--m-swatch={swatch.value}
+											aria-pressed={meta.color === swatch.value}
+											onclick={() => void workspacePicker.setColor(meta, swatch.value)}
+										>
+											<span class="swatch-dot" aria-hidden="true"></span>
+											{swatch.name}
+										</button>
+									{/each}
+								</div>
+							{/if}
 						{/if}
 					</div>
 				{:else}
@@ -248,7 +266,7 @@
 	}
 	.error {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 	}
 	.rows {
@@ -261,6 +279,7 @@
 	.row {
 		display: flex;
 		align-items: center;
+		flex-wrap: wrap;
 		gap: 4px;
 		border-radius: 6px;
 		padding: 0;
@@ -292,7 +311,7 @@
 	.badge {
 		background: var(--m-accent);
 		color: var(--m-bg);
-		font-size: 10px;
+		font-size: 13px;
 		font-weight: 600;
 		padding: 1px 6px;
 		border-radius: 999px;
@@ -301,7 +320,7 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 	.slug {
@@ -314,7 +333,7 @@
 		background: transparent;
 		border: 1px solid var(--m-border);
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 		padding: 4px 8px;
 		border-radius: 4px;
 		font-family: inherit;
@@ -330,7 +349,7 @@
 		background: transparent;
 		border: 1px solid var(--m-border);
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 		padding: 4px 8px;
 		border-radius: 4px;
 		font-family: inherit;
@@ -388,7 +407,7 @@
 		background: transparent;
 		border: 1px solid var(--m-border);
 		color: var(--m-fg-muted);
-		font-size: 11px;
+		font-size: 13px;
 		padding: 4px 8px;
 		border-radius: 4px;
 		font-family: inherit;
@@ -399,11 +418,39 @@
 		color: var(--m-fg);
 		border-color: var(--m-border-strong);
 	}
+	.presets {
+		display: flex;
+		flex-basis: 100%;
+		flex-wrap: wrap;
+		gap: 8px;
+		padding: 0 10px 8px;
+	}
+	.preset {
+		display: inline-flex;
+		align-items: center;
+		gap: 8px;
+		height: 28px;
+		padding: 0 8px;
+		font: inherit;
+		font-size: 13px;
+		color: var(--m-fg);
+		background: transparent;
+		border: 1px solid var(--m-border);
+		border-radius: var(--m-radius-sm);
+		cursor: pointer;
+	}
+	.preset[aria-pressed='true'] {
+		border-color: var(--m-fg);
+	}
+	.preset:focus-visible {
+		outline: 2px solid var(--m-focus);
+		outline-offset: 2px;
+	}
 	.empty {
 		margin: 0;
 		padding: 16px;
 		text-align: center;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 </style>

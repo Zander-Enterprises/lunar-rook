@@ -1254,7 +1254,7 @@
 		color: var(--m-fg-muted);
 		border: 1px solid var(--m-border);
 		font: inherit;
-		font-size: 11px;
+		font-size: 13px;
 		padding: 0 6px;
 	}
 	.diff-host :global(.cm-deletedChunk .cm-chunkButtons button[name='reject']:hover) {

@@ -27,8 +27,8 @@ pub async fn workspace_catalog(state: State<'_, AppState>) -> Result<Vec<Workspa
 /// the user has used that name before or not.
 ///
 /// Pass an empty `slug` to derive it from `name`. The existing
-/// entry's `name` is **not** overwritten on a hit — renames go
-/// through `workspace_rename`. `last_active_at` is bumped on
+/// entry's `name` and colour are **not** overwritten on a hit —
+/// they change through `workspace_rename` / `workspace_set_color`. `last_active_at` is bumped on
 /// every call so the picker / launcher recency sort reflects
 /// that the user just touched this workspace.
 #[tauri::command]
@@ -36,6 +36,7 @@ pub async fn workspace_create(
 	state: State<'_, AppState>,
 	slug: String,
 	name: String,
+	color: Option<String>,
 ) -> Result<WorkspaceMeta, MoonError> {
 	let trimmed_name = name.trim();
 	if trimmed_name.is_empty() {
@@ -60,21 +61,8 @@ pub async fn workspace_create(
 		.unwrap_or(0);
 
 	let name_owned = trimmed_name.to_string();
-	let slug_owned = slug.clone();
 	let meta = core_app_state::mutate(&state.config_dir, move |s| {
-		if let Some(existing) = s.workspaces.iter_mut().find(|m| m.id == slug_owned) {
-			existing.last_active_at = now;
-			return existing.clone();
-		}
-		let meta = WorkspaceMeta {
-			id: slug_owned,
-			name: name_owned,
-			last_active_at: now,
-			color: None,
-			remote: None,
-		};
-		s.workspaces.push(meta.clone());
-		meta
+		core_app_state::create_or_touch_workspace(s, &slug, &name_owned, color.as_deref(), now)
 	})
 	.await?;
 	Ok(meta)

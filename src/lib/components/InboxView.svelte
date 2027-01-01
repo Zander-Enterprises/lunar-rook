@@ -736,7 +736,7 @@
 	}
 	.chip:focus-visible,
 	.chip-clear:focus-visible {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 		outline-offset: 1px;
 	}
 	.count {
@@ -1025,6 +1025,6 @@
 		border-radius: var(--m-radius-sm);
 		background: var(--m-bg-1);
 		font-family: var(--m-font-mono);
-		font-size: 10px;
+		font-size: 13px;
 	}
 </style>

@@ -254,9 +254,9 @@ The right-side-of-the-folder-bar SCM panel:
   (`setAmend` / `setNewBranch` flip the other off). Branch-mode
   reveals the branch-name input above the commit row.
 - **Amend prefill.** Toggling amend on with an empty composer
-  fetches `git log -1 --pretty=%B` (new
-  `WorkspaceHost::git_head_commit_message` /
-  `fs_git_head_commit_message`) and seeds the textarea. The
+  reads the last commit's message and identity
+  (`fs_git_head_commit`, which the amend must then match, ADR 0191)
+  and seeds the textarea. The
   bytes are tracked in `amendPrefill` so toggle-off only
   un-prefills when the user never edited them.
 - **AI commit message** uses the draft and up to 64 kB of the checked changes. The Git sidebar supports file, hunk and line selection with a private index ([ADR 0157](../decisions/0157-review-selected-changes.md)). Merge commits keep the full resolved tree.

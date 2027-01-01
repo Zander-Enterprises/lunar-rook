@@ -840,7 +840,7 @@
 		font-style: italic;
 	}
 	.session-row:has(.session-pick:focus-visible) {
-		outline: 1px solid var(--m-accent);
+		outline: 1px solid var(--m-focus);
 		outline-offset: -1px;
 	}
 	.session-title {
@@ -982,7 +982,7 @@
 		height: auto;
 		border-radius: 0;
 		font-weight: 700;
-		font-size: 12px;
+		font-size: 13px;
 		line-height: 1;
 	}
 	.state-dot.failed {

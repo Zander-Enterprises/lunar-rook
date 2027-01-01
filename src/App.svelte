@@ -655,7 +655,11 @@
 	<WorkspaceCreate />
 	<RemoteConnect />
 	{#if coder.settings !== null}
-		<CoderModelSettingsModal addKind={coder.settings.addKind} onClose={() => (coder.settings = null)} />
+		<CoderModelSettingsModal
+			addKind={coder.settings.addKind}
+			initialPage={coder.settings.page}
+			onClose={() => (coder.settings = null)}
+		/>
 	{/if}
 	{#if companion.modalOpen}
 		<CompanionModal />

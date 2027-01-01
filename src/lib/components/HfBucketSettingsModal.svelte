@@ -227,7 +227,7 @@
 	}
 	.lede {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 		line-height: 1.5;
 	}
@@ -235,7 +235,7 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.target a {
 		color: var(--m-fg);
@@ -243,7 +243,7 @@
 		font-family: var(--m-font-mono, ui-monospace, monospace);
 	}
 	.status {
-		font-size: 10px;
+		font-size: 13px;
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
 		padding: 1px 6px;
@@ -258,11 +258,11 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg);
 	}
 	.hint {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 		margin: 0;
 		line-height: 1.5;
@@ -284,7 +284,7 @@
 		opacity: 0.7;
 	}
 	.failures-block {
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-danger);
 		background: color-mix(in srgb, var(--m-danger) 10%, transparent);
 		border-radius: 4px;
@@ -304,7 +304,7 @@
 		margin-bottom: 2px;
 	}
 	.error {
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 		background: color-mix(in srgb, var(--m-danger) 12%, transparent);
 		border-radius: 4px;
@@ -351,6 +351,6 @@
 	}
 	code {
 		font-family: var(--m-font-mono, ui-monospace, monospace);
-		font-size: 11px;
+		font-size: 13px;
 	}
 </style>

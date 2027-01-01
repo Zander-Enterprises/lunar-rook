@@ -728,7 +728,7 @@
 		border: none;
 		color: var(--m-fg-muted);
 		font: inherit;
-		font-size: 12px;
+		font-size: 13px;
 		text-align: left;
 		cursor: pointer;
 		overflow: hidden;
@@ -802,7 +802,7 @@
 	}
 	.placeholder {
 		padding: 12px 10px;
-		font-size: 11px;
+		font-size: 13px;
 		color: var(--m-fg-subtle);
 	}
 	/* Unified layout: one editor, grown to its content like the two

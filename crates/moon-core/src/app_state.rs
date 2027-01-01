@@ -44,10 +44,36 @@
 
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_protocol::app_state::AppState;
+use moon_protocol::workspace::WorkspaceMeta;
 use moon_protocol::{MoonError, MoonResult};
 
 pub fn state_path(config_dir: &Utf8Path) -> Utf8PathBuf {
 	config_dir.join("state.json")
+}
+
+/// Add a catalog entry, or bump the one already using `slug`.
+/// `color` applies only to a new entry, so creating over an existing
+/// name never renames or recolours it.
+pub fn create_or_touch_workspace(
+	state: &mut AppState,
+	slug: &str,
+	name: &str,
+	color: Option<&str>,
+	now: i64,
+) -> WorkspaceMeta {
+	if let Some(existing) = state.workspaces.iter_mut().find(|m| m.id == slug) {
+		existing.last_active_at = now;
+		return existing.clone();
+	}
+	let meta = WorkspaceMeta {
+		id: slug.to_string(),
+		name: name.to_string(),
+		last_active_at: now,
+		color: color.map(str::trim).filter(|c| !c.is_empty()).map(str::to_string),
+		remote: None,
+	};
+	state.workspaces.push(meta.clone());
+	meta
 }
 
 fn lock_path(config_dir: &Utf8Path) -> Utf8PathBuf {
@@ -162,6 +188,29 @@ mod tests {
 	use super::*;
 	use moon_protocol::theme::ThemeMode;
 	use tempfile::TempDir;
+
+	#[test]
+	fn creating_a_workspace_stores_its_colour_once() {
+		let mut state = AppState::default();
+		let created = create_or_touch_workspace(&mut state, "atlas", "Atlas", Some("#9eeab7"), 1);
+		assert_eq!(created.color.as_deref(), Some("#9eeab7"));
+
+		let again = create_or_touch_workspace(&mut state, "atlas", "ATLAS", Some("#c1b3ff"), 2);
+		assert_eq!(again.color.as_deref(), Some("#9eeab7"));
+		assert_eq!(again.name, "Atlas");
+		assert_eq!(again.last_active_at, 2);
+		assert_eq!(state.workspaces.len(), 1);
+	}
+
+	#[test]
+	fn a_blank_colour_leaves_the_default() {
+		let mut state = AppState::default();
+		assert_eq!(
+			create_or_touch_workspace(&mut state, "a", "A", Some("  "), 1).color,
+			None
+		);
+		assert_eq!(create_or_touch_workspace(&mut state, "b", "B", None, 1).color, None);
+	}
 
 	#[tokio::test]
 	async fn load_default_when_missing() {

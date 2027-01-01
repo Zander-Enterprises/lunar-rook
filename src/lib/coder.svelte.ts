@@ -64,6 +64,7 @@ import {
 } from './protocol';
 import { composePrompt, draftQuote, restorePrompt, type ReplyQuote } from './replyQuotes';
 import { frontendLog } from './logs.svelte';
+import type { SettingsPage } from './components/settings/pages';
 
 const CODER_EVENT_CHANNEL = 'coder:event';
 
@@ -1197,11 +1198,11 @@ export class CoderPanelState {
 	}
 
 	/** The settings, while they are open: on this kind's account form, or on
-	 *  the first page. */
-	settings = $state.raw<{ addKind: ProviderKind | null } | null>(null);
+	 *  `page`. */
+	settings = $state.raw<{ addKind: ProviderKind | null; page: SettingsPage } | null>(null);
 
-	openSettings(addKind: ProviderKind | null = null): void {
-		this.settings = { addKind };
+	openSettings(addKind: ProviderKind | null = null, page: SettingsPage = 'Models'): void {
+		this.settings = { addKind, page };
 	}
 
 	/** The models to choose from (ADR 0139). */

@@ -117,7 +117,7 @@
 	}
 	.hint {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 	input {
@@ -130,12 +130,12 @@
 		font-family: inherit;
 	}
 	input:focus {
-		outline: 2px solid var(--m-accent);
+		outline: 2px solid var(--m-focus);
 		outline-offset: -1px;
 	}
 	.error {
 		margin: 0;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-danger);
 	}
 	.list {
@@ -153,7 +153,7 @@
 		color: var(--m-fg);
 		padding: 4px 10px;
 		font-family: var(--m-font-mono, monospace);
-		font-size: 12px;
+		font-size: 13px;
 	}
 	.entry:hover:not(:disabled) {
 		background: var(--m-bg-2);
@@ -163,7 +163,7 @@
 	}
 	.empty {
 		padding: 8px 10px;
-		font-size: 12px;
+		font-size: 13px;
 		color: var(--m-fg-muted);
 	}
 	.actions {

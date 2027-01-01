@@ -61,6 +61,8 @@ import type {
 	GitBranchInfo,
 	GitChangeSummary,
 	GitCommitResult,
+	GitHead,
+	GitHeadCommit,
 	GitFileBlame,
 	GitMergeState,
 	GitPermalink,
@@ -172,12 +174,13 @@ export const ipc = {
 	workspaces: {
 		catalog: () => local<WorkspaceMeta[]>('workspace_catalog'),
 		// Idempotent create-or-switch: returns the existing
-		// catalog entry if the slug is already taken, otherwise
+		// catalog entry, colour untouched, if the slug is taken; otherwise
 		// appends a new one. Pass an empty `slug` to auto-derive
 		// it from `name`. Pair with `window.open` for the
 		// "Ctrl+Shift+N" flow — together they create a new
 		// workspace or focus an existing one transparently.
-		create: (slug: string, name: string) => local<WorkspaceMeta>('workspace_create', { slug, name }),
+		create: (slug: string, name: string, color: string | null) =>
+			local<WorkspaceMeta>('workspace_create', { slug, name, color }),
 		// Catalog entry for a workspace running on a server (ADR 0095).
 		// Pair with `window.open` to attach to it.
 		addRemote: (name: string, host: string, workspace: string) =>
@@ -279,7 +282,7 @@ export const ipc = {
 		gitCommitSelected: (
 			folder: string,
 			message: string,
-			amend: boolean,
+			amend: GitHead | null,
 			picks: GitPick[],
 			replaceStaged: boolean,
 			newBranch: string | null,
@@ -295,7 +298,7 @@ export const ipc = {
 		gitMergeState: () => call<GitMergeState>('fs_git_merge_state'),
 		gitMergeAbort: () => call<void>('fs_git_merge_abort'),
 		gitFetch: () => call<void>('fs_git_fetch'),
-		gitHeadCommitMessage: () => call<string>('fs_git_head_commit_message'),
+		gitHeadCommit: () => call<GitHeadCommit | null>('fs_git_head_commit'),
 		gitLog: (limit?: number) => call<CommitEntry[]>('fs_git_log', { limit: limit ?? null }),
 		gitCommitDiff: (sha: string) => call<CommitDiff | null>('fs_git_commit_diff', { sha }),
 		gitRevert: (sha: string) => call<void>('fs_git_revert', { sha }),

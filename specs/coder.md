@@ -1697,13 +1697,19 @@ visible while a session is open in the coder panel
   interrupted or finished row can be dismissed to "Earlier" until
   it has new activity
   ([ADR 0114](decisions/0114-sessions-in-the-sidebar.md)). With hover
-  affordances for "open trace" and delete
+  affordances for "open trace", archive and delete
   (confirmed), plus the per-row status cues described above. A search box above the rows filters by transcript content:
   the debounced query goes to `coder_search_sessions`, which scans
   the on-disk JSONLs (summaries carry no transcript text) and
   returns matching ids. Only titles, user prompts and assistant
   prose are matched — reasoning, tool calls and tool results mention
   so many paths and identifiers that code-ish queries hit everything.
+
+Archiving the open session goes on to the one below it in the list, the one
+above when it was the last, or a blank one. The archive button in the list's
+header shows the archived sessions in place of the list. Workers are listed
+there in their own right. An archived session whose agent still works stays in
+the list until it is done.
 
 `+` (on the sessions list or the session strip) opens a fresh empty session with focus in the
 composer; empty sessions don't persist until the first message.

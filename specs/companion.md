@@ -906,8 +906,10 @@ clear_web_search_key` RPCs — key stays in the IDE's OS keyring).
   live events are supported.
 - **Session archiving**: `SessionHeader.archived` / `SessionSummary.archived`
   and `coder_set_session_archived(id, archived, folder?)` let users tuck
-  finished sessions into a collapsible "Archived" section at the bottom of
-  both the desktop and companion session lists without deleting them
+  finished sessions away without deleting them. On the desktop, the archive
+  button above the session list shows them instead of the list, workers
+  included; archiving the open session goes on to the next one in the list.
+  The companion has a collapsible "Archived" section at the bottom of its list
   (broadcasts `SessionListChanged` so desktop and companion stay in sync;
   sending a new message to an archived session auto-unarchives it; desktop
   transcript search still finds archived sessions).

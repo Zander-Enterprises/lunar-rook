@@ -3,6 +3,8 @@ import {
 	groupSessions,
 	isDismissable,
 	isDismissed,
+	isInArchive,
+	nextInList,
 	rollupWorkers,
 	sessionGroupOf,
 	sessionRowState,
@@ -178,5 +180,29 @@ describe('rollupWorkers', () => {
 		const rolled = rollupWorkers(rows, null);
 		expect(rolled.map((r) => r.session.id)).toEqual(['w1', 'solo']);
 		expect(rolled[0]?.state).toBe('running');
+	});
+});
+
+describe('the archive', () => {
+	it('takes archived sessions once their agent is done', () => {
+		const row = (state: SessionRowState, archived?: boolean) => ({ session: { archived }, state });
+		expect(isInArchive(row('idle', true))).toBe(true);
+		expect(isInArchive(row('failed', true))).toBe(true);
+		expect(isInArchive(row('running', true))).toBe(false);
+		expect(isInArchive(row('awaiting', true))).toBe(false);
+		expect(isInArchive(row('idle'))).toBe(false);
+	});
+});
+
+describe('the next session', () => {
+	it('is the one below, or the one above the last', () => {
+		expect(nextInList(['a', 'b', 'c'], 'a')).toBe('b');
+		expect(nextInList(['a', 'b', 'c'], 'c')).toBe('b');
+	});
+
+	it('is none after the only one, and the first when the session is not listed', () => {
+		expect(nextInList(['a'], 'a')).toBeNull();
+		expect(nextInList([], 'a')).toBeNull();
+		expect(nextInList(['b', 'c'], 'a')).toBe('b');
 	});
 });

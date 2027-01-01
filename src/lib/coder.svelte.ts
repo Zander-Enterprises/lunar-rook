@@ -2730,19 +2730,37 @@ export class CoderPanelState {
 
 	/** Archive or unarchive a session without deleting it. The backend
 	 *  persists the flag and emits `session_list_changed`, refreshing
-	 *  every attached desktop and companion view. */
-	async setSessionArchived(id: string, archived: boolean): Promise<void> {
+	 *  every attached desktop and companion view. `false` when that
+	 *  failed. */
+	async setSessionArchived(id: string, archived: boolean): Promise<boolean> {
 		const row = this.current.sessions?.find((s) => s.id === id);
 		if (row !== undefined) {
 			row.archived = archived;
 		}
 		try {
 			await ipc.coder.setSessionArchived(id, archived);
+			return true;
 		} catch (err) {
 			// eslint-disable-next-line no-console
 			console.warn('coder: failed to update archived state', err);
 			await this.refreshSessions();
+			return false;
 		}
+	}
+
+	/** Leave the open session for `next`, or for a blank one when there is
+	 *  none. The list stays on screen if the user is in it, so that they
+	 *  can go on tidying up. */
+	async moveOn(next: string | null): Promise<void> {
+		const tab = this.sideTab;
+		if (next === null) {
+			await this.newSession();
+			this.sideTab = tab;
+			return;
+		}
+		const opened = this.openSession(next);
+		this.sideTab = tab;
+		await opened;
 	}
 
 	/** Switch to the transcript view of the current session. If

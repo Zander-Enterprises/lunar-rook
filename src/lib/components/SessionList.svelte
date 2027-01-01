@@ -18,6 +18,8 @@
 	import {
 		groupSessions,
 		isDismissable,
+		isInArchive,
+		nextInList,
 		rollupWorkers,
 		sessionGroupOf,
 		sessionRowState,
@@ -33,7 +35,6 @@
 	import ArchiveIcon from './icons/ArchiveIcon.svelte';
 	import BranchIcon from './icons/BranchIcon.svelte';
 	import CheckIcon from './icons/CheckIcon.svelte';
-	import ChevronDownIcon from './icons/ChevronDownIcon.svelte';
 	import ChevronRightIcon from './icons/ChevronRightIcon.svelte';
 	import CloudUploadIcon from './icons/CloudUploadIcon.svelte';
 	import CodeIcon from './icons/CodeIcon.svelte';
@@ -132,7 +133,12 @@
 		header: { group: SessionGroupId; title: string; count: number } | null;
 	};
 
-	let showArchived = $state(false);
+	/** The archive is on screen instead of the list. */
+	let showArchive = $state(false);
+	$effect(() => {
+		void coder.activeFolderPath;
+		showArchive = false;
+	});
 
 	const classifiedRows = $derived.by(() =>
 		(filteredSessions ?? []).map((session) => ({
@@ -156,20 +162,23 @@
 	const isOpenCodes = (row: { session: CoderSessionSummary }): boolean =>
 		row.session.open_code === true || row.session.id === coder.current.visibleSessionId;
 
+	/** A row by itself, without its workers. */
+	const flatRow = (row: (typeof classifiedRows)[number]): SessionListRow => ({
+		session: row.session,
+		ownState: row.state,
+		state: row.state,
+		activeWorkers: [],
+		runningWorkerCount: 0,
+		awaitingWorkerCount: 0,
+		header: null,
+	});
+
 	// The active list's rows in display order. Search matches stay one
 	// flat list (including archived and worker sessions) so transcript
 	// search always finds everything.
 	const sessionListRows = $derived.by((): SessionListRow[] => {
 		if (sessionSearchMatches !== null) {
-			return classifiedRows.map((row) => ({
-				session: row.session,
-				ownState: row.state,
-				state: row.state,
-				activeWorkers: [],
-				runningWorkerCount: 0,
-				awaitingWorkerCount: 0,
-				header: null,
-			}));
+			return classifiedRows.map(flatRow);
 		}
 		const shown = screen.current === 'opencode' ? rolledUpRows.filter(isOpenCodes) : rolledUpRows;
 		const active = shown.filter(
@@ -184,18 +193,26 @@
 		);
 	});
 
+	// Flat, with workers in their own right: folded under a manager they
+	// would be in neither the list nor the archive.
 	const archivedRows = $derived.by(() => {
-		if (sessionSearchMatches !== null) {
-			return [];
-		}
-		return rolledUpRows.filter(
-			(row) =>
-				Boolean(row.session.archived) &&
-				row.state !== 'running' &&
-				row.state !== 'awaiting' &&
-				row.activeWorkers.length === 0,
-		);
+		const archived = classifiedRows.filter(isInArchive).map(flatRow);
+		return screen.current === 'opencode' ? archived.filter(isOpenCodes) : archived;
 	});
+
+	/** Archives a session. When it is the open one, the next in the list
+	 *  takes its place. */
+	async function archive(session: CoderSessionSummary): Promise<void> {
+		const isOpen = coder.current.visibleSessionId === session.id;
+		const listed = sessionListRows.map((row) => row.session);
+		const ids = listed.filter((other) => other.id === session.id || !other.archived).map((other) => other.id);
+		const next = nextInList(ids, session.id);
+		const archived = await coder.setSessionArchived(session.id, true);
+		// The user may have gone elsewhere in the meantime.
+		if (archived && isOpen && coder.current.visibleSessionId === session.id) {
+			await coder.moveOn(next);
+		}
+	}
 
 	function rowStateLabel(row: RolledUpSession<CoderSessionSummary>): string | null {
 		if (row.ownState === 'awaiting') {
@@ -356,9 +373,33 @@
 
 <section class="sessions" aria-label="Coder sessions">
 	<header class="sessions-header">
-		<span class="section-title">Sessions</span>
+		{#if showArchive}
+			<button
+				type="button"
+				class="section-title back"
+				title="Back to sessions"
+				aria-label="Archived. Back to sessions"
+				onclick={() => (showArchive = false)}
+			>
+				<span class="back-chevron" aria-hidden="true"><ChevronRightIcon size={12} /></span>
+				Archived
+			</button>
+		{:else}
+			<span class="section-title">Sessions</span>
+		{/if}
 		{#if coder.signedIn}
 			<div class="header-actions">
+				<button
+					type="button"
+					class="icon"
+					class:on={showArchive}
+					aria-pressed={showArchive}
+					title={showArchive ? 'Back to sessions' : 'Archived sessions'}
+					aria-label="Archived sessions"
+					onclick={() => (showArchive = !showArchive)}
+				>
+					<ArchiveIcon />
+				</button>
 				<button
 					type="button"
 					class="icon"
@@ -415,7 +456,7 @@
 			<li
 				class="session-row {state}"
 				class:active={isCurrent}
-				class:archived={Boolean(session.archived)}
+				class:archived={Boolean(session.archived) && !archivedView}
 				class:needs-you={!archivedView && sessionGroupOf(state) === 'needs-you'}
 				aria-current={isCurrent ? 'true' : undefined}
 			>
@@ -441,7 +482,7 @@
 				{/if}
 				<div class="session-foot">
 					<div class="session-meta">
-						{#if session.archived && sessionSearchMatches !== null}
+						{#if session.archived && sessionSearchMatches !== null && !archivedView}
 							<span class="archived-badge">archived</span>
 							<span class="session-meta-sep">·</span>
 						{:else if stateLabel !== null && !archivedView}
@@ -547,7 +588,7 @@
 							class="icon"
 							title={session.archived ? 'Unarchive session' : 'Archive session'}
 							aria-label={session.archived ? 'Unarchive session' : 'Archive session'}
-							onclick={() => void coder.setSessionArchived(session.id, !session.archived)}
+							onclick={() => void (session.archived ? coder.setSessionArchived(session.id, false) : archive(session))}
 						>
 							<ArchiveIcon size={13} />
 						</button>
@@ -565,15 +606,23 @@
 			</li>
 		{/snippet}
 
-		{#if sessionListRows.length === 0 && archivedRows.length === 0}
+		{@const rows = showArchive ? archivedRows : sessionListRows}
+		{#if rows.length === 0}
 			{#if sessionSearch.trim() !== ''}
 				<p class="hint">No sessions match “{sessionSearch.trim()}”.</p>
+			{:else if showArchive}
+				<p class="hint">Nothing archived. Archived sessions are kept here, and a new message brings one back.</p>
+			{:else if archivedRows.length > 0}
+				<p class="hint">
+					All sessions are archived.
+					<button type="button" class="link" onclick={() => (showArchive = true)}>Show them</button>
+				</p>
 			{:else}
 				<p class="hint">{screen.current === 'opencode' ? 'No OpenCode chats yet.' : 'No chats yet.'}</p>
 			{/if}
 		{:else}
 			<ul class="session-list">
-				{#each sessionListRows as row (row.session.id)}
+				{#each rows as row (row.session.id)}
 					{#if row.header}
 						<li class="session-group-header">
 							<span class="session-group-dot {row.header.group}" aria-hidden="true"></span>
@@ -591,31 +640,8 @@
 							{/if}
 						</li>
 					{/if}
-					{@render sessionRow(row, false)}
+					{@render sessionRow(row, showArchive)}
 				{/each}
-				{#if archivedRows.length > 0}
-					<li class="session-group-header archived-header">
-						<button
-							type="button"
-							class="archived-toggle"
-							aria-expanded={showArchived}
-							onclick={() => (showArchived = !showArchived)}
-						>
-							{#if showArchived}
-								<ChevronDownIcon size={12} />
-							{:else}
-								<ChevronRightIcon size={12} />
-							{/if}
-							<span>Archived</span>
-							<span class="session-group-count">{archivedRows.length}</span>
-						</button>
-					</li>
-					{#if showArchived}
-						{#each archivedRows as row (row.session.id)}
-							{@render sessionRow(row, true)}
-						{/each}
-					{/if}
-				{/if}
 			</ul>
 		{/if}
 	{/if}
@@ -643,6 +669,37 @@
 		font-weight: 600;
 		color: var(--m-fg-muted);
 	}
+	.back {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--m-space-1);
+		margin-left: calc(-1 * var(--m-space-1));
+		padding: 2px var(--m-space-1);
+		border: 0;
+		border-radius: var(--m-radius-sm);
+		background: transparent;
+		font-family: inherit;
+		cursor: pointer;
+	}
+	.back:hover {
+		color: var(--m-fg);
+		background: var(--m-bg-3);
+	}
+	.back-chevron {
+		display: inline-flex;
+		transform: rotate(180deg);
+	}
+	.link {
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--m-accent);
+		font: inherit;
+		cursor: pointer;
+	}
+	.link:hover {
+		text-decoration: underline;
+	}
 	.header-actions {
 		display: flex;
 		align-items: center;
@@ -664,6 +721,9 @@
 	.icon:hover {
 		color: var(--m-fg);
 		background: var(--m-bg-3);
+	}
+	.icon.on {
+		color: var(--m-accent);
 	}
 	/* Worktree-create in flight: spin the branch glyph + tint it
 	   accent so the click clearly registered while git works. */
@@ -774,25 +834,6 @@
 	.session-row.archived:hover,
 	.session-row.archived.active {
 		opacity: 1;
-	}
-	.archived-header {
-		padding-left: var(--m-space-1);
-	}
-	.archived-toggle {
-		display: inline-flex;
-		align-items: center;
-		gap: var(--m-space-1);
-		background: transparent;
-		border: 0;
-		padding: 2px 4px;
-		border-radius: var(--m-radius-sm);
-		font: inherit;
-		color: var(--m-fg-muted);
-		cursor: pointer;
-	}
-	.archived-toggle:hover {
-		color: var(--m-fg);
-		background: var(--m-bg-2);
 	}
 	.archived-badge {
 		color: var(--m-fg-subtle);

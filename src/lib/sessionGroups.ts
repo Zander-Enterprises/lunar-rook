@@ -81,6 +81,19 @@ export function groupSessions<T>(sessions: readonly T[], stateOf: (session: T) =
 	}));
 }
 
+/** Whether a session is in the archive rather than in the list. One whose
+ *  agent works or waits for the user stays in the list until it is done. */
+export function isInArchive(row: { session: { archived?: boolean | undefined }; state: SessionRowState }): boolean {
+	return Boolean(row.session.archived) && row.state !== 'running' && row.state !== 'awaiting';
+}
+
+/** The session to go to when `id` leaves the list: the one below it, or the
+ *  one above when it was the last. `null` when it was the only one. */
+export function nextInList(ids: readonly string[], id: string): string | null {
+	const at = ids.indexOf(id);
+	return ids[at + 1] ?? ids[at - 1] ?? null;
+}
+
 /** States a row can be dismissed from. */
 export function isDismissable(state: SessionRowState): boolean {
 	return state === 'failed' || state === 'interrupted' || state === 'finished';

@@ -12,6 +12,7 @@ import {
 	type GitHead,
 	defaultEditorConfig,
 	formatError,
+	isMoonError,
 	type AppState,
 	type BranchList,
 	type CoderSessionSummary,
@@ -124,6 +125,12 @@ export type NavEntry = {
 	line: number;
 	character: number;
 };
+
+/** Whether a worktree was refused for what is in it, which force overrules.
+ *  Anything else, such as a full trash, would only fail again. */
+function isRefusal(err: unknown): boolean {
+	return isMoonError(err) && err.code === 'InvalidArgument';
+}
 
 function navKey(folder: string, path: string): string {
 	return `${folder}::${path}`;
@@ -1735,11 +1742,11 @@ class WorkspaceState {
 	}
 
 	/**
-	 * Discard a worktree-backed session folder (ADR 0028): prune the
-	 * git worktree and unbind it. The branch is kept — it's the
+	 * Discard a worktree-backed session folder (ADR 0028): move it to
+	 * the system's trash and unbind it. The branch is kept — it's the
 	 * deliverable, left for a PR — so a clean worktree goes without
-	 * asking. `git worktree remove` refuses a dirty one without
-	 * `--force`; only then is there something to lose, and a confirm.
+	 * asking. A dirty one is refused without `force`; only then is
+	 * there a confirm.
 	 */
 	async discardWorktree(path: string) {
 		const folder = this.workspace?.folders.find((f) => f.path === path);
@@ -1749,13 +1756,13 @@ class WorkspaceState {
 		try {
 			await this.pruneWorktree(path, false);
 		} catch (firstErr) {
-			// Most likely the worktree has uncommitted or untracked
-			// changes (git refuses without --force). Confirm, then
-			// force. Any other error surfaces here too — the message
-			// carries git's own stderr so the user knows what broke.
+			if (!isRefusal(firstErr)) {
+				this.flash(`Could not discard worktree: ${formatError(firstErr)}`);
+				return;
+			}
 			const forceOk = await confirm(
-				`This worktree has uncommitted or untracked changes that will be lost.\n\nDiscard them anyway?\n\n(${formatError(firstErr)})`,
-				{ title: 'Discard worktree', okLabel: 'Discard changes', cancelLabel: 'Cancel' },
+				`This worktree could not be closed as it is:\n\n${formatError(firstErr)}\n\nMove it to the trash anyway? The folder goes to the system's trash with its changes.`,
+				{ title: 'Discard worktree', okLabel: 'Move to trash', cancelLabel: 'Cancel' },
 			);
 			if (!forceOk) {
 				return;
@@ -1770,8 +1777,8 @@ class WorkspaceState {
 
 	/**
 	 * Discard every worktree of a project, keeping their branches like
-	 * `discardWorktree`. One confirm up front; worktrees with changes
-	 * that would be lost get a second one, all together.
+	 * `discardWorktree`. One confirm up front; worktrees that are
+	 * refused get a second one, all together.
 	 */
 	async discardAllWorktrees(parentPath: string) {
 		const worktrees = (this.workspace?.folders ?? []).filter(
@@ -1780,34 +1787,42 @@ class WorkspaceState {
 		if (worktrees.length === 0) {
 			return;
 		}
-		const ok = await confirm(`Close the ${worktrees.length} worktree(s) of this project?\n\nTheir branches are kept.`, {
-			title: 'Close all worktrees',
-			okLabel: 'Close all',
-			cancelLabel: 'Cancel',
-		});
+		const ok = await confirm(
+			`Close the ${worktrees.length} worktree(s) of this project?\n\nTheir folders go to the system's trash. Their branches are kept.`,
+			{
+				title: 'Close all worktrees',
+				okLabel: 'Close all',
+				cancelLabel: 'Cancel',
+			},
+		);
 		if (!ok) {
 			return;
 		}
 		// One at a time: git locks the repository's worktree list.
-		const dirty: WorkspaceFolder[] = [];
+		const refused: { folder: WorkspaceFolder; reason: string }[] = [];
 		for (const folder of worktrees) {
 			try {
 				await this.pruneWorktree(folder.path, false);
-			} catch {
-				dirty.push(folder);
+			} catch (err) {
+				if (isRefusal(err)) {
+					refused.push({ folder, reason: formatError(err) });
+				} else {
+					this.flash(`Could not discard ${folder.name}: ${formatError(err)}`);
+				}
 			}
 		}
-		if (dirty.length === 0) {
+		if (refused.length === 0) {
 			return;
 		}
+		const list = refused.map(({ folder, reason }) => `${folder.name}: ${reason}`).join('\n');
 		const force = await confirm(
-			`These worktrees have uncommitted or untracked changes that will be lost:\n\n${dirty.map((f) => f.name).join('\n')}\n\nDiscard them anyway?`,
-			{ title: 'Close all worktrees', okLabel: 'Discard changes', cancelLabel: 'Keep them' },
+			`These worktrees could not be closed as they are:\n\n${list}\n\nMove them to the trash anyway? The folders go to the system's trash with their changes.`,
+			{ title: 'Close all worktrees', okLabel: 'Move to trash', cancelLabel: 'Keep them' },
 		);
 		if (!force) {
 			return;
 		}
-		for (const folder of dirty) {
+		for (const { folder } of refused) {
 			try {
 				await this.pruneWorktree(folder.path, true);
 			} catch (err) {
@@ -1816,8 +1831,8 @@ class WorkspaceState {
 		}
 	}
 
-	/** Worktree folders being removed right now (git is pruning the
-	 *  checkout, which takes a moment on a large one). Their folder
+	/** Worktree folders being removed right now (moving the checkout
+	 *  to the trash takes a moment on a large one). Their folder
 	 *  bar shows it instead of looking like the click was lost. */
 	removingFolders = $state<Record<string, boolean>>({});
 
@@ -1842,8 +1857,8 @@ class WorkspaceState {
 
 	/**
 	 * Merge a worktree's branch into the base (default) branch on
-	 * the parent repo, then prune the worktree, delete the branch,
-	 * and unbind the folder. Sessions that were routed to the
+	 * the parent repo, then move the worktree to the system's trash,
+	 * delete the branch, and unbind the folder. Sessions that were routed to the
 	 * worktree are cleared so they continue on the parent folder.
 	 *
 	 * If the merge fails (conflicts, dirty tree), the worktree is
@@ -1857,7 +1872,7 @@ class WorkspaceState {
 		}
 		const branch = folder.origin.branch;
 		const ok = await confirm(
-			`Merge ${branch} into ${baseBranch} and remove the worktree?\n\nThe branch and working copy will be removed — the merged commits live on ${baseBranch}.`,
+			`Merge ${branch} into ${baseBranch} and remove the worktree?\n\nThe folder goes to the system's trash and the branch is deleted — the merged commits live on ${baseBranch}.`,
 			{ title: 'Merge & remove worktree', okLabel: 'Merge & remove', cancelLabel: 'Cancel' },
 		);
 		if (!ok) {

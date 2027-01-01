@@ -216,7 +216,7 @@ pub enum CheckoutState {
 	/// out-of-band removal left ignored/untracked leftovers behind
 	/// (`node_modules`, build output). git refuses `worktree remove`
 	/// on these with "is not a working tree" whatever the flags, so
-	/// discarding has to delete the leftovers itself (ADR 0068).
+	/// discarding has to move the leftovers away itself (ADR 0068).
 	StaleLeftovers,
 }
 
@@ -235,58 +235,89 @@ pub fn checkout_state(path: &Utf8Path) -> CheckoutState {
 }
 
 /// Discard a worktree checkout idempotently (ADR 0044 / ADR 0068).
-/// Shared by the UI's discard command and the coordinator's
+/// Shared by the UI's discard and merge commands and the coordinator's
 /// `land_worker` / `close_worker` tools so both sides agree on what
-/// "gone" means:
+/// "gone" means. A folder with anything in it goes to the trash, never
+/// away for good; when the trash fails, it stays and git still knows it.
 ///
-/// - [`CheckoutState::Live`] → `git worktree remove [--force]`; a
-///   genuine refusal (dirty tree without `force`) propagates so the
-///   caller can re-confirm and force.
-/// - [`CheckoutState::Gone`] → forget the stale git metadata
-///   (best-effort — it would refuse a later `git worktree add` at
-///   the same deterministic path, ADR 0042) and reap an empty husk
-///   directory if one remains. Never errors.
+/// - [`CheckoutState::Live`] → refused without `force` when it has
+///   changed or new files or submodule repositories. Commits only its
+///   own history reaches are saved first.
+/// - [`CheckoutState::Gone`] → an empty husk directory is removed.
 /// - [`CheckoutState::StaleLeftovers`] → refused without `force`
-///   (the leftovers may be files the user wants); with `force` the
-///   metadata is forgotten and the leftover directory deleted.
+///   (the leftovers may be files the user wants).
+///
+/// git then forgets the worktree (best-effort; stale metadata would
+/// refuse a later `git worktree add` at the same path, ADR 0042).
 ///
 /// `remove_path` is the path handed to git (the caller may have
 /// translated it for a container target); `host_path` is the host
-/// path used for the on-disk liveness test and leftover deletion.
+/// path used for the on-disk tests. `move_to_trash` moves `host_path`
+/// and is only awaited when there is something to move.
 pub async fn discard_checkout(
 	host: &dyn crate::host::WorkspaceHost,
 	host_path: &Utf8Path,
 	remove_path: &Utf8Path,
 	force: bool,
+	move_to_trash: impl std::future::Future<Output = MoonResult<()>>,
 ) -> MoonResult<()> {
 	match checkout_state(host_path) {
-		CheckoutState::Live => return host.git_worktree_remove(remove_path, force).await,
+		CheckoutState::Live => {
+			let checkout = host_path.to_owned();
+			tokio::task::spawn_blocking(move || prepare_for_trash(&checkout, force))
+				.await
+				.map_err(|e| MoonError::Internal(format!("discard_checkout join error: {e}")))??;
+			move_to_trash.await?;
+		}
 		CheckoutState::StaleLeftovers if !force => {
 			return Err(MoonError::invalid(format!(
-				"{host_path} is no longer a git worktree, but leftover files (ignored build output, node_modules, …) remain — discarding will delete them"
+				"{host_path} is no longer a git worktree, but leftover files (ignored build output, node_modules, …) remain — discarding will move them to the trash"
 			)));
 		}
-		CheckoutState::StaleLeftovers | CheckoutState::Gone => {}
-	}
-	// Delete what's left of the checkout — an empty husk directory,
-	// or (force-gated above) the leftover files. Blocking fs work off
-	// the async thread: node_modules leftovers can be large.
-	let dir = host_path.to_owned();
-	tokio::task::spawn_blocking(move || {
-		if !dir.is_dir() {
-			return Ok(());
+		CheckoutState::StaleLeftovers => move_to_trash.await?,
+		CheckoutState::Gone => {
+			// Takes an empty directory only; there may be none.
+			let _ = std::fs::remove_dir(host_path);
 		}
-		std::fs::remove_dir_all(&dir)
-			.map_err(|e| MoonError::IoError(format!("could not delete leftover files at {dir}: {e}")))
-	})
-	.await
-	.map_err(|e| MoonError::Internal(format!("discard_checkout join error: {e}")))??;
-	// After the files: git only forgets a folder that is not there.
+	}
+	// After the move: git only forgets a folder that is not there.
 	if let Err(err) = host.git_worktree_forget(remove_path).await {
 		// Housekeeping, not a gate: the caller still unbinds the folder.
 		tracing::warn!(error = %err, worktree = %host_path, "could not forget an already-removed checkout");
 	}
 	Ok(())
+}
+
+/// Refuses what must not go to the trash unasked, and saves what git would
+/// lose once the folder is there.
+fn prepare_for_trash(checkout: &Utf8Path, force: bool) -> MoonResult<()> {
+	// Absolute links would stop git from reading the checkout on this side (ADR 0086).
+	let project = checkout
+		.ancestors()
+		.find(|dir| dir.file_name() == Some(WORKTREES_DIR_NAME))
+		.and_then(Utf8Path::parent);
+	if let Some(project) = project {
+		if let Err(err) = repair_absolute_worktree_links(checkout, project) {
+			tracing::warn!(error = %err, worktree = %checkout, "could not normalise worktree links before discard");
+		}
+	}
+	require_linked_worktree(checkout)?;
+	let label = current_branch(checkout)
+		.or_else(|| checkout.file_name().map(str::to_owned))
+		.unwrap_or_else(|| "worktree".to_owned());
+	// With `force`, changes go to the trash and submodule repositories are lost.
+	if force {
+		return save_loose_commits(checkout, &label);
+	}
+	// First: a commit in a submodule also shows as a changed file, which would hide this.
+	refuse_own_submodules(checkout)?;
+	let changed = changed_files(checkout)?;
+	if changed > 0 {
+		return Err(MoonError::invalid(format!(
+			"{checkout} has {changed} changed or new file(s)"
+		)));
+	}
+	save_loose_commits(checkout, &label)
 }
 
 /// What a linked worktree holds that may exist only on this PC.
@@ -314,22 +345,8 @@ impl Unsaved {
 /// an error: a caller that removes folders must never read one as "nothing there".
 /// `pushed_head` is a commit the remote had before, for a branch it deleted since.
 pub fn unsaved_work(checkout: &Utf8Path, pushed_branch: &str, pushed_head: Option<&str>) -> MoonResult<Unsaved> {
-	// Without its own `.git` link, git would answer for the repository around it.
-	if !checkout.join(".git").is_file() {
-		return Err(MoonError::invalid(format!("{checkout} is not a linked git worktree")));
-	}
-	let status = git_out(
-		checkout,
-		&[
-			"--no-optional-locks",
-			"status",
-			"--porcelain",
-			"-z",
-			"--no-renames",
-			"--untracked-files=all",
-			"--ignore-submodules=none",
-		],
-	)?;
+	require_linked_worktree(checkout)?;
+	let changed = changed_files(checkout)?;
 	let head = git_out(checkout, &["rev-parse", "--verify", "HEAD"])?.trim().to_owned();
 	let on_remote = remote_refs_of(checkout, pushed_branch)?;
 	let mut args = vec!["rev-list", "--count", "HEAD", "--not"];
@@ -343,10 +360,35 @@ pub fn unsaved_work(checkout: &Utf8Path, pushed_branch: &str, pushed_head: Optio
 	Ok(Unsaved {
 		branch: current_branch(checkout),
 		head,
-		changed: status.split('\0').filter(|entry| !entry.is_empty()).count(),
+		changed,
 		is_on_remote: !on_remote.is_empty(),
 		unpushed,
 	})
+}
+
+/// Without its own `.git` link, git would answer for the repository around it.
+fn require_linked_worktree(checkout: &Utf8Path) -> MoonResult<()> {
+	if !checkout.join(".git").is_file() {
+		return Err(MoonError::invalid(format!("{checkout} is not a linked git worktree")));
+	}
+	Ok(())
+}
+
+/// How many files differ from HEAD or are new. Ignored files don't count.
+fn changed_files(checkout: &Utf8Path) -> MoonResult<usize> {
+	let status = git_out(
+		checkout,
+		&[
+			"--no-optional-locks",
+			"status",
+			"--porcelain",
+			"-z",
+			"--no-renames",
+			"--untracked-files=all",
+			"--ignore-submodules=none",
+		],
+	)?;
+	Ok(status.split('\0').filter(|entry| !entry.is_empty()).count())
 }
 
 /// The commit a remote has for `branch`, as the last push or fetch left it. `None`
@@ -381,18 +423,20 @@ pub fn is_untouched(checkout: &Utf8Path, commit: &str) -> MoonResult<bool> {
 /// commits only its own HEAD history reaches get a ref under `refs/rook/kept/`.
 /// An error means the folder must stay.
 pub fn save_from_prune(checkout: &Utf8Path, label: &str) -> MoonResult<()> {
-	if !checkout.join(".git").is_file() {
-		return Err(MoonError::invalid(format!("{checkout} is not a linked git worktree")));
-	}
+	require_linked_worktree(checkout)?;
 	refuse_own_submodules(checkout)?;
-	let history = git_out(checkout, &["log", "-g", "--format=%H", "HEAD", "--"])?;
-	let mut seen: Vec<&str> = history.lines().collect();
-	seen.sort_unstable();
-	seen.dedup();
-	if seen.is_empty() {
+	save_loose_commits(checkout, label)
+}
+
+/// Gives commits only the folder's HEAD history reaches a ref of their own.
+fn save_loose_commits(checkout: &Utf8Path, label: &str) -> MoonResult<()> {
+	let history = head_history(checkout)?;
+	if history.is_empty() {
 		return Ok(());
 	}
-	let mut args = vec!["rev-list"];
+	let seen: Vec<&str> = history.iter().map(String::as_str).collect();
+	// A commit git has dropped since can't be saved any more.
+	let mut args = vec!["rev-list", "--ignore-missing"];
 	args.extend(&seen);
 	args.extend(["--not", "--branches", "--tags", "--remotes", "--glob=refs/rook/*"]);
 	let unreached = git_out(checkout, &args)?;
@@ -404,9 +448,28 @@ pub fn save_from_prune(checkout: &Utf8Path, label: &str) -> MoonResult<()> {
 	Ok(())
 }
 
+/// Every commit the folder's HEAD has been on.
+fn head_history(checkout: &Utf8Path) -> MoonResult<std::collections::BTreeSet<String>> {
+	// Git refuses this while HEAD is on a branch without commits; the file still has them.
+	if let Ok(history) = git_out(checkout, &["log", "-g", "--format=%H", "HEAD", "--"]) {
+		return Ok(history.lines().map(str::to_owned).collect());
+	}
+	let git_dir = git_out(checkout, &["rev-parse", "--absolute-git-dir"])?;
+	let log = Utf8Path::new(git_dir.trim()).join("logs/HEAD");
+	let text = match std::fs::read(&log) {
+		Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+		Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+		Err(err) => return Err(MoonError::IoError(format!("{log} could not be read: {err}"))),
+	};
+	// Each line starts with the commit before and the commit after.
+	let commits = text.lines().filter_map(|line| line.split(' ').nth(1));
+	let commits = commits.filter(|commit| commit.chars().any(|digit| digit != '0'));
+	Ok(commits.map(str::to_owned).collect())
+}
+
 /// A submodule checked out in a linked worktree has its repository in that
 /// worktree's git directory, with commits and stashes nothing else may hold.
-fn refuse_own_submodules(checkout: &Utf8Path) -> MoonResult<()> {
+pub fn refuse_own_submodules(checkout: &Utf8Path) -> MoonResult<()> {
 	let git_dir = git_out(checkout, &["rev-parse", "--absolute-git-dir"])?;
 	let modules = Utf8Path::new(git_dir.trim()).join("modules");
 	let mut entries = match std::fs::read_dir(&modules) {
@@ -598,7 +661,9 @@ mod tests {
 
 	/// Whether `commit` outlives the folder, git's history and its clean-up.
 	fn survives_the_folder(repo: &Repo, commit: &str) -> bool {
-		std::fs::remove_dir_all(&repo.work).unwrap();
+		if repo.work.exists() {
+			std::fs::remove_dir_all(&repo.work).unwrap();
+		}
 		git(&repo.main, &["worktree", "prune"]);
 		git(&repo.main, &["reflog", "expire", "--expire=now", "--all"]);
 		git(&repo.main, &["gc", "-q", "--prune=now"]);
@@ -637,9 +702,8 @@ mod tests {
 		assert!(survives_the_folder(&repo, &old));
 	}
 
-	#[test]
-	fn a_folder_with_submodule_repositories_of_its_own_must_stay() {
-		let repo = repo();
+	/// Commits a submodule `sub` in the worktree.
+	fn add_submodule(repo: &Repo) {
 		let other = repo.main.parent().unwrap().join("other");
 		std::fs::create_dir(&other).unwrap();
 		git(&other, &["init", "-q"]);
@@ -647,6 +711,12 @@ mod tests {
 		let add = ["submodule", "add", "-q", other.as_str(), "sub"];
 		git(&repo.work, &[&["-c", "protocol.file.allow=always"][..], &add].concat());
 		git(&repo.work, &["commit", "-qm", "sub"]);
+	}
+
+	#[test]
+	fn a_folder_with_submodule_repositories_of_its_own_must_stay() {
+		let repo = repo();
+		add_submodule(&repo);
 		// A commit only this folder's copy of the submodule holds.
 		commit(&repo.work.join("sub"), "only-here");
 		let refused = save_from_prune(&repo.work, "work").unwrap_err().to_string();
@@ -659,6 +729,109 @@ mod tests {
 		assert!(save_from_prune(&repo.main, "main").is_err(), "the main checkout");
 		std::fs::write(repo.work.join(".git"), "gitdir: /nowhere\n").unwrap();
 		assert!(save_from_prune(&repo.work, "work").is_err());
+	}
+
+	/// Discards `work` with a temporary directory standing in for the trash,
+	/// and returns where the folder ends up.
+	async fn discard(repo: &Repo, force: bool, is_broken: bool) -> (MoonResult<()>, Utf8PathBuf) {
+		let bin = repo.main.parent().unwrap().join("bin");
+		std::fs::create_dir_all(&bin).unwrap();
+		let to = bin.join("work");
+		let (from, into) = (repo.work.clone(), to.clone());
+		let trash = async move {
+			if is_broken {
+				return Err(MoonError::io("the trash is full"));
+			}
+			std::fs::rename(from, into).map_err(MoonError::io)
+		};
+		let host = crate::host::LocalHost::new(repo.main.clone());
+		let done = discard_checkout(&host, &repo.work, &repo.work, force, trash).await;
+		(done, to)
+	}
+
+	fn is_listed(repo: &Repo) -> bool {
+		let listed = git_out(&repo.main, &["worktree", "list", "--porcelain"]).unwrap();
+		listed.contains(".worktrees/work")
+	}
+
+	#[tokio::test]
+	async fn a_discarded_clean_checkout_goes_to_the_trash_and_keeps_its_branch() {
+		let repo = repo();
+		let (done, trashed) = discard(&repo, false, false).await;
+		done.unwrap();
+		assert!(!repo.work.exists() && trashed.join("a").exists());
+		assert!(!is_listed(&repo));
+		assert!(git_out(&repo.main, &["rev-parse", "--verify", "refs/heads/work"]).is_ok());
+	}
+
+	#[tokio::test]
+	async fn a_dirty_checkout_is_only_trashed_with_force() {
+		let repo = repo();
+		std::fs::write(repo.work.join("new"), "x").unwrap();
+		let (done, _) = discard(&repo, false, false).await;
+		let refused = done.unwrap_err().to_string();
+		assert!(refused.contains("1 changed or new file(s)"), "{refused}");
+		assert!(repo.work.join("new").exists() && is_listed(&repo));
+
+		let (done, trashed) = discard(&repo, true, false).await;
+		done.unwrap();
+		assert!(!repo.work.exists() && trashed.join("new").exists());
+		assert!(!is_listed(&repo));
+	}
+
+	#[tokio::test]
+	async fn a_failing_trash_keeps_the_checkout() {
+		let repo = repo();
+		let (done, _) = discard(&repo, false, true).await;
+		let failed = done.unwrap_err().to_string();
+		assert!(failed.contains("the trash is full"), "{failed}");
+		assert!(repo.work.join(".git").exists() && is_listed(&repo));
+	}
+
+	#[tokio::test]
+	async fn submodule_repositories_are_only_trashed_with_force() {
+		let repo = repo();
+		add_submodule(&repo);
+		// Makes the folder dirty too, and must still be named.
+		commit(&repo.work.join("sub"), "only-here");
+
+		let (done, _) = discard(&repo, false, false).await;
+		let refused = done.unwrap_err().to_string();
+		assert!(refused.contains("submodule"), "{refused}");
+		assert!(repo.work.exists() && is_listed(&repo));
+
+		let (done, trashed) = discard(&repo, true, false).await;
+		done.unwrap();
+		assert!(!repo.work.exists() && trashed.join("sub/x").exists());
+		assert!(!is_listed(&repo));
+	}
+
+	#[tokio::test]
+	async fn discarding_keeps_a_commit_made_on_no_branch() {
+		for force in [false, true] {
+			let repo = repo();
+			git(&repo.work, &["checkout", "-q", "--detach"]);
+			commit(&repo.work, "loose");
+			let loose = head_of(&repo.work);
+			git(&repo.work, &["checkout", "-q", "work"]);
+			let (done, _) = discard(&repo, force, false).await;
+			done.unwrap();
+			assert!(survives_the_folder(&repo, &loose), "force: {force}");
+		}
+	}
+
+	#[tokio::test]
+	async fn a_checkout_on_a_branch_without_commits_can_be_closed_and_loses_none() {
+		let repo = repo();
+		git(&repo.work, &["checkout", "-q", "--detach"]);
+		commit(&repo.work, "loose");
+		let loose = head_of(&repo.work);
+		git(&repo.work, &["checkout", "-q", "--orphan", "empty"]);
+		// Its files are all new to a branch without commits.
+		assert!(discard(&repo, false, false).await.0.is_err());
+		discard(&repo, true, false).await.0.unwrap();
+		assert!(!repo.work.exists() && !is_listed(&repo));
+		assert!(survives_the_folder(&repo, &loose));
 	}
 
 	#[test]

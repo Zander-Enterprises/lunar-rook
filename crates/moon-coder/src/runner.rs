@@ -11693,7 +11693,9 @@ async fn land_one_worker(
 	// The merge landed; a cleanup failure is reported, not raised, so
 	// the coordinator can finish with `close_worker`.
 	if let Err(err) = remove_worker_worktree(state, sink, TOOL, worker_id, false).await {
-		result["cleanup_error"] = json!(format!("{err} — finish with `close_worker`"));
+		result["cleanup_error"] = json!(format!(
+			"{err}. The merge is done; `close_worker` finishes the clean-up once that is solved"
+		));
 		return Ok(result);
 	}
 	result["worktree_removed"] = json!(true);
@@ -11830,18 +11832,25 @@ async fn remove_worker_worktree(
 	// The checkout lives on the host under `<parent>/.worktrees/<slug>`
 	// (ADR 0029) even when the workspace runs in a container, so
 	// `discard_checkout`'s host-side liveness test is valid under
-	// either shell target; `git_worktree_remove` translates the path
-	// for whichever target the parent runs on. Stale-leftover
-	// checkouts need `force`, like a dirty tree (ADR 0068).
+	// either shell target. Stale-leftover checkouts need `force`,
+	// like a dirty tree (ADR 0068).
 	if let Some(parent) = state.workspaces.folder_for_path(&parent_path).await {
 		let path = Utf8Path::new(&worktree_path);
-		moon_core::worktree::discard_checkout(parent.host.as_ref(), path, path, force)
+		refuse_submodule_loss(tool, path).await?;
+		let trash = async {
+			let moved = pr_cleanup::move_to_trash(state, &parent, path).await;
+			moved.map_err(moon_protocol::MoonError::IoError)
+		};
+		moon_core::worktree::discard_checkout(parent.host.as_ref(), path, path, force, trash)
 			.await
 			.map_err(|err| {
-				CoderError::invalid_args(
-					tool,
-					format!("{err} — commit it first, or pass `force: true` to drop it"),
-				)
+				// `force` only helps against a refusal, not a failed move.
+				let is_refusal = matches!(err, moon_protocol::MoonError::InvalidArgument(_));
+				let message = match is_refusal && !force {
+					true => format!("{err} — commit it first, or pass `force: true` to move it to the trash as it is"),
+					false => err.to_string(),
+				};
+				CoderError::invalid_args(tool, message)
 			})?;
 	}
 	state.workspaces.remove_folder(&worktree_path).await?;
@@ -11852,6 +11861,22 @@ async fn remove_worker_worktree(
 	// didn't initiate.
 	sink.send(CoderEvent::WorkspaceFoldersChanged);
 	Ok(true)
+}
+
+/// Commits in a worktree's own submodule repositories die with it. The
+/// owner may choose that; an agent never does, even with `force`.
+async fn refuse_submodule_loss(tool: &str, checkout: &Utf8Path) -> Result<(), CoderError> {
+	if moon_core::worktree::checkout_state(checkout) != moon_core::worktree::CheckoutState::Live {
+		return Ok(());
+	}
+	let checkout = checkout.to_owned();
+	tokio::task::spawn_blocking(move || moon_core::worktree::refuse_own_submodules(&checkout))
+		.await
+		.map_err(|err| CoderError::Internal(format!("submodule check join error: {err}")))?
+		.map_err(|err| {
+			let message = format!("{err}; only the user can discard this worktree, so leave it to them");
+			CoderError::invalid_args(tool, message)
+		})
 }
 
 /// Drop a worker from this coordinator's fleet registry (ADR 0064):

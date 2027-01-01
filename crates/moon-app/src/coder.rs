@@ -8,6 +8,7 @@ use moon_coder::{
 	ImageAttachment, PromptResponse, RerunToolOutcome, RevertedMessage, SessionSummary, UnqueuedSteer, WorkerLinkState,
 };
 use moon_core::app_state as app_state_store;
+use moon_core::host::WorkspaceHost;
 use moon_core::session as core_session;
 use moon_protocol::coder_hub::{CoderHubBucket, HubNamespace, HubUploadAllSummary};
 use moon_protocol::coder_instructions::BaseInstructions;
@@ -610,7 +611,9 @@ pub async fn coder_new_worktree_session(
 /// stale git metadata and unbinds without erroring. Closing a folder
 /// row must always make the row go away. A half-gone checkout (git
 /// forgot it but ignored leftovers like `node_modules` survived) is
-/// refused without `force` and deleted with it (ADR 0068).
+/// refused without `force` and moved to the system's trash with it
+/// (ADR 0068). Any checkout with files goes to the trash, never away
+/// for good; when the trash fails, the folder stays.
 pub async fn coder_discard_worktree(
 	app: &AppCore,
 	path: String,
@@ -651,19 +654,21 @@ pub async fn coder_discard_worktree(
 				camino::Utf8PathBuf::from(&path)
 			};
 			t_container = std::time::Instant::now();
-			moon_core::worktree::discard_checkout(parent.host.as_ref(), host_path, &remove_path, force).await?;
+			let trash = parent.host.trash_path(host_path);
+			moon_core::worktree::discard_checkout(parent.host.as_ref(), host_path, &remove_path, force, trash).await?;
 		}
 		None => {
 			// Orphan worktree — its parent was removed from the workspace
 			// (or never restored). When the parent repo still exists on
-			// disk, prune through a transient host rooted at it so the
+			// disk, discard through a transient host rooted at it so the
 			// checkout + git metadata go away too; errors still propagate
 			// so the UI's force-confirm flow works. When the parent repo
-			// is gone from disk there's nothing to prune — just unbind.
+			// is gone from disk there's nothing to discard — just unbind.
 			let parent_root = camino::Utf8PathBuf::from(&parent_path);
 			if parent_root.is_dir() {
 				let host = moon_core::host::LocalHost::new(parent_root);
-				moon_core::worktree::discard_checkout(&host, host_path, host_path, force).await?;
+				let trash = host.trash_path(host_path);
+				moon_core::worktree::discard_checkout(&host, host_path, host_path, force, trash).await?;
 			}
 		}
 	}
@@ -686,13 +691,13 @@ pub async fn coder_discard_worktree(
 }
 
 /// Merge a worktree's branch into `base_branch` on the parent repo,
-/// then prune the worktree, delete the branch, and unbind the folder
-/// (ADR 0028). The worktree's commits are now in the base branch, so
+/// then move the worktree to the system's trash, delete the branch, and
+/// unbind the folder (ADR 0028). The worktree's commits are now in the base branch, so
 /// neither the working copy nor the branch is needed anymore.
 ///
 /// Runs on the **parent** folder's host: `git switch <base_branch>`
-/// → `git merge --no-edit <worktree_branch>` →
-/// `git worktree remove <path>` → `git branch -D <worktree_branch>`.
+/// → `git merge --no-edit <worktree_branch>` → move `<path>` to the
+/// trash → `git branch -D <worktree_branch>`.
 /// If the merge fails (conflicts, dirty tree, unknown ref) the error
 /// propagates git's stderr verbatim and the worktree is left intact
 /// so the user can resolve conflicts in the SCM panel and retry.
@@ -741,18 +746,20 @@ pub async fn coder_merge_and_remove_worktree(
 	parent.host.git_merge_default_branch(&branch).await?;
 
 	// Merge succeeded — clear worktree routing on affected sessions
-	// *before* pruning the checkout so the next turn falls back to
+	// *before* discarding the checkout so the next turn falls back to
 	// the parent folder (now on base_branch with merged changes).
 	app.coder.clear_worktree_sessions(&path).await;
 
-	// Prune the worktree, delete the now-merged branch, and unbind.
+	// Discard the worktree, delete the now-merged branch, and unbind.
 	let remove_path = if crate::container::workspace_container_running(app).await {
 		moon_core::worktree::worktree_container_path(camino::Utf8Path::new(&parent_path), camino::Utf8Path::new(&path))
 			.unwrap_or_else(|| camino::Utf8PathBuf::from(&path))
 	} else {
 		camino::Utf8PathBuf::from(&path)
 	};
-	parent.host.git_worktree_remove(&remove_path, false).await?;
+	let host_path = camino::Utf8Path::new(&path);
+	let trash = parent.host.trash_path(host_path);
+	moon_core::worktree::discard_checkout(parent.host.as_ref(), host_path, &remove_path, false, trash).await?;
 	// Best-effort branch deletion — the merge + worktree removal
 	// already succeeded, so a branch-delete failure (e.g. git
 	// refusing because the branch is checked out elsewhere) is

@@ -181,6 +181,11 @@ impl Work {
 		self.bin.moved.lock().unwrap().clone()
 	}
 
+	/// Makes every later move to the trash fail.
+	pub fn breaks_the_bin(&self) {
+		self.bin.is_broken.store(true, Ordering::Relaxed);
+	}
+
 	/// Waits for a line of Rook's own with `text` in it.
 	pub async fn is_said(&mut self, text: &str) -> String {
 		let seen = wait_for(

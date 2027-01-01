@@ -738,7 +738,11 @@ async fn save_from_prune_of(root: &str, branch: &str) -> Result<(), String> {
 	saved.map_err(|err| err.to_string())?.map_err(|err| err.to_string())
 }
 
-async fn move_to_trash(state: &CoderState, project: &WorkspaceFolderEntry, path: &Utf8Path) -> Result<(), String> {
+pub(super) async fn move_to_trash(
+	state: &CoderState,
+	project: &WorkspaceFolderEntry,
+	path: &Utf8Path,
+) -> Result<(), String> {
 	// Tests never touch the user's trash.
 	#[cfg(test)]
 	{

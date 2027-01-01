@@ -8671,7 +8671,7 @@ mod tests {
 	/// the `.git` link and the metadata but ignored leftovers kept the
 	/// directory alive. `git worktree remove` fails "is not a working
 	/// tree" with or without `--force`, so `discard_checkout` must
-	/// refuse without force and delete the leftovers with it.
+	/// refuse without force and move the leftovers to the trash with it.
 	#[tokio::test]
 	async fn discard_checkout_handles_stale_leftovers() {
 		let Some(git) = which_git() else {
@@ -8710,16 +8710,25 @@ mod tests {
 		// Without force: refused, leftovers untouched — the UI's
 		// force re-confirm has something real to gate.
 		let h = host(&dir);
-		assert!(crate::worktree::discard_checkout(&h, &wt_path, &wt_path, false)
-			.await
-			.is_err());
+		let bin = TempDir::new().unwrap();
+		let trashed = bin.path().join("moon-stale");
+		let trash = || {
+			let (from, to) = (wt_path.clone(), trashed.clone());
+			async move { std::fs::rename(from, to).map_err(MoonError::io) }
+		};
+		assert!(
+			crate::worktree::discard_checkout(&h, &wt_path, &wt_path, false, trash())
+				.await
+				.is_err()
+		);
 		assert!(wt_path.is_dir(), "leftovers survive a non-forced discard");
 
-		// With force: leftovers deleted, branch kept, path reusable.
-		crate::worktree::discard_checkout(&h, &wt_path, &wt_path, true)
+		// With force: leftovers trashed, branch kept, path reusable.
+		crate::worktree::discard_checkout(&h, &wt_path, &wt_path, true, trash())
 			.await
 			.unwrap();
-		assert!(!wt_path.exists(), "leftover directory deleted");
+		assert!(!wt_path.exists(), "leftover directory moved");
+		assert!(trashed.join("node_modules").join("x.js").exists());
 		assert!(
 			h.git_local_branches().await.unwrap().iter().any(|b| b == "moon/stale"),
 			"branch kept"

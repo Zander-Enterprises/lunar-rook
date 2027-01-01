@@ -286,7 +286,7 @@ pub fn init_repo_tool_definition() -> ToolDefinition {
 pub fn land_worker_tool_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"land_worker",
-		"Merge a finished worker's work locally and clean up, in one call. Steps: commit any uncommitted changes in the worker's checkout (`message`, or an AI-suggested one); run the `check_worker_base` gate and stop with `status: \"blocked\"` (nothing merged) if it flags a stale-base revert risk — steer the worker to rebase, then land again; switch the parent repo to `base_branch` and merge the worker's branch (a conflict aborts the merge and errors, leaving everything untouched); remove the worktree, delete the merged branch, and retire the worker. An in-place worker (no worktree) just gets the commit and retirement. Refuses a worker whose turn is running. Returns `{status, committed, merged_into, branch_deleted, worktree_removed, retired}`. Pass `worker_ids` to land several in order.",
+		"Merge a finished worker's work locally and clean up, in one call. Steps: commit any uncommitted changes in the worker's checkout (`message`, or an AI-suggested one); run the `check_worker_base` gate and stop with `status: \"blocked\"` (nothing merged) if it flags a stale-base revert risk — steer the worker to rebase, then land again; switch the parent repo to `base_branch` and merge the worker's branch (a conflict aborts the merge and errors, leaving everything untouched); move the worktree to the system's trash, delete the merged branch, and retire the worker. An in-place worker (no worktree) just gets the commit and retirement. Refuses a worker whose turn is running. Returns `{status, committed, merged_into, branch_deleted, worktree_removed, retired}`. Pass `worker_ids` to land several in order.",
 		json!({
 			"type": "object",
 			"properties": {
@@ -317,7 +317,7 @@ pub fn land_worker_tool_definition() -> ToolDefinition {
 pub fn close_worker_tool_definition() -> ToolDefinition {
 	ToolDefinition::function(
 		"close_worker",
-		"Close a worker without merging: remove its git worktree and unbind the folder, optionally delete its branch, and retire it from your fleet (it leaves `list_workers` and stops waking you; its session and transcript stay). Use it after the worker's branch was pushed / PR'd, or to abandon the work. Refuses a worker whose turn is running, and a worktree with uncommitted changes unless `force`. An already-removed worktree is fine. For a worker the user disconnected, only your bookkeeping is dropped. Pass `worker_ids` to close several at once.",
+		"Close a worker without merging: move its git worktree to the system's trash and unbind the folder, optionally delete its branch, and retire it from your fleet (it leaves `list_workers` and stops waking you; its session and transcript stay). Use it after the worker's branch was pushed / PR'd, or to abandon the work. Refuses a worker whose turn is running, and a worktree with uncommitted changes unless `force`. An already-removed worktree is fine. For a worker the user disconnected, only your bookkeeping is dropped. Pass `worker_ids` to close several at once.",
 		json!({
 			"type": "object",
 			"properties": {
@@ -336,7 +336,7 @@ pub fn close_worker_tool_definition() -> ToolDefinition {
 				},
 				"force": {
 					"type": "boolean",
-					"description": "Drop uncommitted changes in the worktree and, with `delete_branch`, delete the branch even if unmerged. That work is lost. Default false."
+					"description": "Close a worktree with uncommitted changes (they go to the trash with it) and, with `delete_branch`, delete the branch even if unmerged (those commits are lost). Default false."
 				}
 			}
 		}),

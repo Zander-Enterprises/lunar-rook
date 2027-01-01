@@ -212,3 +212,111 @@ async fn a_coordinator_still_sees_steers_and_closes_a_worker_whose_folder_went()
 		.workers_of(&work.stage.session_id)
 		.is_empty());
 }
+
+/// A worker with a commit on its branch, and the sink of its coordinator's chat.
+async fn finished_worker(work: &Work) -> (Utf8PathBuf, String, Arc<SessionRuntime>, FolderEventSink) {
+	let (root, id, rt) = worker(work, "one").await;
+	rt.session.lock().await.header.worktree_branch = Some("moon/one".into());
+	commit(&root, "w");
+	let events = work.stage.coder.state.events.clone();
+	let sink = FolderEventSink::new(events, work.project.to_string(), work.stage.session_id.clone());
+	(root, id, rt, sink)
+}
+
+/// Whether the folder at `root` is on disk, known to git and in the folder bar.
+async fn is_still_there(work: &Work, root: &Utf8Path) -> bool {
+	let on_disk = root.join(".git").exists();
+	let listed = git(&work.project, &["worktree", "list", "--porcelain"]).contains(root.as_str());
+	let bound = work
+		.stage
+		.coder
+		.state
+		.workspaces
+		.folder_for_path(root.as_str())
+		.await
+		.is_some();
+	assert!(on_disk == listed && listed == bound, "{on_disk} {listed} {bound}");
+	on_disk
+}
+
+#[tokio::test]
+async fn closing_a_worker_sends_its_folder_to_the_trash() {
+	let work = Work::new().await;
+	let (root, id, _, sink) = finished_worker(&work).await;
+	let state = &work.stage.coder.state;
+
+	let closed = handle_close_worker(state, &sink, &json!({ "worker_id": id }))
+		.await
+		.unwrap();
+	assert_eq!(closed["worktree_removed"], true, "{closed}");
+	assert_eq!(work.moved(), [root.to_string()]);
+	assert!(!is_still_there(&work, &root).await);
+	assert!(git(&work.project, &["branch", "--list", "moon/one"]).contains("moon/one"));
+}
+
+#[tokio::test]
+async fn closing_a_worker_with_changes_takes_force() {
+	let work = Work::new().await;
+	let (root, id, _, sink) = finished_worker(&work).await;
+	let state = &work.stage.coder.state;
+	std::fs::write(root.join("left"), "x").unwrap();
+
+	let refused = handle_close_worker(state, &sink, &json!({ "worker_id": id }))
+		.await
+		.unwrap_err()
+		.to_string();
+	assert!(
+		refused.contains("changed or new file") && refused.contains("force: true"),
+		"{refused}"
+	);
+	assert!(work.moved().is_empty());
+	assert!(is_still_there(&work, &root).await);
+
+	handle_close_worker(state, &sink, &json!({ "worker_id": id, "force": true }))
+		.await
+		.unwrap();
+	assert_eq!(work.moved(), [root.to_string()]);
+	assert!(!is_still_there(&work, &root).await);
+}
+
+#[tokio::test]
+async fn landing_a_worker_sends_its_folder_to_the_trash() {
+	let work = Work::new().await;
+	let (root, id, _, sink) = finished_worker(&work).await;
+	let state = &work.stage.coder.state;
+
+	let landed = handle_land_worker(state, &sink, &json!({ "worker_id": id }))
+		.await
+		.unwrap();
+	assert_eq!(landed["merged_into"], "main", "{landed}");
+	assert_eq!(landed["worktree_removed"], true, "{landed}");
+	assert!(work.project.join("w").exists(), "merged");
+	assert_eq!(work.moved(), [root.to_string()]);
+	assert!(!is_still_there(&work, &root).await);
+}
+
+#[tokio::test]
+async fn a_broken_trash_keeps_the_workers_folder_and_says_why() {
+	let work = Work::new().await;
+	let (root, id, _, sink) = finished_worker(&work).await;
+	let state = &work.stage.coder.state;
+	work.breaks_the_bin();
+
+	let failed = handle_close_worker(state, &sink, &json!({ "worker_id": id }))
+		.await
+		.unwrap_err()
+		.to_string();
+	assert!(failed.contains("the trash is full"), "{failed}");
+	assert!(!failed.contains("force"), "force would not help: {failed}");
+	assert!(is_still_there(&work, &root).await);
+
+	let landed = handle_land_worker(state, &sink, &json!({ "worker_id": id }))
+		.await
+		.unwrap();
+	assert_eq!(landed["worktree_removed"], false, "{landed}");
+	assert!(
+		landed["cleanup_error"].to_string().contains("the trash is full"),
+		"{landed}"
+	);
+	assert!(is_still_there(&work, &root).await);
+}

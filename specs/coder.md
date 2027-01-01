@@ -2539,7 +2539,8 @@ unchanged — it's just another repo root with its own `WorkspaceHost`
 and git mutex. A folder `origin` discriminator marks it as a
 session-worktree: it renders **nested under its project** in the
 folder bar with a branch glyph, its lifecycle is tied to its owning
-session, and it is pruned (not merely unbound) when discarded.
+session, and when discarded it goes to the system's trash (not merely
+unbound).
 
 ### Ownership vs. routing
 
@@ -2682,12 +2683,14 @@ Removal is **idempotent** ([ADR 0044](decisions/0044-idempotent-worktree-removal
 when the checkout is already gone from disk — an agent ran `git
 worktree remove` in a shell, someone `rm -rf`'d it — closing the row
 forgets that one checkout's git metadata (unlock + `git worktree remove`) and
-unbinds without erroring. A checkout that's still there behaves as
-before, so a dirty-tree refusal still drives the force re-confirm.
+unbinds without erroring. A checkout that's still there goes to the
+system's trash ([ADR 0203](decisions/0203-closed-work-folders-go-to-the-trash.md)):
+changed or new files are refused without force, which drives the force
+re-confirm, and go along with it. If the trash fails, the folder stays.
 A **half-gone** checkout — git already forgot it but ignored
 leftovers (`node_modules`, build output) kept the directory alive,
 where `git worktree remove` fails "is not a working tree" with or
-without `--force` — is refused without force and deleted with it
+without `--force` — is refused without force and trashed with it
 ([ADR 0068](decisions/0068-stale-worktree-leftovers.md)), so the row
 can always be closed.
 A coordinator finishes its workers with two tools
@@ -2702,11 +2705,11 @@ stop the rest) and both refusing a running worker:
   `base_branch` (default: the repo's default branch, else `main`) and
   merge — a conflict aborts and errors with nothing cleaned up
   ([ADR 0055](decisions/0055-merge-aborts-on-conflict.md)) — then
-  remove the worktree, safe-delete the merged branch (`git branch -d`),
+  trash the worktree, safe-delete the merged branch (`git branch -d`),
   and retire the worker. An in-place worker is just committed and
   retired.
 - `close_worker(delete_branch?, force?)` cleans up without merging
-  (after a PR, or to abandon work): remove the worktree (dirty needs
+  (after a PR, or to abandon work): trash the worktree (dirty needs
   `force`), optionally delete the branch (unmerged needs `force`), and
   retire. Idempotent like the UI discard
   ([ADR 0064](decisions/0064-worker-retirement.md)): an already-gone

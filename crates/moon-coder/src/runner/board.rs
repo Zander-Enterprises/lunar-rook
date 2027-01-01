@@ -384,7 +384,8 @@ impl CoderHandle {
 			return;
 		};
 		let dir = Utf8Path::new(path);
-		if let Err(err) = moon_core::worktree::discard_checkout(parent.host.as_ref(), dir, dir, false).await {
+		// Removed for good: nothing was made in it that the trash should hold.
+		if let Err(err) = parent.host.git_worktree_remove(dir, false).await {
 			tracing::warn!(error = %err, "could not take away the worktree of a chat that did not start");
 			return;
 		}

@@ -552,6 +552,7 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 			continue;
 		}
 		let path = socket(dir, &meta.id)?;
+		let cards = canopy::socket(dir, &meta.id)?;
 		let action = action.clone();
 		jobs.spawn(async move {
 			let wait = match action {
@@ -562,11 +563,12 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 				.await
 				.context("Workspace timed out")
 				.and_then(|r| r);
-			(meta, result)
+			let unanswered = result.is_err() && canopy::is_running(&cards).await;
+			(meta, result, unanswered)
 		});
 	}
 	while let Some(job) = jobs.join_next().await {
-		let (meta, result) = job?;
+		let (meta, result, unanswered) = job?;
 		if !matches!(action, RookAction::List) {
 			let outcome = result?;
 			if returns_data(&action) {
@@ -575,6 +577,7 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 					name: meta.name,
 					sessions: outcome.sessions,
 					error: None,
+					unanswered: false,
 					text: outcome.text,
 					projects: Vec::new(),
 				}]);
@@ -593,6 +596,7 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 			name: meta.name,
 			sessions,
 			error,
+			unanswered,
 			text: None,
 			projects,
 		});

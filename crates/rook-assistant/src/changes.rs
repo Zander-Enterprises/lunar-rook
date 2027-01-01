@@ -60,14 +60,28 @@ fn moves_a_row(event: &CoderEvent, asked: &mut HashSet<String>) -> bool {
 
 pub async fn listen_changes(dir: Utf8PathBuf, coder: CoderHandle) -> Result<()> {
 	let path = changes_socket(&dir, &coder.workspace_id().await)?;
-	listen_on(path, |stream| push(stream, coder.subscribe())).await
+	listen_on(path, move |stream| {
+		let coder = coder.clone();
+		async move {
+			// Subscribed first, so that no answer falls between the two.
+			let events = coder.subscribe();
+			let cards = coder.canopy_cards().await;
+			let asked = cards.into_iter().map(|card| card.call_id).collect();
+			push(stream, events, asked).await
+		}
+	})
+	.await
 }
 
 // Greets the subscriber, then writes a notice per change until either side ends.
-async fn push(mut stream: UnixStream, mut events: broadcast::Receiver<CoderEventEnvelope>) -> Result<()> {
+// `asked` holds the cards that are open already.
+async fn push(
+	mut stream: UnixStream,
+	mut events: broadcast::Receiver<CoderEventEnvelope>,
+	mut asked: HashSet<String>,
+) -> Result<()> {
 	stream.write_all(b"\n").await?;
 	let mut unused = [0_u8; 1];
-	let mut asked = HashSet::new();
 	loop {
 		let event = tokio::select! {
 			// A subscriber never writes, so any read result means it left.
@@ -246,7 +260,9 @@ mod tests {
 	) {
 		let (events, _) = broadcast::channel(16);
 		let source = events.clone();
-		let listener = listen_on(path.to_owned(), move |stream| push(stream, source.subscribe()));
+		let listener = listen_on(path.to_owned(), move |stream| {
+			push(stream, source.subscribe(), HashSet::from(["open".to_owned()]))
+		});
 		(events, tokio::spawn(listener))
 	}
 
@@ -291,6 +307,15 @@ mod tests {
 			events.send(envelope(event)).unwrap();
 			notice(&mut notices).await;
 		}
+
+		let answered = CoderEvent::ToolResult {
+			id: "open".into(),
+			result: serde_json::Value::Null,
+			is_error: false,
+			duration_ms: None,
+		};
+		events.send(envelope(answered)).unwrap();
+		notice(&mut notices).await;
 		server.abort();
 	}
 

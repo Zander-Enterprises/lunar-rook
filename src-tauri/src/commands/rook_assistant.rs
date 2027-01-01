@@ -1,6 +1,6 @@
 use crate::state::AppState;
 #[cfg(unix)]
-use moon_protocol::assistant::{CanopyCard, CanopyRequest, RookAction, RookWorkspace};
+use moon_protocol::assistant::{CanopyCards, CanopyRequest, RookAction, RookWorkspace};
 use moon_protocol::MoonError;
 #[cfg(unix)]
 use std::time::Duration;
@@ -34,7 +34,7 @@ pub async fn canopy_permissions(
 	window: tauri::WebviewWindow,
 	state: State<'_, AppState>,
 	request: CanopyRequest,
-) -> Result<Vec<CanopyCard>, MoonError> {
+) -> Result<CanopyCards, MoonError> {
 	require_owners_window(&window)?;
 	let dir = crate::resolve_workspaces_dir().map_err(MoonError::internal)?;
 	let catalog = moon_core::app_state::load(&state.config_dir).await?.workspaces;

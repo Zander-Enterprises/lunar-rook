@@ -206,6 +206,7 @@ mod tests {
 			id: "w".into(),
 			name: "Work".into(),
 			error: None,
+			unanswered: false,
 			sessions,
 			text: None,
 			projects: Vec::new(),

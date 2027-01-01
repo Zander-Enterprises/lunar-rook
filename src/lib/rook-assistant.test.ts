@@ -5,6 +5,7 @@ import {
 	duration,
 	happenings,
 	stalledFor,
+	needsRetry,
 	sessionRequest,
 	findSessions,
 	hostReloader,
@@ -22,6 +23,7 @@ function machine(host: string | null, running: boolean): Machine {
 				id: 'main',
 				name: 'Main',
 				error: null,
+				unanswered: false,
 				text: null,
 				projects: ['Lunar'],
 				sessions: [
@@ -67,6 +69,7 @@ function facts(state: RookFacts['state'], events: RookFacts['events'] = []): Roo
 	return {
 		id: 'x',
 		state,
+		need: null,
 		goal: null,
 		waiting_for: [],
 		changed_at_ms: null,
@@ -195,4 +198,19 @@ describe('hostReloader', () => {
 		finish[0]?.();
 		await flushed;
 	});
+});
+
+it('asks again for a list of this PC that is missing, not for a closed workspace or another PC', () => {
+	const silent = (host: string | null) => {
+		const found = machine(host, false);
+		found.spaces[0]!.unanswered = true;
+		return found;
+	};
+	expect(needsRetry([machine(null, false)])).toBe(false);
+	expect(needsRetry([silent('ez')])).toBe(false);
+	expect(needsRetry([silent(null)])).toBe(true);
+	expect(needsRetry([{ host: null, spaces: [], error: 'no reply' }])).toBe(true);
+	const closed = machine(null, false);
+	closed.spaces[0]!.error = 'closed';
+	expect(needsRetry([closed])).toBe(false);
 });

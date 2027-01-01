@@ -572,3 +572,30 @@ async fn an_answer_from_the_ide_wins_over_canopy() {
 	};
 	assert_eq!(response.answers[0].selected, ["no"]);
 }
+
+#[tokio::test]
+async fn an_open_card_is_what_its_session_needs_and_says_nothing_of_it() {
+	let fixture = fixture().await;
+	let header = fixture.runtime.session.lock().await.header.clone();
+	let dir = fixture.coder.sessions_dir_of(None).await.unwrap();
+	let asked = crate::sessions::SessionRecord::User {
+		text: "go".into(),
+		images: Vec::new(),
+		from_coordinator: false,
+	};
+	crate::sessions::append_record(&dir, &header, &asked).await.unwrap();
+	let args = one_question(options(&["yes", "no"]));
+	fixture
+		.runtime
+		.show_card(&fixture.sink, "host-command:1", &args, CanopyKind::Command);
+	let _parked = fixture.runtime.prompts.register("host-command:1").await;
+
+	let card = fixture.listed().await;
+	let facts = fixture.coder.session_facts_in(None).await.unwrap();
+	let found = facts.iter().find(|facts| facts.id == fixture.session).unwrap();
+	let need = found.need.as_ref().unwrap();
+	assert_eq!(need.kind, moon_protocol::assistant::RookNeedKind::Permission);
+	// The page tells by this time that it has the session's card.
+	assert_eq!(need.since_ms, card.started_at_ms);
+	assert_eq!(need.why, "");
+}

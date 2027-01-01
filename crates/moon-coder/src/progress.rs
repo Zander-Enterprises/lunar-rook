@@ -12,6 +12,8 @@ use crate::sessions::SessionRecord;
 /// A longer silence inside a turn is not work: an open card, or a sleeping PC.
 const LONG_GAP_MS: i64 = 30 * 60 * 1000;
 const TEXT_CHARS: usize = 80;
+/// An error is shown to the owner in full enough to act on.
+const FAILURE_CHARS: usize = 600;
 const MAX_COMMITS: usize = 5;
 const MAX_EVENTS: usize = 8;
 
@@ -35,6 +37,10 @@ pub struct Progress {
 	pub pull_request: Option<String>,
 	pub events: Vec<RookEvent>,
 	pub goal: Option<Goal>,
+	/// When the goal's text or status last changed.
+	pub goal_since_ms: Option<i64>,
+	/// The error of the last turn that failed.
+	pub failure: Option<String>,
 }
 
 // What a call may turn out to have done, known once its result is in.
@@ -149,6 +155,7 @@ impl Scan {
 		if before.as_ref() == Some(&(goal.text.clone(), goal.status)) {
 			return;
 		}
+		self.progress.goal_since_ms = Some(at_ms);
 		match goal.status {
 			GoalStatus::Stuck => {
 				self.stall_from.get_or_insert(at_ms);
@@ -179,6 +186,7 @@ impl Scan {
 				self.work(at_ms);
 				self.is_open = false;
 				self.stall_from.get_or_insert(at_ms);
+				self.progress.failure = Some(cut(message, FAILURE_CHARS));
 				self.event(at_ms, RookEventKind::Failure, message);
 			}
 			SessionRecord::TurnDiff { files, .. } if !files.is_empty() => self.changed_files(at_ms, files),
@@ -392,6 +400,28 @@ mod tests {
 		assert_eq!(progress.change, "commit 1a2b3c4d Add the page");
 		assert_eq!(progress.changed_at_ms, Some(2));
 		assert_eq!(progress.events.len(), 2);
+	}
+
+	#[test]
+	fn a_goal_keeps_the_time_its_status_or_text_changed() {
+		let mut goal = Goal::new("ship");
+		let set = SessionRecord::Goal(Some(goal.clone()));
+		goal.rest(GoalStatus::Blocked, "no key");
+		let blocked = SessionRecord::Goal(Some(goal.clone()));
+		goal.rest(GoalStatus::Blocked, "still no key");
+		let noted = SessionRecord::Goal(Some(goal));
+		let progress = progress(&[set, blocked, noted], &[1, 5, 9]);
+		assert_eq!(progress.goal_since_ms, Some(5));
+	}
+
+	#[test]
+	fn the_last_failure_is_kept() {
+		let failed = |message: &str| SessionRecord::Error {
+			message: message.into(),
+		};
+		let records = [user(), failed("first"), user(), failed("limit")];
+		let progress = progress(&records, &[0, 1, 2, 3]);
+		assert_eq!(progress.failure.as_deref(), Some("limit"));
 	}
 
 	#[test]

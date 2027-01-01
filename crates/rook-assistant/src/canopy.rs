@@ -4,7 +4,7 @@ use super::{listen_on, validate_workspace_id, LIMIT};
 use anyhow::{bail, ensure, Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_coder::CoderHandle;
-use moon_protocol::assistant::{CanopyCard, CanopyRequest};
+use moon_protocol::assistant::{CanopyCard, CanopyCards, CanopyRequest};
 use moon_protocol::workspace::WorkspaceMeta;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -14,9 +14,15 @@ use tokio::time::timeout;
 type Reply = Result<Vec<CanopyCard>, String>;
 const WAIT: Duration = Duration::from_secs(3);
 
-fn socket(dir: &Utf8Path, workspace: &str) -> Result<Utf8PathBuf> {
+pub(super) fn socket(dir: &Utf8Path, workspace: &str) -> Result<Utf8PathBuf> {
 	validate_workspace_id(workspace)?;
 	Ok(dir.join(workspace).join("canopy.sock"))
+}
+
+/// Whether a workspace runs, also when it hangs. A closed one has no listener.
+/// Desktop windows and headless workspaces both listen on this socket.
+pub(super) async fn is_running(socket: &Utf8Path) -> bool {
+	UnixStream::connect(socket).await.is_ok()
 }
 
 pub async fn listen_canopy(dir: Utf8PathBuf, coder: CoderHandle) -> Result<()> {
@@ -54,7 +60,7 @@ async fn call(path: &Utf8Path, request: &CanopyRequest) -> Result<Vec<CanopyCard
 	serde_json::from_slice::<Reply>(&bytes)?.map_err(anyhow::Error::msg)
 }
 
-pub async fn canopy(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, request: CanopyRequest) -> Result<Vec<CanopyCard>> {
+pub async fn canopy(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, request: CanopyRequest) -> Result<CanopyCards> {
 	let mut jobs = tokio::task::JoinSet::new();
 	for meta in catalog.into_iter().filter(|meta| meta.remote.is_none()) {
 		let path = socket(dir, &meta.id)?;
@@ -63,38 +69,44 @@ pub async fn canopy(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, request: Canopy
 				continue;
 			}
 			// A timeout can follow a successful answer. Never retry a decision.
-			return timeout(WAIT, call(&path, &request))
+			timeout(WAIT, call(&path, &request))
 				.await
-				.context("Check the request in the IDE before retrying.")?;
+				.context("Check the request in the IDE before retrying.")??;
+			return Ok(CanopyCards::default());
 		}
 		jobs.spawn(async move {
 			let rows = timeout(WAIT, call(&path, &CanopyRequest::List)).await;
-			(meta, rows)
+			let rows = rows.ok().and_then(Result::ok);
+			let unanswered = rows.is_none() && is_running(&path).await;
+			(meta, rows, unanswered)
 		});
 	}
 	if !matches!(request, CanopyRequest::List) {
 		bail!("The local workspace is no longer available.");
 	}
 	let mut cards = Vec::new();
+	let mut unanswered = Vec::new();
 	while let Some(job) = jobs.join_next().await {
-		let (meta, rows) = job?;
+		let (meta, rows, is_silent) = job?;
+		if is_silent {
+			unanswered.push(meta.name.clone());
+		}
 		// Closed workspaces have no listener. A missing or stalled workspace
 		// must never leave an old card actionable or hide another PC-local chat.
-		if let Ok(Ok(rows)) = rows {
-			for mut card in rows {
-				if card.workspace == meta.id {
-					card.workspace_name.clone_from(&meta.name);
-					cards.push(card);
-				}
+		for mut card in rows.unwrap_or_default() {
+			if card.workspace == meta.id {
+				card.workspace_name.clone_from(&meta.name);
+				cards.push(card);
 			}
 		}
 	}
+	unanswered.sort();
 	cards.sort_by(|a, b| {
 		a.started_at_ms
 			.cmp(&b.started_at_ms)
 			.then_with(|| a.call_id.cmp(&b.call_id))
 	});
-	Ok(cards)
+	Ok(CanopyCards { cards, unanswered })
 }
 
 #[cfg(test)]
@@ -139,8 +151,12 @@ mod tests {
 			}
 		});
 		let mut pending = canopy(dir, catalog.clone(), CanopyRequest::List).await.unwrap();
-		assert_eq!(pending.len(), 1);
-		let card = pending.pop().unwrap();
+		assert!(
+			pending.unanswered.is_empty(),
+			"a closed workspace has nothing to answer"
+		);
+		assert_eq!(pending.cards.len(), 1);
+		let card = pending.cards.pop().unwrap();
 		assert_eq!(card.workspace_name, "Desktop");
 		assert_eq!(card.questions[0].question, "Run tests?");
 		let deny = CanopyRequest::Decide {
@@ -153,8 +169,40 @@ mod tests {
 				free_text: String::new(),
 			}],
 		};
-		assert!(canopy(dir, catalog, deny).await.unwrap().is_empty());
+		assert!(canopy(dir, catalog, deny).await.unwrap().cards.is_empty());
 		server.await.unwrap();
+	}
+
+	async fn drops(listener: tokio::net::UnixListener) {
+		loop {
+			drop(listener.accept().await);
+		}
+	}
+
+	#[tokio::test]
+	async fn a_running_workspace_that_gives_no_answer_is_named() {
+		let root = tempfile::tempdir().unwrap();
+		let dir = Utf8Path::from_path(root.path()).unwrap();
+		let catalog: Vec<WorkspaceMeta> = serde_json::from_value(json!([
+			{"id":"closed","name":"Closed","last_active_at":0},
+			{"id":"broken","name":"Broken","last_active_at":0}
+		]))
+		.unwrap();
+		// A desktop window: its sessions are asked for over `instance.sock`.
+		std::fs::create_dir_all(dir.join("broken/run")).unwrap();
+		let bind = |path: Utf8PathBuf| tokio::net::UnixListener::bind(path).unwrap();
+		let cards = tokio::spawn(drops(bind(socket(dir, "broken").unwrap())));
+		let sessions = tokio::spawn(drops(bind(dir.join("broken/run/instance.sock"))));
+
+		let pending = canopy(dir, catalog.clone(), CanopyRequest::List).await.unwrap();
+		assert!(pending.cards.is_empty());
+		assert_eq!(pending.unanswered, ["Broken"]);
+		let action = moon_protocol::assistant::RookAction::List;
+		let listed = crate::dispatch(dir, catalog, action).await.unwrap();
+		let silent: Vec<_> = listed.iter().map(|w| (w.name.as_str(), w.unanswered)).collect();
+		assert_eq!(silent, [("Broken", true), ("Closed", false)]);
+		cards.abort();
+		sessions.abort();
 	}
 
 	#[tokio::test]
@@ -198,10 +246,8 @@ mod tests {
 			{"id":"away","name":"Remote","last_active_at":0,"remote":{"host":"server","workspace":"other"}}
 		]))
 		.unwrap();
-		assert!(canopy(dir, catalog.clone(), CanopyRequest::List)
-			.await
-			.unwrap()
-			.is_empty());
+		let listed = canopy(dir, catalog.clone(), CanopyRequest::List).await.unwrap();
+		assert!(listed.cards.is_empty() && listed.unanswered.is_empty());
 		let request = CanopyRequest::Decide {
 			workspace: "away".into(),
 			session: "one".into(),

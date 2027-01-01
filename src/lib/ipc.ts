@@ -1,6 +1,6 @@
 import type { LocalRookReply } from '../../crates/moon-protocol/bindings/LocalRookReply';
 import type { LocalRookRequest } from '../../crates/moon-protocol/bindings/LocalRookRequest';
-import type { CanopyCard } from '../../crates/moon-protocol/bindings/CanopyCard';
+import type { CanopyCards } from '../../crates/moon-protocol/bindings/CanopyCards';
 import type { CanopyRequest } from '../../crates/moon-protocol/bindings/CanopyRequest';
 import type { RookAction } from '../../crates/moon-protocol/bindings/RookAction';
 import type { WorkMap } from '../../crates/moon-protocol/bindings/WorkMap';
@@ -416,7 +416,7 @@ export const ipc = {
 	},
 	assistant: {
 		drag: () => local<void>('canopy_drag'),
-		permissions: (request: CanopyRequest) => local<CanopyCard[]>('canopy_permissions', { request }),
+		permissions: (request: CanopyRequest) => local<CanopyCards>('canopy_permissions', { request }),
 		/** Canopy's chat, held by the popup process (ADR 0187). */
 		chat: (request: CanopyChatRequest) => local<CanopyView>('canopy_chat', { request }),
 		open: () => local<void>('canopy_open'),

@@ -149,6 +149,29 @@ pub enum RookEventKind {
 	Failure,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum RookNeedKind {
+	Permission,
+	Question,
+	Blocked,
+	Stalled,
+}
+
+/// What a chat needs of the owner (ADR 0194).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RookNeed {
+	pub kind: RookNeedKind,
+	#[ts(type = "number")]
+	pub since_ms: i64,
+	/// What the agent needs, or why it stands still. Empty for a permission or
+	/// a question on purpose: these facts also reach places the card's text
+	/// must not go.
+	pub why: String,
+}
+
 /// One line of the log of what happened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
@@ -166,6 +189,8 @@ pub struct RookEvent {
 pub struct RookFacts {
 	pub id: String,
 	pub state: RookState,
+	/// Set while the chat needs the owner.
+	pub need: Option<RookNeed>,
 	pub goal: Option<RookGoal>,
 	/// Jobs, sub-agents and workers that will bring the chat back.
 	pub waiting_for: Vec<String>,
@@ -225,6 +250,10 @@ pub struct RookWorkspace {
 	pub id: String,
 	pub name: String,
 	pub error: Option<String>,
+	/// It runs but did not answer, so what waits there is not known. A closed
+	/// workspace only has an `error`.
+	#[serde(default)]
+	pub unanswered: bool,
 	pub sessions: Vec<RookSession>,
 	/// The text answer of `Detail`, `Graph` and `Map`, capped.
 	#[serde(default)]
@@ -289,6 +318,15 @@ pub struct CanopyAnswer {
 	pub question_id: String,
 	pub selected: Vec<String>,
 	pub free_text: String,
+}
+
+/// Every open card of this PC.
+#[derive(Debug, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CanopyCards {
+	pub cards: Vec<CanopyCard>,
+	/// Names of workspaces that run but did not answer. Their cards are missing.
+	pub unanswered: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, TS)]

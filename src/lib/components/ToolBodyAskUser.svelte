@@ -27,7 +27,8 @@
 		/** The card is a worker's, shown in its coordinator's chat. */
 		fromWorker?: boolean;
 		/** Sends the answer somewhere other than this chat's own prompt, as
-		 *  Canopy does. Without it, the answer goes to the card's own session. */
+		 *  Canopy does. Without it, the answer goes to the card's own session.
+		 *  Throws when the answer did not count, after telling the user why. */
 		respond?: (answers: QuestionAnswer[]) => Promise<void>;
 	}
 
@@ -114,6 +115,9 @@
 
 	const anyAnswered = $derived((questions ?? []).some(isAnswered));
 
+	/** Several questions or choices are sent with a button, one is sent on its click. */
+	const needsConfirm = $derived((questions ?? []).length > 1 || (questions ?? []).some((q) => q.allow_multiple));
+
 	async function submit(): Promise<void> {
 		if (questions === null || submitting || submitted) {
 			return;
@@ -134,6 +138,15 @@
 		try {
 			await (respond ? respond(answers) : ipc.coder.respondToPrompt(callId, { answers }));
 			submitted = true;
+		} catch (err) {
+			if (!respond) {
+				throw err;
+			}
+			// `respond` has told the user why. Typed words stay, and a lone
+			// option can be clicked again.
+			if (!needsConfirm) {
+				selectedByQuestion = {};
+			}
 		} finally {
 			submitting = false;
 		}
@@ -147,7 +160,7 @@
 	 *  can answer them all before sending. */
 	function onOptionClick(q: AskUserQuestion, oid: string): void {
 		toggleOption(q, oid);
-		if (questions !== null && questions.length === 1 && !q.allow_multiple && isSelected(q.id, oid)) {
+		if (!needsConfirm && isSelected(q.id, oid)) {
 			void submit();
 		}
 	}
@@ -297,7 +310,7 @@
 		     on option-click or Enter in the textarea, so its button
 		     would be pure redundancy — drop it and just show the
 		     skip hint. -->
-		{#if questions.length > 1 || questions.some((q) => q.allow_multiple)}
+		{#if needsConfirm}
 			<div class="ask-actions">
 				<button
 					type="button"

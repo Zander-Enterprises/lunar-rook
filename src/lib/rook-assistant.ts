@@ -139,6 +139,12 @@ export function findSessions(machines: Machine[], search: string, runningOnly: b
 	);
 }
 
+/** Whether a list of this PC is missing and should be asked for again. No notice
+ *  says when a workspace can answer again. */
+export function needsRetry(machines: Machine[]): boolean {
+	return machines.some(({ host, spaces, error }) => host === null && (!!error || spaces.some((s) => s.unanswered)));
+}
+
 /** Loads the hosts that changed, one load at a time. `load(null)` means all of them.
  *  A change that arrives while a load runs or is blocked is kept for the next one. */
 export function hostReloader(load: (hosts: Set<string | null> | null) => Promise<void>, blocked: () => boolean) {

@@ -12,6 +12,7 @@
 		duration,
 		findSessions,
 		hostReloader,
+		needsRetry,
 		stalledFor,
 		stateOf,
 		status,
@@ -37,6 +38,8 @@
 		page?: boolean;
 		onload?: (machines: Machine[]) => void;
 	} = $props();
+
+	const RETRY_MS = 5000;
 
 	let machines = $state<Machine[]>([]);
 	let refreshing = $state(false);
@@ -118,6 +121,7 @@
 	const voicePhase = $derived(dictation.phaseFor('sessions'));
 	const recording = $derived(voicePhase !== 'idle');
 	let disposed = false;
+	let retryTimer: number | undefined;
 	function isListed(target: Target): boolean {
 		return !page || (!target.space.error && !target.session.archived);
 	}
@@ -139,6 +143,10 @@
 		} finally {
 			refreshing = false;
 		}
+		window.clearTimeout(retryTimer);
+		if (!disposed && needsRetry(machines)) {
+			retryTimer = window.setTimeout(() => void reloader.changed(null), RETRY_MS);
+		}
 	}
 
 	async function loadHost(host: string | null, index: number) {
@@ -150,7 +158,8 @@
 		}
 	}
 
-	// The list reloads on change notices, never on a timer. Not while hidden or recording.
+	// The list reloads on change notices, and on a timer only while a list is
+	// missing. Not while hidden or recording.
 	const reloader = hostReloader(load, () => disposed || document.hidden || recording);
 	$effect(() => {
 		if (!recording) {
@@ -220,6 +229,7 @@
 		document.addEventListener('visibilitychange', shown);
 		return () => {
 			disposed = true;
+			window.clearTimeout(retryTimer);
 			document.removeEventListener('visibilitychange', shown);
 			void watching.then((stop) => stop());
 			// The drafts go with this view, so nothing could receive the words.

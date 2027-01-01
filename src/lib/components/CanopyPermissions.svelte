@@ -2,26 +2,11 @@
 	// These cards belong to the agents' sessions. Never copy them into the assistant's transcript.
 	import { onMount } from 'svelte';
 	import type { CanopyCard } from '../../../crates/moon-protocol/bindings/CanopyCard';
-	import type { CanopyKind } from '../../../crates/moon-protocol/bindings/CanopyKind';
 	import { ipc } from '../ipc';
+	import { KIND_LABELS } from '../needs-you';
 	import { formatError, type QuestionAnswer } from '../protocol';
-	import { subscribe } from '../transport';
 	import { workspace } from '../state.svelte';
 	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
-
-	const KIND_LABELS: Record<CanopyKind, string> = {
-		command: 'Command',
-		write: 'File write',
-		agent_file: 'Agent file',
-		cloud: 'Cloud models',
-		folder: 'Folder',
-		look: 'Screen look',
-		claude_permission: 'Claude Code',
-		question: 'Question',
-	};
-
-	// `onNotices` reloads on the session list's change notices instead of a timer.
-	let { onNotices = false }: { onNotices?: boolean } = $props();
 
 	let cards = $state.raw<CanopyCard[]>([]);
 	let selected = $state('');
@@ -62,7 +47,7 @@
 		const generation = revision;
 		polling = true;
 		try {
-			const pending = await ipc.assistant.permissions({ kind: 'list' });
+			const { cards: pending } = await ipc.assistant.permissions({ kind: 'list' });
 			if (generation === revision) {
 				cards = pending;
 				problem = '';
@@ -101,13 +86,11 @@
 
 	onMount(() => {
 		void refresh();
-		const timer = onNotices ? undefined : window.setInterval(refresh, 2000);
-		const off = onNotices ? subscribe('rook-sessions-changed', () => void refresh()) : undefined;
+		const timer = window.setInterval(refresh, 2000);
 		return () => {
 			disposed = true;
 			revision++;
 			window.clearInterval(timer);
-			void off?.then((stop) => stop());
 		};
 	});
 </script>

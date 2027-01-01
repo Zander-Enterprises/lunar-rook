@@ -1,5 +1,7 @@
 # ADR 0187: One page shows and controls every session on this PC
 
+Extended by [ADR 0194](0194-needs-you-queue.md): one list of what needs the owner takes the place of the open cards.
+
 Extends [ADR 0170](0170-canopy-oversees-sessions.md) and [ADR 0179](0179-canopy-change-notices.md). Builds on [ADR 0178](0178-goals.md).
 
 ## Context

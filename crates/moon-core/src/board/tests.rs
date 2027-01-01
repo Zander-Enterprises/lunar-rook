@@ -133,6 +133,7 @@ fn facts(id: &str, state: RookState) -> RookFacts {
 	RookFacts {
 		id: id.into(),
 		state,
+		need: None,
 		goal: None,
 		waiting_for: Vec::new(),
 		changed_at_ms: None,

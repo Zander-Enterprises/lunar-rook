@@ -155,6 +155,7 @@ mod tests {
 				id: "w".into(),
 				name: "Work".into(),
 				error: None,
+				unanswered: false,
 				sessions: Vec::new(),
 				text: Some(r#"{"title":"Trees grow"}"#.into()),
 				projects: Vec::new(),

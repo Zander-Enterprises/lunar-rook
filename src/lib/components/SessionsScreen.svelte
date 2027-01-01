@@ -3,7 +3,7 @@
 	// open workspaces, the log, and Canopy's chat beside them.
 	import { happenings, type Machine } from '../rook-assistant';
 	import CanopyChat from './CanopyChat.svelte';
-	import CanopyPermissions from './CanopyPermissions.svelte';
+	import NeedsYou from './NeedsYou.svelte';
 	import RookAssistant from './RookAssistant.svelte';
 
 	let machines = $state.raw<Machine[]>([]);
@@ -12,7 +12,7 @@
 
 <main class="screen">
 	<div class="work">
-		<CanopyPermissions onNotices />
+		<NeedsYou {machines} />
 		<RookAssistant page onload={(loaded) => (machines = loaded)} />
 		<section class="log" aria-label="What happened">
 			<h2>What happened</h2>

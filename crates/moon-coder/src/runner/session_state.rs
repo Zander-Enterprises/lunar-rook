@@ -4,7 +4,7 @@
 use std::sync::atomic::Ordering;
 use std::sync::LazyLock;
 
-use moon_protocol::assistant::{RookFacts, RookGoal, RookState};
+use moon_protocol::assistant::{CanopyKind, RookFacts, RookGoal, RookNeed, RookNeedKind, RookState};
 
 use super::*;
 use crate::goal::{Goal, GoalStatus};
@@ -15,6 +15,7 @@ use crate::sessions::SessionSummary;
 const RECENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// Between two turns of a goal nothing runs for a moment.
 const BETWEEN_TURNS_MS: i64 = 60 * 1000;
+const WHY_CHARS: usize = 600;
 
 // What was read from each chat's file, until the file changes.
 type Read = HashMap<Utf8PathBuf, (i64, Arc<Progress>)>;
@@ -65,6 +66,73 @@ fn state_of(signals: &Signals) -> RookState {
 		Some(GoalStatus::Active) => RookState::Stalled,
 		_ => RookState::Idle,
 	}
+}
+
+/// What is known of why a chat stands still.
+#[derive(Default)]
+struct Halt<'a> {
+	/// The oldest open card: what it asks about, and since when.
+	card: Option<(CanopyKind, i64)>,
+	goal: Option<&'a Goal>,
+	goal_since_ms: Option<i64>,
+	stalled_since_ms: Option<i64>,
+	failure: Option<&'a str>,
+	written_at_ms: i64,
+}
+
+// The one rule for what needs the owner (ADR 0194). `state` is `state_of`'s.
+fn need_of(state: RookState, signals: &Signals, halt: &Halt) -> Option<RookNeed> {
+	match state {
+		RookState::WaitingForOwner if signals.has_card => Some(card_need(halt)),
+		// Without a card, only a blocked goal waits for the owner.
+		RookState::WaitingForOwner => Some(RookNeed {
+			kind: RookNeedKind::Blocked,
+			since_ms: halt.goal_since_ms.unwrap_or(halt.written_at_ms),
+			why: halt
+				.goal
+				.map(|goal| crate::overseer::cut(&goal.note, WHY_CHARS))
+				.unwrap_or_default(),
+		}),
+		RookState::Stalled => Some(RookNeed {
+			kind: RookNeedKind::Stalled,
+			since_ms: halt.stalled_since_ms.unwrap_or(halt.written_at_ms),
+			why: crate::overseer::cut(why_stalled(signals, halt), WHY_CHARS),
+		}),
+		_ => None,
+	}
+}
+
+fn oldest(cards: &[OpenCard]) -> Option<(CanopyKind, i64)> {
+	let card = cards.iter().min_by_key(|card| card.started_at_ms)?;
+	Some((card.kind, card.started_at_ms))
+}
+
+// The card's own text stays out.
+fn card_need(halt: &Halt) -> RookNeed {
+	let (kind, since_ms) = match halt.card {
+		Some((CanopyKind::Question, since_ms)) => (RookNeedKind::Question, since_ms),
+		Some((_, since_ms)) => (RookNeedKind::Permission, since_ms),
+		// A parked prompt with no card on record.
+		None => (RookNeedKind::Question, halt.written_at_ms),
+	};
+	RookNeed {
+		kind,
+		since_ms,
+		why: String::new(),
+	}
+}
+
+fn why_stalled<'a>(signals: &Signals, halt: &Halt<'a>) -> &'a str {
+	if let Some(goal) = halt.goal.filter(|goal| goal.status == GoalStatus::Stuck) {
+		return &goal.note;
+	}
+	if signals.has_failed {
+		return halt.failure.unwrap_or("The last turn failed.");
+	}
+	if signals.is_cut_off {
+		return "The last turn was cut off.";
+	}
+	"A goal is active, but nothing is at work on it."
 }
 
 fn goal_of(goal: Goal) -> RookGoal {
@@ -168,11 +236,13 @@ impl CoderHandle {
 		};
 		let mut goal = past.goal.clone();
 		let mut waiting_for = Vec::new();
+		let mut card = None;
 		if let Some(rt) = mounted {
 			signals.is_running = rt.turn.lock().await.cancel.is_some();
 			signals.has_card = rt.prompts.has_pending().await;
 			signals.is_cut_off &= !rt.was_stopped.load(Ordering::Relaxed);
 			goal = goals::of(&rt);
+			card = rt.open_cards.lock().ok().and_then(|cards| oldest(&cards));
 			if !signals.is_running && !signals.has_card {
 				waiting_for = goals::waited_for(&self.state, &rt, &chat.id).await.names;
 			}
@@ -184,9 +254,19 @@ impl CoderHandle {
 		signals.goal = goal.as_ref().map(|goal| goal.status);
 		let state = state_of(&signals);
 		let stalled_since_ms = (state == RookState::Stalled).then(|| past.stalled_since_ms.unwrap_or(chat.updated_at_ms));
+		let halt = Halt {
+			card,
+			goal: goal.as_ref(),
+			goal_since_ms: past.goal_since_ms,
+			stalled_since_ms,
+			failure: past.failure.as_deref(),
+			written_at_ms: chat.updated_at_ms,
+		};
+		let need = need_of(state, &signals, &halt);
 		RookFacts {
 			id: chat.id.clone(),
 			state,
+			need,
 			goal: goal.map(goal_of),
 			waiting_for: waiting_for.iter().map(|job| crate::overseer::cut(job, 80)).collect(),
 			changed_at_ms: past.changed_at_ms,
@@ -236,6 +316,132 @@ mod tests {
 		assert_eq!(state(|s| s.goal = Some(GoalStatus::Active)), RookState::Stalled);
 		let between = state(|s| (s.goal, s.is_fresh) = (Some(GoalStatus::Active), true));
 		assert_eq!(between, RookState::Working);
+	}
+
+	fn need(change: impl FnOnce(&mut Signals), halt: Halt) -> Option<RookNeed> {
+		let mut signals = Signals::default();
+		change(&mut signals);
+		need_of(state_of(&signals), &signals, &halt)
+	}
+
+	fn needed(kind: RookNeedKind, since_ms: i64, why: &str) -> Option<RookNeed> {
+		Some(RookNeed {
+			kind,
+			since_ms,
+			why: why.to_owned(),
+		})
+	}
+
+	fn rested(status: GoalStatus, note: &str) -> Goal {
+		let mut goal = Goal::new("ship");
+		goal.rest(status, note);
+		goal
+	}
+
+	#[test]
+	fn a_card_is_a_question_or_a_permission_and_gives_no_text() {
+		let card = |card| {
+			let halt = Halt {
+				card,
+				written_at_ms: 9,
+				..Halt::default()
+			};
+			need(|s| s.has_card = true, halt)
+		};
+		let question = card(Some((CanopyKind::Question, 3)));
+		assert_eq!(question, needed(RookNeedKind::Question, 3, ""));
+		for kind in [
+			CanopyKind::Command,
+			CanopyKind::Write,
+			CanopyKind::AgentFile,
+			CanopyKind::Cloud,
+			CanopyKind::Folder,
+			CanopyKind::Look,
+			CanopyKind::ClaudePermission,
+		] {
+			assert_eq!(card(Some((kind, 4))), needed(RookNeedKind::Permission, 4, ""));
+		}
+		assert_eq!(card(None), needed(RookNeedKind::Question, 9, ""));
+	}
+
+	#[test]
+	fn the_oldest_of_several_cards_counts() {
+		let card = |kind, started_at_ms: i64| OpenCard {
+			kind,
+			in_transcript: false,
+			id: started_at_ms.to_string(),
+			args: serde_json::Value::Null,
+			started_at_ms,
+		};
+		let cards = [card(CanopyKind::Question, 7), card(CanopyKind::Write, 3)];
+		assert_eq!(oldest(&cards), Some((CanopyKind::Write, 3)));
+		assert_eq!(oldest(&[]), None);
+	}
+
+	#[test]
+	fn a_blocked_goal_says_what_it_needs_and_since_when() {
+		let goal = rested(GoalStatus::Blocked, "a key");
+		let blocked = |goal_since_ms| {
+			let halt = Halt {
+				goal: Some(&goal),
+				goal_since_ms,
+				written_at_ms: 9,
+				..Halt::default()
+			};
+			need(|s| s.goal = Some(GoalStatus::Blocked), halt)
+		};
+		assert_eq!(blocked(Some(5)), needed(RookNeedKind::Blocked, 5, "a key"));
+		assert_eq!(blocked(None), needed(RookNeedKind::Blocked, 9, "a key"));
+		let long = rested(GoalStatus::Blocked, &"x".repeat(700));
+		let halt = Halt {
+			goal: Some(&long),
+			..Halt::default()
+		};
+		let cut = need(|s| s.goal = Some(GoalStatus::Blocked), halt).unwrap();
+		assert_eq!(cut.why.chars().count(), WHY_CHARS);
+	}
+
+	#[test]
+	fn a_stall_says_why() {
+		let stuck = rested(GoalStatus::Stuck, "nothing changed");
+		let halt = Halt {
+			goal: Some(&stuck),
+			stalled_since_ms: Some(5),
+			failure: Some("limit"),
+			..Halt::default()
+		};
+		let why_stuck = need(|s| (s.goal, s.has_failed) = (Some(GoalStatus::Stuck), true), halt);
+		assert_eq!(why_stuck, needed(RookNeedKind::Stalled, 5, "nothing changed"));
+		let failed = |failure| {
+			let halt = Halt {
+				failure,
+				written_at_ms: 9,
+				..Halt::default()
+			};
+			need(|s| s.has_failed = true, halt)
+		};
+		assert_eq!(failed(Some("limit")), needed(RookNeedKind::Stalled, 9, "limit"));
+		assert_eq!(failed(None), needed(RookNeedKind::Stalled, 9, "The last turn failed."));
+		let cut_off = need(|s| s.is_cut_off = true, Halt::default());
+		assert_eq!(cut_off, needed(RookNeedKind::Stalled, 0, "The last turn was cut off."));
+		let left = need(|s| s.goal = Some(GoalStatus::Active), Halt::default());
+		assert_eq!(
+			left,
+			needed(
+				RookNeedKind::Stalled,
+				0,
+				"A goal is active, but nothing is at work on it."
+			)
+		);
+	}
+
+	#[test]
+	fn no_other_state_needs_the_owner() {
+		assert_eq!(need(|_| {}, Halt::default()), None);
+		assert_eq!(need(|s| s.is_running = true, Halt::default()), None);
+		assert_eq!(need(|s| s.is_waiting = true, Halt::default()), None);
+		assert_eq!(need(|s| s.goal = Some(GoalStatus::Done), Halt::default()), None);
+		assert_eq!(need(|s| s.goal = Some(GoalStatus::Paused), Halt::default()), None);
 	}
 
 	#[test]

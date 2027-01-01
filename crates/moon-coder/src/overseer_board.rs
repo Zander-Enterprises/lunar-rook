@@ -285,6 +285,7 @@ mod tests {
 				id: "w".into(),
 				name: "Work".into(),
 				error: None,
+				unanswered: false,
 				sessions: Vec::new(),
 				text: Some(json!({ "title": "Real title" }).to_string()),
 				projects: Vec::new(),

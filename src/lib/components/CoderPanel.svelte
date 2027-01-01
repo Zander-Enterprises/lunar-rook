@@ -13,7 +13,7 @@
 		type SubagentSummary,
 	} from '../coder.svelte';
 	import { groupToolRows, testSummary, type TranscriptItem } from '../toolGroups';
-	import { keepTail, STICKY_BOTTOM_THRESHOLD_PX, TailPosition } from '../transcriptFollow';
+	import { keepTail, TailPosition } from '../transcriptFollow';
 	import {
 		goToSessionBranch,
 		openSessionTrace,
@@ -860,9 +860,7 @@
 		if (!scrollEl || bottomClip !== 0 || !(image instanceof HTMLImageElement)) {
 			return;
 		}
-		const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-		const before = distance - image.getBoundingClientRect().height;
-		if (!stickyBottom && before > STICKY_BOTTOM_THRESHOLD_PX) {
+		if (!stickyBottom && !tailPosition.atTail(scrollEl, image.getBoundingClientRect().height)) {
 			return;
 		}
 		stickyBottom = true;
@@ -1185,8 +1183,7 @@
 		// the user never scrolled away. The live measurement closes
 		// that race.
 		if (scrollEl) {
-			const distance = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-			if (bottomClip === 0 && distance <= STICKY_BOTTOM_THRESHOLD_PX) {
+			if (bottomClip === 0 && tailPosition.atTail(scrollEl)) {
 				stickyBottom = true;
 			}
 		}

@@ -6,6 +6,10 @@ function transcriptSize(el: HTMLElement): string {
 	return `${el.clientWidth}x${el.clientHeight}`;
 }
 
+function distanceFromEnd(el: HTMLElement): number {
+	return el.scrollHeight - el.scrollTop - el.clientHeight;
+}
+
 export type TailScroll = {
 	/** Pixels between the viewport's bottom edge and the end of the page. */
 	distance: number;
@@ -38,17 +42,39 @@ export function followsTail(following: boolean, scroll: TailScroll): boolean {
 export class TailPosition {
 	private scrollTop = 0;
 	private size = '';
+	/** A resize brought the end near a reader who had scrolled up. */
+	private held = false;
 
 	scrolled(el: HTMLElement, following: boolean, detached: boolean): boolean {
-		const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+		const distance = distanceFromEnd(el);
 		const movedUp = el.scrollTop < this.scrollTop;
 		const resized = transcriptSize(el) !== this.size;
 		this.scrollTop = el.scrollTop;
 		this.size = transcriptSize(el);
-		return followsTail(following, { distance, movedUp, resized, detached });
+		const follows = followsTail(following, { distance, movedUp, resized, detached });
+		this.hold(el, follows, resized);
+		return follows;
 	}
 
-	settle(el: HTMLElement): void {
+	/**
+	 * Whether being near the end counts as reading it, when no scroll says so.
+	 * `grown` is what the page has just gained below the reader.
+	 */
+	atTail(el: HTMLElement, grown = 0): boolean {
+		return !this.held && distanceFromEnd(el) - grown <= STICKY_BOTTOM_THRESHOLD_PX;
+	}
+
+	// Only the reader's own scroll releases the hold.
+	private hold(el: HTMLElement, following: boolean, resized: boolean): void {
+		if (following || !resized) {
+			this.held = false;
+		} else if (distanceFromEnd(el) <= STICKY_BOTTOM_THRESHOLD_PX) {
+			this.held = true;
+		}
+	}
+
+	settle(el: HTMLElement, following: boolean): void {
+		this.hold(el, following, true);
 		// A position not yet seen has a scroll event on the way, which still
 		// needs the old size to know a resize caused it.
 		if (el.scrollTop === this.scrollTop) {
@@ -64,7 +90,7 @@ export function keepTail(el: HTMLElement, follows: () => boolean, position: Tail
 		if (follows()) {
 			el.scrollTop = el.scrollHeight;
 		}
-		position.settle(el);
+		position.settle(el, follows());
 	});
 	const watch = () => {
 		sizes.disconnect();

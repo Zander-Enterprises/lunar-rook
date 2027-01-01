@@ -83,7 +83,8 @@ function openedAtTail() {
 	};
 	sizes.fire();
 	scroll();
-	return { el, layout, scroll, stop, resized: () => sizes.fire(), following: () => following };
+	const atTail = (grown = 0) => position.atTail(el, grown);
+	return { el, layout, scroll, stop, resized: () => sizes.fire(), following: () => following, atTail };
 }
 
 // Browsers send the scroll event first; a forced layout can reverse the two.
@@ -129,6 +130,9 @@ describe.each(['scroll event first', 'resize observer first'])('%s', (order) => 
 			event();
 		}
 		expect(view.following()).toBe(false);
+		// A new row or a loaded image asks this, and must not start following.
+		expect(view.atTail()).toBe(false);
+		expect(view.atTail(300)).toBe(false);
 
 		view.layout({ content: 2300 });
 		view.resized();
@@ -137,6 +141,7 @@ describe.each(['scroll event first', 'resize observer first'])('%s', (order) => 
 		view.el.scrollTop = 1100;
 		view.scroll();
 		expect(view.following()).toBe(true);
+		expect(view.atTail()).toBe(true);
 	});
 });
 
@@ -152,6 +157,17 @@ test('a resize within the threshold that moves nothing does not start following'
 
 	expect(view.following()).toBe(false);
 	expect(view.el.scrollTop).toBe(1000);
+});
+
+test('a reader at the end counts as there, until the page outgrows the threshold', () => {
+	const view = openedAtTail();
+	expect(view.atTail()).toBe(true);
+
+	view.layout({ content: 2300 });
+	expect(view.atTail()).toBe(false);
+	expect(view.atTail(300)).toBe(true);
+	expect(view.atTail(300 - STICKY_BOTTOM_THRESHOLD_PX)).toBe(true);
+	expect(view.atTail(300 - STICKY_BOTTOM_THRESHOLD_PX - 1)).toBe(false);
 });
 
 test('rows are watched as they come and go, and released on stop', () => {
@@ -188,6 +204,8 @@ test('each follow condition decides on its own', () => {
 test('CoderPanel follows the tail through this module', () => {
 	expect(panel).toMatch(/stickyBottom = tailPosition\.scrolled\(scrollEl, stickyBottom, bottomClip !== 0\)/);
 	expect(panel).toMatch(/return keepTail\(el, [^;]*, tailPosition\)/);
+	expect(panel).toMatch(/bottomClip === 0 && tailPosition\.atTail\(scrollEl\)/);
+	expect(panel).toMatch(/!stickyBottom && !tailPosition\.atTail\(scrollEl, image/);
 });
 
 test('the transcript ends clear of the composer fade', () => {

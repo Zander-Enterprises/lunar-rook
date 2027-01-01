@@ -2690,6 +2690,8 @@ unbinds without erroring. A checkout that's still there goes to the
 system's trash ([ADR 0203](decisions/0203-closed-work-folders-go-to-the-trash.md)):
 changed or new files are refused without force, which drives the force
 re-confirm, and go along with it. If the trash fails, the folder stays.
+Rook notes each folder it trashes and deletes it from there after 7 days, as it
+does the commits it saved ([ADR 0204](decisions/0204-trashed-folders-expire.md)).
 A **half-gone** checkout — git already forgot it but ignored
 leftovers (`node_modules`, build output) kept the directory alive,
 where `git worktree remove` fails "is not a working tree" with or

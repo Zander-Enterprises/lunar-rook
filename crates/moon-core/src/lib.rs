@@ -38,6 +38,7 @@ pub mod secrets;
 pub mod session;
 pub mod shell;
 pub mod slashes;
+pub mod trashed;
 pub mod workspace;
 pub mod worktree;
 

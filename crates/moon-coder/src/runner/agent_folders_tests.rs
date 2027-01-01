@@ -250,6 +250,7 @@ async fn closing_a_worker_sends_its_folder_to_the_trash() {
 		.unwrap();
 	assert_eq!(closed["worktree_removed"], true, "{closed}");
 	assert_eq!(work.moved(), [root.to_string()]);
+	assert_eq!(work.noted(), [root.to_string()]);
 	assert!(!is_still_there(&work, &root).await);
 	assert!(git(&work.project, &["branch", "--list", "moon/one"]).contains("moon/one"));
 }
@@ -308,6 +309,7 @@ async fn a_broken_trash_keeps_the_workers_folder_and_says_why() {
 		.to_string();
 	assert!(failed.contains("the trash is full"), "{failed}");
 	assert!(!failed.contains("force"), "force would not help: {failed}");
+	assert!(work.noted().is_empty());
 	assert!(is_still_there(&work, &root).await);
 
 	let landed = handle_land_worker(state, &sink, &json!({ "worker_id": id }))

@@ -8,7 +8,6 @@ use moon_coder::{
 	ImageAttachment, PromptResponse, RerunToolOutcome, RevertedMessage, SessionSummary, UnqueuedSteer, WorkerLinkState,
 };
 use moon_core::app_state as app_state_store;
-use moon_core::host::WorkspaceHost;
 use moon_core::session as core_session;
 use moon_protocol::coder_hub::{CoderHubBucket, HubNamespace, HubUploadAllSummary};
 use moon_protocol::coder_instructions::BaseInstructions;
@@ -654,7 +653,7 @@ pub async fn coder_discard_worktree(
 				camino::Utf8PathBuf::from(&path)
 			};
 			t_container = std::time::Instant::now();
-			let trash = parent.host.trash_path(host_path);
+			let trash = app.coder.trash_work_folder(parent.host.as_ref(), host_path);
 			moon_core::worktree::discard_checkout(parent.host.as_ref(), host_path, &remove_path, force, trash).await?;
 		}
 		None => {
@@ -667,7 +666,7 @@ pub async fn coder_discard_worktree(
 			let parent_root = camino::Utf8PathBuf::from(&parent_path);
 			if parent_root.is_dir() {
 				let host = moon_core::host::LocalHost::new(parent_root);
-				let trash = host.trash_path(host_path);
+				let trash = app.coder.trash_work_folder(&host, host_path);
 				moon_core::worktree::discard_checkout(&host, host_path, host_path, force, trash).await?;
 			}
 		}
@@ -758,7 +757,7 @@ pub async fn coder_merge_and_remove_worktree(
 		camino::Utf8PathBuf::from(&path)
 	};
 	let host_path = camino::Utf8Path::new(&path);
-	let trash = parent.host.trash_path(host_path);
+	let trash = app.coder.trash_work_folder(parent.host.as_ref(), host_path);
 	moon_core::worktree::discard_checkout(parent.host.as_ref(), host_path, &remove_path, false, trash).await?;
 	// Best-effort branch deletion — the merge + worktree removal
 	// already succeeded, so a branch-delete failure (e.g. git

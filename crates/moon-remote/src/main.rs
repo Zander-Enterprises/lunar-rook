@@ -697,6 +697,7 @@ async fn serve(slug: String) -> anyhow::Result<()> {
 			// Shell first: per-folder composes attach to its network.
 			core.auto_resume_shell().await;
 			core.coder.resume_goals().await;
+			core.coder.expire_old_work();
 			// Before, chats that were cut off would count as failures.
 			core.coder.look_after_board();
 			core.auto_resume_project_composes().await;

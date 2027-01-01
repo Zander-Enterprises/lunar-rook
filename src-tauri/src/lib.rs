@@ -695,6 +695,7 @@ pub fn run() {
 					core.auto_resume_shell().await;
 					// After the shell, where the agents' commands run.
 					core.coder.resume_goals().await;
+					core.coder.expire_old_work();
 					// Before, chats that were cut off would count as failures.
 					core.coder.look_after_board();
 					core.auto_resume_project_composes().await;

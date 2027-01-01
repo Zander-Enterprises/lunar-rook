@@ -428,6 +428,9 @@ pub fn save_from_prune(checkout: &Utf8Path, label: &str) -> MoonResult<()> {
 	save_loose_commits(checkout, label)
 }
 
+/// Where saved commits are, as `<unix seconds>/<label>/<commit>` below it.
+const KEPT_REFS: &str = "refs/rook/kept/";
+
 /// Gives commits only the folder's HEAD history reaches a ref of their own.
 fn save_loose_commits(checkout: &Utf8Path, label: &str) -> MoonResult<()> {
 	let history = head_history(checkout)?;
@@ -438,14 +441,47 @@ fn save_loose_commits(checkout: &Utf8Path, label: &str) -> MoonResult<()> {
 	// A commit git has dropped since can't be saved any more.
 	let mut args = vec!["rev-list", "--ignore-missing"];
 	args.extend(&seen);
-	args.extend(["--not", "--branches", "--tags", "--remotes", "--glob=refs/rook/*"]);
+	// Not what Rook saved before: that expires sooner than this folder in the trash.
+	args.extend(["--not", "--branches", "--tags", "--remotes"]);
 	let unreached = git_out(checkout, &args)?;
 	let unreached: std::collections::HashSet<&str> = unreached.lines().collect();
+	let now = crate::trashed::now();
 	for commit in seen.into_iter().filter(|commit| unreached.contains(commit)) {
-		let kept = format!("refs/rook/kept/{label}/{commit}");
+		let kept = format!("{KEPT_REFS}{now}/{label}/{commit}");
 		git_out(checkout, &["update-ref", &kept, commit])?;
 	}
 	Ok(())
+}
+
+/// Drops the commits of `project` that were saved 7 days before `now` or earlier.
+pub fn drop_expired_commits(project: &Utf8Path, now: i64) -> MoonResult<()> {
+	// Without its own `.git`, git would answer for a repository around the folder.
+	if !project.join(".git").exists() {
+		return Ok(());
+	}
+	let listed = git_out(
+		project,
+		&["for-each-ref", "--format=%(objectname) %(refname)", KEPT_REFS],
+	)?;
+	let expired = listed
+		.lines()
+		.filter_map(|line| line.split_once(' '))
+		.filter(|(_, name)| saved_at(name).is_some_and(|saved| now.saturating_sub(saved) >= crate::trashed::KEEP_SECONDS));
+	for (commit, name) in expired {
+		// Only the ref itself, and only while it still holds that commit.
+		if let Err(err) = git_out(project, &["update-ref", "--no-deref", "-d", name, commit]) {
+			tracing::warn!(error = %err, project = %project, "could not drop a saved commit");
+		}
+	}
+	Ok(())
+}
+
+/// When a saved ref was made, if its name says so.
+fn saved_at(name: &str) -> Option<i64> {
+	let (time, _) = name.strip_prefix(KEPT_REFS)?.split_once('/')?;
+	// A branch can be named as a number, but hardly with ten digits.
+	let is_time = time.len() >= 10 && time.bytes().all(|byte| byte.is_ascii_digit());
+	is_time.then(|| time.parse().ok()).flatten()
 }
 
 /// Every commit the folder's HEAD has been on.
@@ -700,6 +736,44 @@ mod tests {
 		save_from_prune(&repo.work, "work").unwrap();
 		assert!(kept_refs(&repo.work).contains(&old));
 		assert!(survives_the_folder(&repo, &old));
+	}
+
+	#[test]
+	fn saved_commits_are_dropped_after_seven_days_and_odd_names_stay() {
+		let repo = repo();
+		let head = head_of(&repo.main);
+		let now = crate::trashed::now();
+		let day = 24 * 60 * 60;
+		let old = format!("{KEPT_REFS}{}/moon/task/{head}", now - 8 * day);
+		let new = format!("{KEPT_REFS}{}/moon/task/{head}", now - day);
+		let odd = [format!("{KEPT_REFS}work/{head}"), format!("{KEPT_REFS}145/fix/{head}")];
+		for name in [&old, &new, &odd[0], &odd[1]] {
+			git(&repo.main, &["update-ref", name, &head]);
+		}
+		drop_expired_commits(&repo.main, now).unwrap();
+		let left = kept_refs(&repo.main);
+		assert!(!left.contains(&old), "{left}");
+		assert!(
+			left.contains(&new) && left.contains(&odd[0]) && left.contains(&odd[1]),
+			"{left}"
+		);
+	}
+
+	#[test]
+	fn a_loose_commit_survives_until_its_ref_expires() {
+		let repo = repo();
+		commit(&repo.work, "b");
+		let old = head_of(&repo.work);
+		git(&repo.work, &["commit", "-q", "--amend", "-m", "again"]);
+		save_from_prune(&repo.work, "moon/task").unwrap();
+		// Each saving has 7 days of its own.
+		save_from_prune(&repo.work, "other").unwrap();
+		assert_eq!(kept_refs(&repo.work).lines().count(), 2);
+		drop_expired_commits(&repo.main, crate::trashed::now()).unwrap();
+		assert!(survives_the_folder(&repo, &old));
+		let later = crate::trashed::now() + crate::trashed::KEEP_SECONDS;
+		drop_expired_commits(&repo.main, later).unwrap();
+		assert_eq!(kept_refs(&repo.main), "");
 	}
 
 	/// Commits a submodule `sub` in the worktree.

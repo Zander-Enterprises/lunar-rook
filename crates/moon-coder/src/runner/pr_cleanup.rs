@@ -13,6 +13,7 @@ use moon_protocol::workspace::FolderOrigin;
 
 use super::added_worktrees;
 use super::agent_folders::{self, Swept};
+use super::expiry;
 use super::forge_ask::{Asked, NoAnswer};
 use super::review::{self, Complete};
 use super::*;
@@ -708,7 +709,7 @@ pub(super) async fn trash_folder(
 		}
 	}
 	let path = Utf8Path::new(root);
-	if let Err(err) = move_to_trash(state, &project, path).await {
+	if let Err(err) = expiry::trash_work_folder(state, project.host.as_ref(), path).await {
 		for claimant in claimants {
 			edit_claimant(state, claimant, |header| header.trashed_worktree = None).await;
 		}
@@ -736,27 +737,6 @@ async fn save_from_prune_of(root: &str, branch: &str) -> Result<(), String> {
 	let (root, branch) = (Utf8PathBuf::from(root), branch.to_owned());
 	let saved = tokio::task::spawn_blocking(move || save_from_prune(&root, &branch)).await;
 	saved.map_err(|err| err.to_string())?.map_err(|err| err.to_string())
-}
-
-pub(super) async fn move_to_trash(
-	state: &CoderState,
-	project: &WorkspaceFolderEntry,
-	path: &Utf8Path,
-) -> Result<(), String> {
-	// Tests never touch the user's trash.
-	#[cfg(test)]
-	{
-		let _ = project;
-		match state.test_trash.get() {
-			Some(trash) => trash(path),
-			None => Err("this test has no trash".to_owned()),
-		}
-	}
-	#[cfg(not(test))]
-	{
-		let _ = state;
-		project.host.trash_path(path).await.map_err(|err| err.to_string())
-	}
 }
 
 async fn edit_claimant(state: &CoderState, claimant: &Claimant, change: impl FnOnce(&mut SessionHeader)) {

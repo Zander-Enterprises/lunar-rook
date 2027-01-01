@@ -25,6 +25,7 @@
 mod board;
 mod canopy;
 pub use canopy::Refusal as CanopyRefusal;
+mod expiry;
 mod host_command;
 mod notice;
 mod overseer;
@@ -339,6 +340,8 @@ struct CoderState {
 	resuming: std::sync::Mutex<HashSet<String>>,
 	/// Set once the goals of the workspace were taken up.
 	goals_resumed: std::sync::atomic::AtomicBool,
+	/// Set once the daily look for expired work runs.
+	expiry_started: std::sync::atomic::AtomicBool,
 	/// Held while a work folder goes to the trash, comes back or is entered, so
 	/// that no turn starts in a folder that is going away (ADR 0200).
 	worktree_gate: Mutex<()>,
@@ -1726,6 +1729,7 @@ impl CoderHandle {
 				detached_tasks: Arc::new(RwLock::new(DetachedTaskRegistry::default())),
 				resuming: Default::default(),
 				goals_resumed: Default::default(),
+				expiry_started: Default::default(),
 				worktree_gate: Default::default(),
 				review_gate: Default::default(),
 				unsaved_editor: Default::default(),
@@ -11837,10 +11841,7 @@ async fn remove_worker_worktree(
 	if let Some(parent) = state.workspaces.folder_for_path(&parent_path).await {
 		let path = Utf8Path::new(&worktree_path);
 		refuse_submodule_loss(tool, path).await?;
-		let trash = async {
-			let moved = pr_cleanup::move_to_trash(state, &parent, path).await;
-			moved.map_err(moon_protocol::MoonError::IoError)
-		};
+		let trash = expiry::trash_work_folder(state, parent.host.as_ref(), path);
 		moon_core::worktree::discard_checkout(parent.host.as_ref(), path, path, force, trash)
 			.await
 			.map_err(|err| {

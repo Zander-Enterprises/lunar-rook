@@ -9,6 +9,7 @@ use std::time::Duration;
 use super::super::claude_code::tests::wait_for;
 use super::super::job_tests::{answers, goes_on_after, starts, state_of, Stage};
 use super::*;
+use moon_core::trashed;
 
 const URL: &str = "https://host/o/r/pulls/7";
 const CREATE: &str = "forgejo-api POST repos/o/r/pulls -";
@@ -181,6 +182,18 @@ impl Work {
 		self.bin.moved.lock().unwrap().clone()
 	}
 
+	/// The folders noted to be deleted from the trash later.
+	pub fn noted(&self) -> Vec<String> {
+		let dir = self
+			.stage
+			.coder
+			.state
+			.coder_sessions_dir
+			.with_file_name(trashed::DIR_NAME);
+		let notes = trashed::notes(&dir).into_iter();
+		notes.map(|(_, note)| note.path.display().to_string()).collect()
+	}
+
 	/// Makes every later move to the trash fail.
 	pub fn breaks_the_bin(&self) {
 		self.bin.is_broken.store(true, Ordering::Relaxed);
@@ -243,6 +256,7 @@ async fn a_complete_pull_request_sends_the_work_folder_to_the_trash() {
 	let mut work = Work::new().await;
 	work.turn("open the PR", &opens_the_pr()).await;
 	work.is_trashed().await;
+	assert_eq!(work.noted(), [work.root.to_string()]);
 
 	let branches = git(&work.project, &["branch", "--list", "moon/task"]);
 	assert!(branches.contains("moon/task"), "the branch stays");
@@ -331,6 +345,7 @@ async fn a_failing_trash_keeps_the_folder_and_the_chat_says_why() {
 	let line = work.is_said("Kept the work folder").await;
 	assert!(line.contains("the trash is full"), "{line}");
 	work.is_kept().await;
+	assert!(work.noted().is_empty());
 	let header = work.header().await;
 	assert_eq!(header.worktree_root.as_deref(), Some(work.root.as_str()));
 	assert_eq!(header.trashed_worktree, None);

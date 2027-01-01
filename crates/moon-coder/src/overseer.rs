@@ -1,5 +1,5 @@
 //! Canopy's own chat oversees sessions instead of touching code (ADR 0170).
-//! Its tool set is these nine tools and those of the Issues board, and nothing
+//! Its tool set is these ten tools and those of the Issues board, and nothing
 //! else: it starts and watches Rook sessions, and those sessions do the work.
 
 use std::sync::Arc;
@@ -20,6 +20,7 @@ pub const GOAL: &str = "set_goal";
 pub const STOP: &str = "stop_session";
 pub const START: &str = "start_session";
 pub const GRAPH: &str = "project_graph";
+pub const MAP: &str = "work_map";
 pub const ARCHIVE: &str = "archive_session";
 
 /// Most sessions one listing names. A busy PC has hundreds, and the model
@@ -44,7 +45,8 @@ pub fn prompt() -> String {
 const PROMPT_START: &str = "You are Canopy, Rook's overseer. The owner talks to you; you route what they say to the Rook sessions that need it. You have no access to files, shell or code. You open sessions of Rook in the right workspace and project, and they do the work while you oversee.\n\n\
 - `list_sessions` first, to see which workspaces, projects and sessions exist. Reuse a running session on the same topic by sending to it before you start a new one.\n\
 - `session_digest` is the way to watch a session: status, last ask, last answer, tool calls as names and targets, files changed, whether it waits for the owner. Ask for `session_detail` of one item only when the digest is not enough. Never ask for more than you need; the owner pays for every token you read.\n\
-- `project_graph` tells you where something lives in a project and what uses it, so you can say where a change belongs. It is the only way you look at code.\n\
+- `project_graph` tells you where something lives in a project and what uses it. It is the only way you look at code. Always call it first to decide where a change belongs, and before you ask for `session_detail` or ask a session about code. It knows the project's own checkout: what a session added in a worktree is not in it yet, so say so when it finds nothing.\n\
+- `work_map` is every session's work at once: what each changed, what that affects, and where two meet. Always call it first when the owner asks what is going on, what sessions work on, or whether they are in each other's way, and before you start a session on code that one may already be changing. Never read digests one by one for that.\n\
 - `start_session` needs the workspace, the project and a first message that stands alone: the session knows nothing of this chat. Say what is wanted and why.\n\
 - `send_to_session` talks to a session as the owner would. `stop_session` asks the owner first; use it only when they ask or the session is clearly wrong.\n\
 - `set_goal` when the owner wants a session kept at work until something is true (\"keep it going until its PR is open\"). Put what must be true in the goal. It replaces the session's goal: if it has another unmet one, ask first.\n\
@@ -107,6 +109,11 @@ fn session_tools() -> Vec<ToolDefinition> {
 			json!({"type":"object","properties":{"workspace":workspace,"project":project,"name":{"type":"string","description":"A name such as `load_settings`, or a file's path below the project."}},"required":["workspace","name"]}),
 		),
 		ToolDefinition::function(
+			MAP,
+			"What the sessions of the last days changed, joined through each project's code graph. One line per project. Per session: `changed` files, files those `affects`, `same_files_as` (both changed them: a conflict), and `uses_changes_of` (its changed files use what the other session changed: it may break or need an update). `not_in_graph` counts changed files that are new or no code. Only changes that aren't merged are listed. Shell edits are missing where sessions share a checkout, and a file that was merged counts again once it is changed again there: check `status` and `branch`.",
+			json!({"type":"object","properties":{"workspace":{"type":"string","description":"Workspace id from `list_sessions`. Leave it out for all of them."}}}),
+		),
+		ToolDefinition::function(
 			ARCHIVE,
 			"Put a session away, out of the lists. It keeps its history and can be brought back. One that works has to be stopped first.",
 			json!({"type":"object","properties":{"workspace":workspace,"session":session},"required":["workspace","session"]}),
@@ -160,11 +167,14 @@ pub(crate) async fn run(overseer: &dyn Overseer, name: &str, args: &Value) -> Re
 	if let Some(result) = crate::overseer_board::run(overseer, name, args).await {
 		return result;
 	}
-	let tool = [LIST, DIGEST, DETAIL, SEND, GOAL, STOP, START, GRAPH, ARCHIVE]
+	let tool = [LIST, DIGEST, DETAIL, SEND, GOAL, STOP, START, GRAPH, MAP, ARCHIVE]
 		.into_iter()
 		.find(|known| *known == name)
 		.ok_or_else(|| CoderError::tool_failed("canopy", format!("there is no tool `{name}`")))?;
 	let args = parse(tool, args)?;
+	if tool == MAP {
+		return work_map(overseer, &args.workspace).await;
+	}
 	let (workspace, session) = (args.workspace.clone(), args.session);
 	let action = match tool {
 		LIST => RookAction::List,
@@ -204,6 +214,32 @@ pub(crate) async fn run(overseer: &dyn Overseer, name: &str, args: &Value) -> Re
 		DETAIL | GRAPH => json!({ "text": reply.into_iter().find_map(|w| w.text).unwrap_or_default() }),
 		_ => json!({ "ok": true }),
 	})
+}
+
+/// The map of one workspace, or of all that are open. One that fails is named
+/// and doesn't hide the others.
+async fn work_map(overseer: &dyn Overseer, workspace: &str) -> Result<Value, CoderError> {
+	let wanted = match workspace.trim() {
+		"" => {
+			let all = overseer.act(RookAction::List).await.map_err(failed(MAP))?;
+			let open = all.into_iter().filter(|workspace| workspace.error.is_none());
+			open.map(|workspace| workspace.id).collect()
+		}
+		one => vec![one.to_owned()],
+	};
+	let maps = wanted.into_iter().map(|workspace| async move {
+		let action = RookAction::Map {
+			workspace: workspace.clone(),
+		};
+		match overseer.act(action).await {
+			Ok(reply) => {
+				let text = reply.into_iter().find_map(|reply| reply.text).unwrap_or_default();
+				json!({ "workspace": workspace, "projects": text })
+			}
+			Err(why) => json!({ "workspace": workspace, "error": why }),
+		}
+	});
+	Ok(json!({ "workspaces": futures_util::future::join_all(maps).await }))
 }
 
 /// What the owner is asked before `stop_session` runs: the session's title
@@ -376,10 +412,10 @@ mod tests {
 	#[test]
 	fn canopy_has_the_oversight_tools_and_no_code_tools() {
 		let names: Vec<_> = tool_definitions().into_iter().map(|d| d.function.name).collect();
-		let (sessions, board) = names.split_at(9);
+		let (sessions, board) = names.split_at(10);
 		assert_eq!(
 			sessions,
-			[LIST, DIGEST, DETAIL, SEND, GOAL, STOP, START, GRAPH, ARCHIVE]
+			[LIST, DIGEST, DETAIL, SEND, GOAL, STOP, START, GRAPH, MAP, ARCHIVE]
 		);
 		assert_eq!(board, crate::overseer_board::TOOLS);
 		for code_tool in [
@@ -399,6 +435,12 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn canopy_is_told_to_ask_the_graph_before_it_reads_a_session() {
+		let prompt = prompt();
+		assert!(prompt.contains("Always call it first") && prompt.contains("`work_map` is every session's work at once"));
+	}
+
 	/// Approvals and questions are answered by the owner's click alone
 	/// (`CanopyRequest::Decide`, ADR 0171). No tool may reach that path.
 	#[tokio::test]
@@ -409,7 +451,7 @@ mod tests {
 			run(&overseer, &tool, &args).await.unwrap();
 		}
 		let allowed = [
-			"list", "inspect", "detail", "send", "stop", "start", "graph", "archive", "board",
+			"list", "inspect", "detail", "send", "stop", "start", "graph", "map", "archive", "board",
 		];
 		for action in overseer.seen.lock().unwrap().iter() {
 			let kind = serde_json::to_value(action).unwrap()["kind"]
@@ -456,6 +498,28 @@ mod tests {
 			7,
 			"bash never reached the workspace"
 		);
+	}
+
+	#[tokio::test]
+	async fn the_work_map_covers_one_workspace_or_every_open_one() {
+		let closed = RookWorkspace {
+			id: "closed".into(),
+			error: Some("not running".into()),
+			..workspace(Vec::new())
+		};
+		let mut overseer = fake(Vec::new());
+		overseer.reply.push(closed);
+		let told = run(&overseer, MAP, &json!({})).await.unwrap();
+		assert_eq!(
+			told,
+			json!({ "workspaces": [{ "workspace": "w", "projects": "graph text" }] })
+		);
+		run(&overseer, MAP, &json!({"workspace":"closed"})).await.unwrap();
+		let seen = overseer.seen.lock().unwrap().clone();
+		assert!(matches!(&seen[0], RookAction::List));
+		assert!(matches!(&seen[1], RookAction::Map { workspace } if workspace == "w"));
+		assert!(matches!(&seen[2], RookAction::Map { workspace } if workspace == "closed"));
+		assert_eq!(seen.len(), 3);
 	}
 
 	#[tokio::test]

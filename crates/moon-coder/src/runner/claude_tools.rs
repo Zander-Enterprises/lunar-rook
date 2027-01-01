@@ -13,7 +13,7 @@ use moon_core::WorkspaceFolderEntry;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{dispatch_worker_tool, goals, new_message_id, CoderState, FolderEventSink, SessionRuntime};
+use super::{dispatch_worker_tool, goals, new_message_id, CoderHandle, CoderState, FolderEventSink, SessionRuntime};
 use crate::coordinator::{worker_tool_definitions, WORKERS_PROMPT_SECTION};
 use crate::error::CoderError;
 use crate::graph::Chat;
@@ -42,13 +42,21 @@ pub(super) fn args() -> [String; 2] {
 
 /// What Claude is told about them.
 pub(super) fn prompt() -> String {
-	let graph = match crate::graph::is_hidden() {
-		true => String::new(),
-		false => format!(", and the `code_graph` of your instructions is `{TOOL_PREFIX}code_graph`"),
-	};
 	format!(
-		"You are running inside Rook IDE, a desktop app the user is looking at. Its tools for sessions are named `{TOOL_PREFIX}<name>` here, so `spawn_worker` below is `{TOOL_PREFIX}spawn_worker`{graph}; `task` is your own tool for sub-agents. A worker is a full session in the app, shown under this one.\n\n{WORKERS_PROMPT_SECTION}"
+		"You are running inside Rook IDE, a desktop app the user is looking at. Its tools for sessions are named `{TOOL_PREFIX}<name>` here, so `spawn_worker` below is `{TOOL_PREFIX}spawn_worker`; `task` is your own tool for sub-agents. A worker is a full session in the app, shown under this one.\n\n{WORKERS_PROMPT_SECTION}"
 	)
+}
+
+/// The rule to ask the graph first, with the name Claude sees.
+pub(super) async fn graph_rule_for(path: &Utf8Path) -> String {
+	let own_name = format!("`{TOOL_PREFIX}code_graph`");
+	super::graph_rule_for(path).await.replace("`code_graph`", &own_name)
+}
+
+/// One level, as for every chat: a worker starts none of its own.
+pub(super) async fn manages_workers(state: &Arc<CoderState>, session_id: &str) -> bool {
+	let coder = CoderHandle { state: state.clone() };
+	coder.attached_coordinator_of(session_id).await.is_none()
 }
 
 /// The tool's name in this app, when `name` is one of these.
@@ -75,7 +83,10 @@ pub(super) async fn answer(
 	let method = message.get("method").and_then(Value::as_str).unwrap_or_default();
 	let result = match method {
 		"tools/list" => {
-			let mut tools = worker_tool_definitions(&state.models.read().await.offered());
+			let mut tools = match manages_workers(state, &sink.session_id).await {
+				true => worker_tool_definitions(&state.models.read().await.offered()),
+				false => Vec::new(),
+			};
 			tools.extend(super::graph_definition_for(Utf8Path::new(&folder.folder.path)).await);
 			// Always there: `claude` may outlive the turn, and a goal can come
 			// at any time.
@@ -146,7 +157,10 @@ async fn call(
 			Some(code_graph(state, rt, folder, &chat, &args).await)
 		}
 		crate::goal::TOOL => Some(goals::report(state, rt, sink, &args).await),
-		_ => dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await,
+		_ if manages_workers(state, &sink.session_id).await => {
+			dispatch_worker_tool(state, sink, name, &call_id, &args, asker, cancel).await
+		}
+		_ => None,
 	};
 	tool_result(answer, name)
 }
@@ -207,7 +221,6 @@ mod tests {
 		let config: Value = serde_json::from_str(&config).unwrap();
 		assert_eq!(config.pointer("/mcpServers/rook/type"), Some(&json!("sdk")));
 		assert!(prompt().contains("mcp__rook__spawn_worker") && prompt().contains("`model`"));
-		assert!(prompt().contains("is `mcp__rook__code_graph`"));
 		// Claude sees it from the first message, without a search for tools.
 		let graph = listed(&crate::tools::code_graph_definition());
 		assert_eq!(graph["_meta"]["anthropic/alwaysLoad"], true);

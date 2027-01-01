@@ -28,6 +28,8 @@ pub struct Progress {
 	pub changed_at_ms: Option<i64>,
 	/// What the last change was: files or a commit.
 	pub change: String,
+	/// Every file the chat changed, as it named them, latest last.
+	pub files: Vec<String>,
 	/// `sha subject`, newest last, as git printed them.
 	pub commits: Vec<String>,
 	pub pull_request: Option<String>,
@@ -66,6 +68,12 @@ impl Scan {
 	fn changed(&mut self, at_ms: i64, what: &str) {
 		self.progress.changed_at_ms = Some(at_ms);
 		self.progress.change = cut(what, TEXT_CHARS);
+	}
+
+	fn changed_files(&mut self, at_ms: i64, files: &[String]) {
+		self.changed(at_ms, &files.join(", "));
+		self.progress.files.retain(|known| !files.contains(known));
+		self.progress.files.extend_from_slice(files);
 	}
 
 	fn work(&mut self, at_ms: i64) {
@@ -112,7 +120,7 @@ impl Scan {
 			return;
 		};
 		match self.calls.remove(index).1 {
-			Pending::Edit(path) if !is_error(content) => self.changed(at_ms, &path),
+			Pending::Edit(path) if !is_error(content) => self.changed_files(at_ms, &[path]),
 			Pending::Edit(_) => {}
 			Pending::Commit => {
 				for commit in commits_in(&output_of(content)) {
@@ -173,7 +181,7 @@ impl Scan {
 				self.stall_from.get_or_insert(at_ms);
 				self.event(at_ms, RookEventKind::Failure, message);
 			}
-			SessionRecord::TurnDiff { files, .. } if !files.is_empty() => self.changed(at_ms, &files.join(", ")),
+			SessionRecord::TurnDiff { files, .. } if !files.is_empty() => self.changed_files(at_ms, files),
 			SessionRecord::Goal(goal) => return self.goal(at_ms, goal.as_ref()),
 			_ => return,
 		}
@@ -322,6 +330,27 @@ mod tests {
 		assert_eq!(progress.worked_ms, 4 * MINUTE);
 		assert_eq!(progress.stalled_ms, 60 * MINUTE);
 		assert_eq!(progress.stalled_since_ms, None);
+	}
+
+	#[test]
+	fn every_changed_file_is_kept_once_and_a_failed_edit_is_none() {
+		let records = [
+			assistant(&[
+				("1", "edit_file", json!({ "path": "a.rs" })),
+				("2", "Write", json!({ "file_path": "/p/b.rs" })),
+				("3", "edit_file", json!({ "path": "c.rs" })),
+			]),
+			result("1", "edit_file", json!("ok")),
+			result("2", "Write", json!("ok")),
+			result("3", "edit_file", json!({ "error": "no match" })),
+			SessionRecord::TurnDiff {
+				files: vec!["a.rs".into(), "d.rs".into()],
+				diff: String::new(),
+			},
+		];
+		let progress = progress(&records, &[0, 1, 2, 3, 4]);
+		assert_eq!(progress.files, ["/p/b.rs", "a.rs", "d.rs"]);
+		assert_eq!(progress.change, "a.rs, d.rs");
 	}
 
 	#[test]

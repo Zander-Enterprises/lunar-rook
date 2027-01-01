@@ -16,6 +16,7 @@ use camino::{Utf8Path, Utf8PathBuf};
 use moon_coder::{CoderEvent, CoderHandle, SessionSummary};
 use moon_core::WorkspaceRegistry;
 use moon_protocol::assistant::{BoardAsk, RookAction, RookFacts, RookSession, RookWorkspace};
+use moon_protocol::work_map::WorkMap;
 use moon_protocol::workspace::{validate_workspace_id, FolderOrigin, WorkspaceMeta};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -28,6 +29,8 @@ const LIMIT: u64 = 65536;
 // Events read to build a digest. Local to the workspace process: only the digest leaves it.
 const HISTORY_EVENTS: usize = 300;
 const WAIT: Duration = Duration::from_secs(12);
+// Leaves time to send what was ready.
+const MAP_WAIT: Duration = Duration::from_secs(10);
 /// The board asks the server that keeps the issues, and can make a worktree.
 const BOARD_WAIT: Duration = Duration::from_secs(90);
 
@@ -78,6 +81,7 @@ fn check(action: &RookAction, workspace_id: &str) -> Result<()> {
 		RookAction::Detail { workspace, id, item } => (workspace, id.as_str(), "-", item.as_str()),
 		RookAction::Start { workspace, text, .. } => (workspace, "-", text.as_str(), "-"),
 		RookAction::Graph { workspace, name, .. } => (workspace, "-", "-", name.as_str()),
+		RookAction::Map { workspace } => (workspace, "-", "-", "-"),
 		RookAction::Board { workspace, .. } => (workspace, "-", "-", "-"),
 	};
 	ensure!(
@@ -239,9 +243,18 @@ impl Source<'_> {
 			}
 		}
 	}
+
+	async fn work_map(&self, folder: Option<&str>) -> Result<WorkMap> {
+		match self {
+			Source::Headless(coder, _) => Ok(coder.work_map_in(folder).await?),
+			Source::Desktop(socket) => Ok(serde_json::from_value(
+				desktop(socket, "coder_work_map", serde_json::json!({"folder":folder})).await?,
+			)?),
+		}
+	}
 }
 
-/// What one workspace answers: sessions, and for `Detail` and `Graph` a text.
+/// What one workspace answers: sessions, and for `Detail`, `Graph` and `Map` a text.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Outcome {
@@ -319,6 +332,27 @@ async fn graph(source: &Source<'_>, projects: &[Project], project: &str, name: &
 		&answer.to_string(),
 		digest::GRAPH_CHARS,
 	)))
+}
+
+// One line of JSON per project where a session changed something. One that
+// fails or takes too long is named, and doesn't hide the others.
+async fn work_map(source: &Source<'_>, projects: &[Project]) -> Result<Outcome> {
+	let deadline = tokio::time::Instant::now() + MAP_WAIT;
+	let share = digest::MAP_CHARS / projects.len().max(1);
+	let mut lines = Vec::new();
+	for project in projects {
+		let asked = source.work_map(project.path.as_deref());
+		let line = match tokio::time::timeout_at(deadline, asked).await {
+			Ok(Ok(map)) if map.sessions.is_empty() => continue,
+			Ok(Ok(map)) => {
+				serde_json::json!({ "project": project.name, "work": moon_coder::work_map::cut_short(map, share) })
+			}
+			Ok(Err(err)) => serde_json::json!({ "project": project.name, "error": err.to_string() }),
+			Err(_) => serde_json::json!({ "project": project.name, "error": "It took too long. Ask again." }),
+		};
+		lines.push(line.to_string());
+	}
+	Ok(Outcome::text(lines.join("\n")))
 }
 
 // Finds the session in whichever project holds it, then acts on it.
@@ -426,6 +460,7 @@ async fn handle(source: Source<'_>, action: RookAction) -> Result<Outcome> {
 	match &action {
 		RookAction::Start { project, text, .. } => start(&source, &projects, project, text).await,
 		RookAction::Graph { project, name, .. } => graph(&source, &projects, project, name).await,
+		RookAction::Map { .. } => work_map(&source, &projects).await,
 		RookAction::Board { ask, .. } => Ok(Outcome::text(source.board(ask).await?.to_string())),
 		_ => on_session(&source, &projects, &action).await,
 	}
@@ -902,6 +937,85 @@ mod tests {
 	}
 
 	#[tokio::test]
+	async fn the_work_map_names_its_project_and_is_capped() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let work = moon_protocol::work_map::SessionWork {
+			session: "s1".into(),
+			changed: vec!["q".repeat(100_000)],
+			..Default::default()
+		};
+		let map = serde_json::json!(WorkMap {
+			has_graph: true,
+			sessions: vec![work],
+			more_sessions: 0
+		});
+		let server = desktop_double(
+			root,
+			move |method, _| match method {
+				"workspace_snapshot" => snapshot(),
+				"coder_work_map" => map.clone(),
+				other => panic!("Unexpected {other}"),
+			},
+			2,
+		)
+		.await;
+		let action = RookAction::Map {
+			workspace: "live".into(),
+		};
+		let rows = dispatch(root, vec![meta("live"), meta("other")], action).await.unwrap();
+		let text = rows[0].text.as_ref().unwrap();
+		// Still whole JSON, which says what it left out.
+		let told: serde_json::Value = serde_json::from_str(text).unwrap();
+		assert_eq!(told["project"], "app");
+		assert_eq!(told["work"]["more_sessions"], 1);
+		let seen = server.await.unwrap();
+		assert_eq!(
+			seen[1],
+			("coder_work_map".to_owned(), serde_json::json!({"folder":"/p/app"}))
+		);
+	}
+
+	#[tokio::test]
+	async fn a_project_that_fails_is_named_and_hides_no_other() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let work = moon_protocol::work_map::SessionWork {
+			session: "s1".into(),
+			..Default::default()
+		};
+		let map = serde_json::json!(WorkMap {
+			sessions: vec![work],
+			..WorkMap::default()
+		});
+		let server = desktop_double(
+			root,
+			move |_, params| match params["folder"].as_str().unwrap() {
+				"/p/app" => serde_json::json!("no map"),
+				_ => map.clone(),
+			},
+			2,
+		)
+		.await;
+		let socket = root.join("live/run/instance.sock");
+		let project = |name: &str| Project {
+			path: Some(format!("/p/{name}")),
+			name: name.into(),
+		};
+		let projects = [project("app"), project("site")];
+		let told = work_map(&Source::Desktop(&socket), &projects)
+			.await
+			.unwrap()
+			.text
+			.unwrap();
+		server.await.unwrap();
+		let lines: Vec<serde_json::Value> = told.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+		assert_eq!(lines[0]["project"], "app");
+		assert!(lines[0]["error"].is_string());
+		assert_eq!(lines[1]["work"]["sessions"][0]["session"], "s1");
+	}
+
+	#[tokio::test]
 	async fn start_opens_a_session_in_the_named_project_then_sends_the_first_message() {
 		let temp = tempfile::tempdir().unwrap();
 		let root = Utf8Path::from_path(temp.path()).unwrap();
@@ -991,6 +1105,12 @@ mod tests {
 		};
 		let err = handle(source(), graph).await.unwrap_err();
 		assert!(err.to_string().to_lowercase().contains("sandbox"), "{err}");
+
+		// A project nobody worked on has no line.
+		let map = RookAction::Map {
+			workspace: "headless".into(),
+		};
+		assert_eq!(handle(source(), map).await.unwrap().text.as_deref(), Some(""));
 
 		let wrong = RookAction::Inspect {
 			workspace: "other".into(),

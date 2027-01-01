@@ -14,6 +14,7 @@ pub const MAX_FILES: usize = 12;
 pub const MAX_ERRORS: usize = 3;
 pub const DETAIL_CHARS: usize = 6000;
 pub const GRAPH_CHARS: usize = 4000;
+pub const MAP_CHARS: usize = 12000;
 pub const NAME_CHARS: usize = 40;
 
 const EDIT_TOOLS: [&str; 5] = ["write_file", "edit_file", "Edit", "Write", "MultiEdit"];

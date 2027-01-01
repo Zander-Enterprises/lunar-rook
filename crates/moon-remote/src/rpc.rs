@@ -418,6 +418,15 @@ impl BridgeRpcHandler for BridgeRpc {
 					.await
 					.map_err(|e| e.to_string())
 			}
+			"coder_work_map" => {
+				let p: FolderParams = parse_params(params)?;
+				let map = self
+					.coder
+					.work_map_in(p.folder.as_deref())
+					.await
+					.map_err(|e| e.to_string())?;
+				to_value(&map)
+			}
 			// Canopy's tools for the Issues board (ADR 0199).
 			"coder_board" => {
 				#[derive(serde::Deserialize)]
@@ -1519,6 +1528,7 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 	"coder_running_sessions",
 	"coder_session_facts",
 	"coder_code_graph",
+	"coder_work_map",
 	"coder_board",
 	"coder_active_session",
 	"workspace_snapshot",

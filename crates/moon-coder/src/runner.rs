@@ -83,6 +83,7 @@ mod graph_mcp;
 mod job_tests;
 mod jobs;
 mod opencode;
+mod work_map;
 mod worker_permissions;
 
 /// Rewinding truncates moon-ide's transcript, which Claude Code's own
@@ -1537,6 +1538,14 @@ pub(crate) async fn is_scratch_root(path: &Utf8Path) -> bool {
 pub(crate) async fn graph_definition_for(path: &Utf8Path) -> Option<crate::inference::ToolDefinition> {
 	let is_offered = !crate::graph::is_hidden() && !is_scratch_root(path).await;
 	is_offered.then(crate::tools::code_graph_definition)
+}
+
+/// The rule to ask the graph first, wherever its tool is offered (ADR 0195).
+pub(crate) async fn graph_rule_for(path: &Utf8Path) -> &'static str {
+	match graph_definition_for(path).await {
+		Some(_) => crate::graph::RULE,
+		None => "",
+	}
 }
 
 /// A synthetic, unregistered [`WorkspaceFolderEntry`] for the
@@ -12547,6 +12556,9 @@ async fn compose_system_prompt(
 		out.push_str(&base.prompt_section(rules.as_deref()));
 	}
 	if let Some(active) = active_path {
+		out.push_str(graph_rule_for(Utf8Path::new(active)).await);
+	}
+	if let Some(active) = active_path {
 		if let Some(rules) = rules {
 			out.push('\n');
 			out.push_str("## Project rules\n\n");
@@ -15527,7 +15539,7 @@ mod tests {
 	}
 
 	#[tokio::test]
-	async fn the_shipped_base_instructions_send_agents_to_the_code_graph_first() {
+	async fn every_project_chat_is_told_the_graph_rule_whatever_the_user_wrote() {
 		let place = tempfile::TempDir::new().unwrap();
 		let summaries = Arc::new(FolderSummaryService::new(
 			Utf8PathBuf::from_path_buf(place.path().join("cache")).unwrap(),
@@ -15537,8 +15549,14 @@ mod tests {
 			base: Some(&base),
 			workspace: "",
 		};
-		let prompt = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, own).await;
-		assert!(prompt.contains("call `code_graph` first"));
+		// The app's instructions, the user's own, and none at all.
+		for text in [None, Some("Be brief."), Some("")] {
+			base.set(text).unwrap();
+			let prompt = compose_system_prompt(&[], Some("/proj"), None, &summaries, false, true, own).await;
+			assert_eq!(prompt.matches("call `code_graph` first").count(), 1, "{text:?}");
+		}
+		let scratch = compose_system_prompt(&[], None, Some("/scratch".into()), &summaries, false, true, own).await;
+		assert!(!scratch.contains("code_graph"), "there is no project to ask about");
 	}
 
 	#[tokio::test]
@@ -15554,7 +15572,8 @@ mod tests {
 		assert!(!without.contains("## Workers"));
 		assert!(!without.contains("spawn_worker"));
 		// Same text first, so the two differ by the section alone.
-		assert!(with == format!("{without}\n{}", crate::coordinator::WORKERS_PROMPT_SECTION));
+		let section = format!("\n{}", crate::coordinator::WORKERS_PROMPT_SECTION);
+		assert_eq!(with.replacen(&section, "", 1), without);
 	}
 
 	#[test]

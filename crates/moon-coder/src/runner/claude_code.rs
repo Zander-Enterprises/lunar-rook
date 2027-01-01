@@ -347,13 +347,8 @@ pub(super) async fn run_claude_code_turn(
 	}
 	// All of them in one argument: given twice, only the last counts.
 	let mut notes: Vec<String> = Vec::new();
-	// One level, as for every chat: a worker starts none of its own.
-	let manages_workers = CoderHandle { state: state.clone() }
-		.attached_coordinator_of(&sink.session_id)
-		.await
-		.is_none();
-	if manages_workers {
-		args.extend(claude_tools::args());
+	args.extend(claude_tools::args());
+	if claude_tools::manages_workers(state, &sink.session_id).await {
 		notes.push(claude_tools::prompt());
 	}
 	if state.tools.sandbox.takes(&folder_entry) {
@@ -364,6 +359,10 @@ pub(super) async fn run_claude_code_turn(
 	let base = state.tools.instructions.prompt_section(rules.as_deref());
 	if !base.is_empty() {
 		notes.push(base);
+	}
+	let graph_rule = claude_tools::graph_rule_for(&routing_path).await;
+	if !graph_rule.is_empty() {
+		notes.push(graph_rule);
 	}
 	let remembered = state.notes_for(&routing_path).await;
 	if !remembered.is_empty() {
@@ -2255,6 +2254,114 @@ cat > /dev/null
 				.count(),
 			1
 		);
+	}
+
+	/// Over real session files and a real index on disk: one chat in the
+	/// project, one in a worktree of it.
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn the_work_map_joins_what_chats_changed_through_the_graph() {
+		use moon_protocol::work_map::WorkMap;
+		let (coder, claude_home, dirs, first) = claude_workspace("#!/bin/sh\n").await;
+		let project = Utf8PathBuf::from_path_buf(dirs[0].path().canonicalize().unwrap()).unwrap();
+		let worktree = project.join(".worktrees/page");
+		std::fs::create_dir_all(&worktree).unwrap();
+		let second = coder.new_session().await.unwrap();
+		let gone = coder.new_session().await.unwrap();
+		let changes = [
+			(&first, None, "store.py"),
+			(&second, Some(worktree.clone()), "page.py"),
+			(&gone, Some(project.join(".worktrees/landed")), "store.py"),
+		];
+		// A chat without a message has no file yet.
+		let dir = coder.sessions_dir_of(None).await.unwrap();
+		for (chat, root, file) in changes {
+			let (rt, _) = coder.state.runtime_for_session(&chat.id).await.unwrap();
+			let mut session = rt.session.lock().await;
+			session.header.worktree_root = root.map(String::from);
+			let header = session.header.clone();
+			let record = SessionRecord::TurnDiff {
+				files: vec![file.into()],
+				diff: String::new(),
+			};
+			sessions::append_record(&dir, &header, &record).await.unwrap();
+		}
+		let map = coder.work_map_in(None).await.unwrap();
+		let row = |map: &WorkMap, chat: &SessionSummary| {
+			let rows = map.sessions.iter();
+			rows.clone().find(|row| row.session == chat.id).cloned()
+		};
+		assert_eq!(row(&map, &first).unwrap().changed, ["store.py"], "{map:?}");
+		assert!(row(&map, &gone).is_none(), "its worktree is gone: {map:?}");
+		assert!(!map.has_graph, "nothing is indexed yet: {map:?}");
+
+		let node =
+			|file: &str, label: &str| json!({ "id": label, "label": label, "source_file": file, "source_location": "L1" });
+		let graph = json!({
+			"nodes": [node("page.py", "page()"), node("store.py", "store()")],
+			"links": [{ "source": "page()", "target": "store()", "relation": "calls" }],
+		});
+		place_index(&claude_home, project.as_str(), &graph);
+		let map = coder.work_map_in(None).await.unwrap();
+		assert!(map.has_graph);
+		assert_eq!(row(&map, &first).unwrap().affects, ["page.py"], "{map:?}");
+		// The worktree has no index of its own, so the project's answers.
+		let met = &row(&map, &second).unwrap().uses_changes_of[0];
+		assert_eq!(
+			(&met.session, met.files.as_slice()),
+			(&first.id, &["page.py".to_owned()][..])
+		);
+	}
+
+	/// What a stand-in `claude` was started with, and its list of tools.
+	#[cfg(unix)]
+	async fn told_and_offered(is_worker: bool) -> (String, String) {
+		let script = r#"#!/bin/sh
+echo "$*" > "$(dirname "$0")/args.log"
+read -r line
+echo '{"type":"system","subtype":"init","session_id":"s","model":"m","tools":[]}'
+for ask in '"method":"tools/list"' '"method":"tools/call","params":{"name":"list_workers","arguments":{}}'; do
+	echo '{"type":"control_request","request_id":"r","request":{"subtype":"mcp_message","server_name":"rook","message":{"jsonrpc":"2.0","id":1,'"$ask"'}}}'
+	read -r reply
+	printf '%s\n' "$reply" >> "$(dirname "$0")/reply.log"
+done
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok"}'
+cat > /dev/null
+"#;
+		let (coder, claude_home, _dirs, session) = claude_workspace(script).await;
+		coder.state.tools.instructions.set(Some("Be brief.")).unwrap();
+		if is_worker {
+			let mut workers = coder.state.coordinator_workers.write().await;
+			workers.register("the-coordinator", &session.id);
+		}
+		let mut events = coder.subscribe();
+		coder.send("hi".into(), Vec::new()).await.unwrap();
+		wait_for(&mut events, |e| matches!(e, CoderEvent::TurnComplete)).await;
+		let read = |name: &str| std::fs::read_to_string(claude_home.join(name)).unwrap();
+		(read("args.log"), read("reply.log"))
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn claude_is_told_the_graph_rule_whatever_the_user_wrote() {
+		let (told, offered) = told_and_offered(false).await;
+		assert!(told.contains("Be brief."), "{told}");
+		assert_eq!(told.matches("call `mcp__rook__code_graph` first").count(), 1, "{told}");
+		assert!(offered.contains("code_graph") && offered.contains("spawn_worker"));
+	}
+
+	#[cfg(unix)]
+	#[tokio::test]
+	async fn a_worker_in_claude_gets_the_graph_but_no_workers_of_its_own() {
+		let (told, offered) = told_and_offered(true).await;
+		assert_eq!(told.matches("call `mcp__rook__code_graph` first").count(), 1, "{told}");
+		assert!(!told.contains("mcp__rook__spawn_worker"), "{told}");
+		let replies: Vec<&str> = offered.lines().collect();
+		assert!(replies[0].contains("code_graph") && !replies[0].contains("spawn_worker"));
+		// Its task is its goal (ADR 0188), which it has to report on.
+		assert!(replies[0].contains(crate::goal::TOOL), "{}", replies[0]);
+		// Not only unlisted: calling one by name is refused.
+		assert!(replies[1].contains("there is no tool `list_workers`"), "{}", replies[1]);
 	}
 
 	#[test]

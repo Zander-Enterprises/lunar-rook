@@ -1940,13 +1940,7 @@ Return a single coherent text result when you finish. The parent will see only t
 pub(crate) async fn shared_prompt_sections(tools: &ToolRegistry, folder: &WorkspaceFolderEntry) -> String {
 	let skills = tools.skills.prompt_section();
 	let root = Utf8Path::new(&folder.folder.path);
-	match crate::runner::graph_definition_for(root).await {
-		Some(_) => format!(
-			"\n## Finding your way\n\n{}\n{skills}",
-			crate::instructions::graph_rule()
-		),
-		None => skills,
-	}
+	format!("{}{skills}", crate::runner::graph_rule_for(root).await)
 }
 
 pub(crate) fn build_subagent_system_prompt(

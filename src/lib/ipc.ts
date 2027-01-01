@@ -3,6 +3,7 @@ import type { LocalRookRequest } from '../../crates/moon-protocol/bindings/Local
 import type { CanopyCard } from '../../crates/moon-protocol/bindings/CanopyCard';
 import type { CanopyRequest } from '../../crates/moon-protocol/bindings/CanopyRequest';
 import type { RookAction } from '../../crates/moon-protocol/bindings/RookAction';
+import type { WorkMap } from '../../crates/moon-protocol/bindings/WorkMap';
 import type { RookWorkspace } from '../../crates/moon-protocol/bindings/RookWorkspace';
 import type { GitPick } from '../../crates/moon-protocol/bindings/GitPick';
 import type { GitReviewText } from '../../crates/moon-protocol/bindings/GitReviewText';
@@ -218,6 +219,7 @@ export const ipc = {
 		inside: (path: string, file: string) => call<FileGraph>('graph_inside', { path, file }),
 		usage: (path: string) => call<GraphUsage>('graph_usage', { path }),
 		chatUsage: (sessionId: string) => call<GraphChatUsage>('graph_chat_usage', { sessionId }),
+		work: (path: string) => call<WorkMap>('graph_work', { path }),
 	},
 	fs: {
 		readDir: (path: string) => call<DirEntry[]>('fs_read_dir', { path }),

@@ -3,7 +3,7 @@ import type { RookSession } from "./RookSession";
 
 export type RookWorkspace = { id: string, name: string, error: string | null, sessions: Array<RookSession>, 
 /**
- * The text answer of `Detail` and `Graph`, capped.
+ * The text answer of `Detail`, `Graph` and `Map`, capped.
  */
 text: string | null, 
 /**

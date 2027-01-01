@@ -104,6 +104,13 @@ async fn read(dir: &Utf8Path, chat: &SessionSummary) -> Arc<Progress> {
 	found
 }
 
+/// A recent or open chat: what its file says it did, and what it does now.
+pub(super) struct RecentChat {
+	pub summary: SessionSummary,
+	pub past: Arc<Progress>,
+	pub facts: RookFacts,
+}
+
 impl CoderHandle {
 	/// What each recent or open chat of a folder is doing.
 	pub async fn session_facts_in(&self, folder: Option<&str>) -> Result<Vec<RookFacts>, CoderError> {
@@ -116,6 +123,16 @@ impl CoderHandle {
 		folder: Option<&str>,
 		also: &HashSet<String>,
 	) -> Result<Vec<RookFacts>, CoderError> {
+		let chats = self.recent_chats(folder, also).await?;
+		Ok(chats.into_iter().map(|chat| chat.facts).collect())
+	}
+
+	/// The recent and open chats, and the chats `also`, with what their files say.
+	pub(super) async fn recent_chats(
+		&self,
+		folder: Option<&str>,
+		also: &HashSet<String>,
+	) -> Result<Vec<RecentChat>, CoderError> {
 		let dir = self.sessions_dir_of(folder).await?;
 		let now = sessions::current_time_ms();
 		let mut found = Vec::new();
@@ -126,7 +143,12 @@ impl CoderHandle {
 				continue;
 			}
 			let past = read(&dir, &chat).await;
-			found.push(self.facts_of(&chat, mounted, &past, now).await);
+			let facts = self.facts_of(&chat, mounted, &past, now).await;
+			found.push(RecentChat {
+				summary: chat,
+				past,
+				facts,
+			});
 		}
 		Ok(found)
 	}

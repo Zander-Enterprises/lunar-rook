@@ -19,7 +19,7 @@ export function callLabel(call: RookCall): string {
 	return `${call.name}${times}${call.target ? ` ${call.target}` : ''}${call.failed ? ' (failed)' : ''}`;
 }
 
-const STATE_LABELS: Record<RookState, string> = {
+export const STATE_LABELS: Record<RookState, string> = {
 	working: 'Working',
 	waiting_for_job: 'Waiting for a job',
 	waiting_for_owner: 'Waiting for you',

@@ -23,10 +23,6 @@ Keep the main path obvious.
 - Name things for what they hold or do. No one-letter names outside a tiny closure: `tab` and `bookmark`, not `t` and `b`.
 - Name each step of a process, and report failures instead of swallowing them.
 
-### Finding your way
-
-To see how code relates ("what uses X", "where is Y", "what does this change affect"), call `code_graph` first, then read only the lines it points to. Reading or grepping whole files costs context. Fall back to grep when it reports that the index is unavailable.
-
 ## 2. Planning, issues and implementation
 
 Work moves in order: plan, issues, implementation. Skip the plan and issues only for a change small enough to describe in one sentence.

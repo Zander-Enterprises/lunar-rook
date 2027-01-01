@@ -20,7 +20,7 @@ use super::claude_code::{
 use super::goals;
 use super::graph_mcp::{GraphServer, Served};
 use super::{
-	drain_pending_steers, read_agent_rules, read_personal_instructions, session_routing_path, CoderState,
+	drain_pending_steers, graph_rule_for, read_agent_rules, read_personal_instructions, session_routing_path, CoderState,
 	FolderEventSink, SessionRuntime,
 };
 use crate::error::CoderError;
@@ -261,7 +261,8 @@ pub(super) async fn run_opencode_turn(
 		.flatten()
 		.map(|rules| format!("\n## Project rules\n\n{rules}\n"));
 	let instructions = format!(
-		"{SANDBOX_NOTE}\n{base}{}{}{}",
+		"{SANDBOX_NOTE}\n{base}{}{}{}{}",
+		graph_rule_for(&routing_path).await,
 		rules.collect::<String>(),
 		state.tools.skills.prompt_section(),
 		state.notes_for(&routing_path).await

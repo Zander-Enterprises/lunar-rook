@@ -220,7 +220,7 @@ The editor strip toggles the file and chat panels independently and opens the pa
 
 ## Code graph
 
-A `graph://project` pseudo-tab (`GraphView.svelte`) draws the files of the project as linked dots on a canvas. `graph/layout.ts` moves them, `graph/folders.ts` picks the folders that color them. The tab shows indexing progress or the reason Graphify is unavailable ([ADR 0160](decisions/0160-automatic-graph.md)).
+A `graph://project` pseudo-tab (`GraphView.svelte`) draws the files of the project as linked dots on a canvas. `graph/layout.ts` moves them, `graph/folders.ts` picks the folders that color them. The tab shows indexing progress or the reason Graphify is unavailable ([ADR 0160](decisions/0160-automatic-graph.md)). `GraphWork.svelte` lists what each session changed; `graph/work.ts` picks the files to ring ([ADR 0196](decisions/0196-a-map-of-the-sessions-work.md)).
 
 The tab also lists the project's **Agent use**: lookups answered, with no `used_by`, with no match and failed, answer tokens (an estimate), named files then opened, and searches and file reads. It says when nothing is counted yet and that searches and file reads made with shell commands are not counted, is read again every few seconds, and claims no savings ([ADR 0173](decisions/0173-graph-usage-counts.md)).
 

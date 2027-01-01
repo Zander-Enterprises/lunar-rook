@@ -8,15 +8,6 @@ use moon_protocol::coder_instructions::BaseInstructions;
 
 const SHIPPED: &str = include_str!("base_instructions.md");
 
-/// The shipped rule on asking the code graph first, for agents that don't get
-/// the whole text.
-pub(crate) fn graph_rule() -> &'static str {
-	let mut lines = SHIPPED.lines();
-	lines
-		.find(|line| line.contains("call `code_graph` first"))
-		.unwrap_or_default()
-}
-
 /// The user's own text is in a file. Without one, the app's counts, so that
 /// it is the newest after an update.
 #[derive(Clone, Debug)]
@@ -120,17 +111,6 @@ mod tests {
 		assert_ne!(base.prompt_section(Some("See The Agent Bible.\n")), "");
 		base.set(Some("Be brief.")).unwrap();
 		assert_ne!(base.prompt_section(Some(&rules)), "");
-	}
-
-	/// Claude Code and OpenCode chats are told what `prompt_section` returns.
-	#[test]
-	fn the_shipped_text_sends_agents_to_the_code_graph_before_files() {
-		let place = tempfile::tempdir().unwrap();
-		let base = Instructions::new(place.path().join("instructions.md"));
-		let told = base.prompt_section(None);
-		assert!(told.contains("call `code_graph` first, then read only the lines it points to"));
-		assert!(told.contains(graph_rule()) && graph_rule().ends_with("unavailable."));
-		assert!(told.contains("Fall back to grep when it reports that the index is unavailable"));
 	}
 
 	#[test]

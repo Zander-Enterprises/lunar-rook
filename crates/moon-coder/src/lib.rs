@@ -63,6 +63,7 @@ pub mod todo;
 pub mod tool_text;
 pub mod tools;
 pub mod web;
+pub mod work_map;
 pub mod worktree_tool;
 
 pub use auth::{Authenticator, DeviceCode, HfIdentity, HfOrg, TokenStore};

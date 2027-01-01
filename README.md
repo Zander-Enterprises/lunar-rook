@@ -141,7 +141,7 @@ Like LSP, the formatter chain runs inside the workspace shell container when one
 
 ## Code graph
 
-The Graph button above the editor shows the files of a project as linked dots. Rook automatically indexes each project on Linux with `uv` and the built-in sandbox. The first time it downloads Graphify. After that it works without the network, in the sandbox, and writes nothing into the project ([ADR 0160](specs/decisions/0160-automatic-graph.md)).
+The Graph button above the editor shows the files of a project as linked dots. Rook automatically indexes each project on Linux with `uv` and the built-in sandbox. The first time it downloads Graphify. After that it works without the network, in the sandbox, and writes nothing into the project ([ADR 0160](specs/decisions/0160-automatic-graph.md)). Rings mark the files that sessions changed and haven't merged, in red where two changed the same one. Choose a session to see only its work and what that affects.
 
 ## Phone companion & relay
 

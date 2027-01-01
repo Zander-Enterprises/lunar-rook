@@ -1,18 +1,24 @@
 <script lang="ts">
 	// The code graph as a tab (ADR 0158): a dot for each file, or for each
-	// function of one file, and a line where one uses another.
+	// function of one file, and a line where one uses another. Rings mark the
+	// files that sessions changed (ADR 0196).
 	import { onMount } from 'svelte';
 	import type { FileGraph } from '../../../crates/moon-protocol/bindings/FileGraph';
 	import type { GraphUpdate } from '../../../crates/moon-protocol/bindings/GraphUpdate';
 	import type { ProjectGraph } from '../../../crates/moon-protocol/bindings/ProjectGraph';
+	import type { WorkMap } from '../../../crates/moon-protocol/bindings/WorkMap';
+	import { coder } from '../coder.svelte';
 	import { folderOf, mainFolders, type Folder } from '../graph/folders';
 	import { LabelSpace } from '../graph/labels';
 	import { GraphLayout } from '../graph/layout';
+	import { marksOf, oneAtATime } from '../graph/work';
 	import { ipc } from '../ipc';
-	import { formatError } from '../protocol';
+	import { formatError, type CoderEventEnvelope } from '../protocol';
+	import { revealComposer } from '../sessionActions';
 	import { workspace } from '../state.svelte';
 	import { subscribe } from '../transport';
 	import GraphUsagePanel from './GraphUsagePanel.svelte';
+	import GraphWork from './GraphWork.svelte';
 	import CloseIcon from './icons/CloseIcon.svelte';
 
 	let { folder }: { folder: string } = $props();
@@ -40,6 +46,13 @@
 	let selected = $state<string | null>(null);
 	let hovered = $state<number | null>(null);
 	let showsAll = $state(false);
+
+	let work = $state.raw<WorkMap | null>(null);
+	let workError = $state<string | null>(null);
+	/** The session whose work alone is marked. */
+	let chosenId = $state<string | null>(null);
+	const chosenWork = $derived(work?.sessions.find(({ session }) => session === chosenId) ?? null);
+	const marks = $derived(marksOf(work, chosenWork));
 
 	const layout = new GraphLayout();
 	/** Goes up when the dots are others, which `layout` itself doesn't tell. */
@@ -86,6 +99,12 @@
 
 	onMount(() => {
 		void load();
+		void loadWork();
+		const stopTurns = subscribe('coder:event', ({ event }: CoderEventEnvelope) => {
+			if (['turn_complete', 'aborted', 'error'].includes(event.kind)) {
+				void loadWork();
+			}
+		});
 		const stop = subscribe('graph:updated', (update: GraphUpdate) => {
 			if (update.folder !== folder) {
 				return;
@@ -94,6 +113,7 @@
 			error = update.error;
 			if (update.is_done && update.error === null) {
 				void load();
+				void loadWork();
 			}
 		});
 		// The colors are read as it is drawn.
@@ -103,6 +123,7 @@
 			cancelAnimationFrame(frame);
 			theme.disconnect();
 			void stop.then((unsubscribe) => unsubscribe());
+			void stopTurns.then((unsubscribe) => unsubscribe());
 		};
 	});
 
@@ -114,6 +135,21 @@
 		} catch (err) {
 			error = formatError(err);
 		}
+	}
+
+	const loadWork = oneAtATime(async () => {
+		try {
+			work = await ipc.graph.work(folder);
+			workError = null;
+		} catch (err) {
+			workError = formatError(err);
+		}
+	});
+
+	async function openSession(session: string): Promise<void> {
+		coder.setPanelVisible(true);
+		await coder.openSession(session);
+		revealComposer();
 	}
 
 	function showFiles(): void {
@@ -205,7 +241,7 @@
 		const style = getComputedStyle(canvas);
 		const color = (name: string): string => style.getPropertyValue(name).trim();
 		const colors = COLORS.map(color);
-		const [ink, line] = [color('--m-fg'), color('--m-fg-muted')];
+		const [ink, line, danger] = [color('--m-fg'), color('--m-fg-muted'), color('--m-danger')];
 		const x = (at: number): number => width / 2 + offset.x + (layout.dots[at]?.x ?? 0) * zoom;
 		const y = (at: number): number => height / 2 + offset.y + (layout.dots[at]?.y ?? 0) * zoom;
 
@@ -216,8 +252,14 @@
 			if (focus !== null) {
 				return at === focus || near?.has(at) === true;
 			}
+			const file = layout.dots[at]?.key ?? '';
+			if (chosenWork !== null && inside === null && !marks.changed.has(file) && !marks.affected.has(file)) {
+				return false;
+			}
 			return term === '' || layout.dots[at]?.key.toLowerCase().includes(term) === true;
 		};
+
+		const isNarrowed = focus !== null || term !== '' || (chosenWork !== null && inside === null);
 
 		pen.setTransform(scale, 0, 0, scale, 0, 0);
 		pen.clearRect(0, 0, width, height);
@@ -228,7 +270,7 @@
 				continue;
 			}
 			const isFocused = focus !== null && (from === focus || to === focus);
-			pen.globalAlpha = isFocused ? 0.9 : focus !== null || term !== '' ? 0.06 : 0.22;
+			pen.globalAlpha = isFocused ? 0.9 : isNarrowed ? 0.06 : 0.22;
 			pen.beginPath();
 			pen.moveTo(x(from), y(from));
 			pen.lineTo(x(to), y(to));
@@ -247,7 +289,14 @@
 			pen.beginPath();
 			pen.arc(x(at), y(at), dot.radius * size, 0, Math.PI * 2);
 			pen.fill();
-			if (focus !== null || term !== '' || inside !== null ? isLit(at) : dot.radius * zoom > 9) {
+			if (inside === null && marks.changed.has(dot.key)) {
+				pen.lineWidth = 2;
+				pen.strokeStyle = marks.shared.has(dot.key) ? danger : ink;
+				pen.beginPath();
+				pen.arc(x(at), y(at), dot.radius * size + 3, 0, Math.PI * 2);
+				pen.stroke();
+			}
+			if (isNarrowed || inside !== null ? isLit(at) : dot.radius * zoom > 9) {
 				named.push(at);
 			}
 		});
@@ -269,7 +318,7 @@
 
 	// Anything that changes only how the dots look.
 	$effect(() => {
-		void [term, hidden, selected, hovered];
+		void [term, hidden, selected, hovered, marks];
 		draw();
 	});
 
@@ -429,6 +478,15 @@
 					</button>
 				{/each}
 			{/if}
+			{#if inside === null}
+				<GraphWork
+					map={work}
+					error={workError}
+					chosen={chosenId}
+					onchoose={(session) => (chosenId = session)}
+					onopen={(session) => void openSession(session)}
+				/>
+			{/if}
 			<GraphUsagePanel {folder} />
 		</div>
 
@@ -576,10 +634,13 @@
 		flex-direction: column;
 		align-items: flex-start;
 		gap: 2px;
-		width: 200px;
+		width: 220px;
+		max-height: calc(100% - 64px);
+		overflow-y: auto;
 		pointer-events: none;
 	}
 	.side > * {
+		flex: none;
 		pointer-events: auto;
 	}
 	.side > strong {

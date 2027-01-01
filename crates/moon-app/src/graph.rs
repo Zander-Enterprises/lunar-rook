@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use moon_core::WorkspaceFolderEntry;
 use moon_protocol::coder_graph::{FileGraph, GraphChatUsage, GraphUpdate, GraphUsage, ProjectGraph};
+use moon_protocol::work_map::WorkMap;
 use moon_protocol::MoonError;
 use tokio::sync::watch;
 use tokio::time::timeout;
@@ -90,11 +91,16 @@ pub async fn graph_chat_usage(app: &AppCore, session_id: String) -> Result<Graph
 	Ok(app.coder.graph_chat_usage(&session_id).await)
 }
 
+pub async fn graph_work(app: &AppCore, path: String) -> Result<WorkMap, MoonError> {
+	Ok(app.coder.work_map_in(Some(&path)).await?)
+}
+
 crate::commands! {
 	graph_files([app] path: String),
 	graph_inside([app] path: String, file: String),
 	graph_usage([app] path: String),
 	graph_chat_usage([app] session_id: String),
+	graph_work([app] path: String),
 }
 
 #[cfg(test)]

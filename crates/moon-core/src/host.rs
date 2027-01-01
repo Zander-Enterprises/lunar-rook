@@ -375,6 +375,13 @@ pub trait WorkspaceHost: Send + Sync {
 	/// (join / spawn failures) still bubble up.
 	async fn git_default_branch_diff(&self) -> MoonResult<Option<BranchDiffStatus>>;
 
+	/// The files of this checkout, committed or not, whose changes the
+	/// default branch doesn't have, as last fetched. Unlike
+	/// [`Self::git_default_branch_diff`] it leaves out what was merged, also
+	/// by a squash, and works on any branch. `Ok(None)` when it can't be
+	/// told: not a repo, or no default branch.
+	async fn git_unlanded_files(&self) -> MoonResult<Option<Vec<String>>>;
+
 	/// Lightweight branch / HEAD info for the SCM panel header.
 	/// Returns the all-`None` default when the active folder isn't
 	/// a git repo or `git` itself can't run — the UI treats that
@@ -2135,6 +2142,17 @@ impl WorkspaceHost for LocalHost {
 		})
 		.await
 		.map_err(|e| MoonError::Internal(format!("git_default_branch_diff join error: {e}")))?
+	}
+
+	async fn git_unlanded_files(&self) -> MoonResult<Option<Vec<String>>> {
+		let guard = self.git_lock("git_unlanded_files").await;
+		let root = self.root.clone();
+		tokio::task::spawn_blocking(move || {
+			let _guard = guard;
+			Ok(run_git_unlanded_files(&root))
+		})
+		.await
+		.map_err(|e| MoonError::Internal(format!("git_unlanded_files join error: {e}")))?
 	}
 
 	async fn git_branch(&self) -> MoonResult<GitBranchInfo> {
@@ -6258,50 +6276,77 @@ fn run_git_default_branch_diff(root: &Utf8Path) -> Option<BranchDiffStatus> {
 	// `--no-renames` keeps the parser flat: a rename comes through
 	// as `D <old>\0A <new>` instead of the two-path `R<NN>` record,
 	// the same discipline the regular porcelain pipeline uses.
+	let mut entries = diff_entries_since(root, &merge_base, &[])?;
+	entries.extend(untracked_files(root).into_iter().map(|path| GitStatusEntry {
+		path,
+		status: GitFileStatus::Untracked,
+	}));
+	Some(BranchDiffStatus {
+		merge_base,
+		default_branch_ref: default_ref,
+		entries,
+	})
+}
+
+/// The files that differ between `rev` and the working tree. Their paths are
+/// from the top of the repository, unless `options` has `--relative`.
+fn diff_entries_since(root: &Utf8Path, rev: &str, options: &[&str]) -> Option<Vec<GitStatusEntry>> {
 	let diff = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
-		.args(["diff", "--name-status", "-z", "--no-renames", &merge_base])
+		.args(["diff", "--name-status", "-z", "--no-renames"])
+		.args(options)
+		.args([rev, "--"])
 		.output()
 		.ok()?;
 	if !diff.status.success() {
 		tracing::debug!(
-			%merge_base,
+			%rev,
 			code = diff.status.code().unwrap_or(-1),
 			stderr = %String::from_utf8_lossy(&diff.stderr).trim(),
-			"git diff --name-status against merge-base failed"
+			"git diff --name-status failed"
 		);
 		return None;
 	}
-	let mut entries = parse_diff_name_status_z(&diff.stdout);
+	Some(parse_diff_name_status_z(&diff.stdout))
+}
+
+/// New files that Git neither tracks nor ignores. None on a failure.
+fn untracked_files(root: &Utf8Path) -> Vec<String> {
 	let untracked = crate::git::command()
 		.arg("-C")
 		.arg(root.as_std_path())
 		.arg(NO_OPTIONAL_LOCKS)
 		.args(["ls-files", "--others", "--exclude-standard", "-z"])
 		.output();
-	match untracked {
-		Ok(out) if out.status.success() => {
-			entries.extend(
-				out
-					.stdout
-					.split(|&b| b == 0)
-					.filter_map(|raw| std::str::from_utf8(raw).ok())
-					.filter(|path| !path.is_empty())
-					.map(|path| GitStatusEntry {
-						path: path.to_owned(),
-						status: GitFileStatus::Untracked,
-					}),
-			);
-		}
-		_ => tracing::debug!("git ls-files --others failed; vs-main view omits untracked files"),
-	}
-	Some(BranchDiffStatus {
-		merge_base,
-		default_branch_ref: default_ref,
-		entries,
-	})
+	let Some(out) = untracked.ok().filter(|out| out.status.success()) else {
+		tracing::debug!("git ls-files --others failed; untracked files are left out");
+		return Vec::new();
+	};
+	let paths = out
+		.stdout
+		.split(|&b| b == 0)
+		.filter_map(|raw| std::str::from_utf8(raw).ok());
+	paths.filter(|path| !path.is_empty()).map(str::to_owned).collect()
+}
+
+/// What this checkout changed that the default branch doesn't have yet. A
+/// squash merge leaves the merge-base behind, so a file counts only while it
+/// also differs from the default branch as it is now.
+fn run_git_unlanded_files(root: &Utf8Path) -> Option<Vec<String>> {
+	let default_ref = resolve_default_remote_ref(root)?;
+	let merge_base = run_git_merge_base(root, "HEAD", &default_ref).ok()?;
+	// The folder can be below the top of its repository.
+	let here = ["--relative"];
+	let differing = diff_entries_since(root, &default_ref, &here)?;
+	let differing: std::collections::HashSet<String> = differing.into_iter().map(|entry| entry.path).collect();
+	let changed = diff_entries_since(root, &merge_base, &here)?
+		.into_iter()
+		.map(|entry| entry.path);
+	let mut files: Vec<String> = changed.filter(|path| differing.contains(path)).collect();
+	files.extend(untracked_files(root));
+	Some(files)
 }
 
 /// `git diff --name-status -z` records are
@@ -10915,6 +10960,60 @@ mod tests {
 		assert_eq!(by_path.get("fresh/one.rs"), Some(&GitFileStatus::Untracked));
 		assert_eq!(by_path.get(".gitignore"), Some(&GitFileStatus::Untracked));
 		assert_eq!(by_path.len(), 5, "ignored files must stay out: {by_path:?}");
+	}
+
+	#[tokio::test]
+	async fn unlanded_files_leave_out_what_a_squash_merged() {
+		let Some(git) = which_git() else {
+			eprintln!("git not on PATH — skipping unlanded files test");
+			return;
+		};
+		let root = TempDir::new().unwrap();
+		let (seeder, clone) = (root.path().join("seeder"), root.path().join("local"));
+		std::fs::create_dir_all(&seeder).unwrap();
+		run_git(&git, &seeder, &["init", "-q", "-b", "main"]);
+		for (key, value) in [("user.email", "s@example.com"), ("user.name", "Seeder")] {
+			run_git(&git, &seeder, &["config", key, value]);
+		}
+		let commit = |at: &std::path::Path, files: &[(&str, &str)]| {
+			for (name, text) in files {
+				std::fs::write(at.join(name), text).unwrap();
+			}
+			run_git(&git, at, &["add", "-A"]);
+			run_git(&git, at, &["commit", "-q", "-m", "change"]);
+		};
+		commit(
+			&seeder,
+			&[("merged", "1"), ("again", "1"), ("open", "1"), ("others", "1")],
+		);
+		run_git(&git, root.path(), &["clone", "-q", seeder.to_str().unwrap(), "local"]);
+		for (key, value) in [("user.email", "l@example.com"), ("user.name", "Local")] {
+			run_git(&git, &clone, &["config", key, value]);
+		}
+		run_git(&git, &clone, &["checkout", "-q", "-b", "feat"]);
+		commit(&clone, &[("merged", "2"), ("again", "2")]);
+		// The same content lands as one new commit, beside someone else's.
+		commit(&seeder, &[("merged", "2"), ("again", "2"), ("others", "2")]);
+		run_git(&git, &clone, &["fetch", "-q"]);
+		std::fs::write(clone.join("again"), "3").unwrap();
+		std::fs::write(clone.join("open"), "2").unwrap();
+		std::fs::write(clone.join("new"), "1").unwrap();
+
+		let at = |path: &std::path::Path| Utf8PathBuf::from_path_buf(moon_gate::canonical(path).unwrap()).unwrap();
+		let mut files = LocalHost::new(at(&clone)).git_unlanded_files().await.unwrap().unwrap();
+		files.sort();
+		assert_eq!(files, ["again", "new", "open"]);
+		// A project in a folder of the repository gets its own files, as it
+		// names them.
+		let app = clone.join("app");
+		std::fs::create_dir_all(&app).unwrap();
+		commit(&clone, &[("app/kept", "1")]);
+		std::fs::write(app.join("fresh"), "1").unwrap();
+		let mut files = LocalHost::new(at(&app)).git_unlanded_files().await.unwrap().unwrap();
+		files.sort();
+		assert_eq!(files, ["fresh", "kept"]);
+		// Without a default branch to compare with, it can't be told.
+		assert_eq!(LocalHost::new(at(&seeder)).git_unlanded_files().await.unwrap(), None);
 	}
 
 	#[tokio::test]

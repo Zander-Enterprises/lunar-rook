@@ -87,6 +87,11 @@ impl CodeGraphs {
 				..ProjectGraph::default()
 			});
 		}
+		self.stored_files(folder)
+	}
+
+	/// The same from the index that is there. Only making one needs the sandbox.
+	pub(crate) fn stored_files(&self, folder: &WorkspaceFolderEntry) -> Result<ProjectGraph, CoderError> {
 		let mut index = self.read(&folder.folder.path)?;
 		index.add_links(godot::links(Path::new(&folder.folder.path)));
 		let (files, links) = index.files();
@@ -257,6 +262,10 @@ const HIDDEN_FOR_MEASURING: &str = "ROOK_MEASURE_WITHOUT_GRAPH";
 pub(crate) fn is_hidden() -> bool {
 	std::env::var_os(HIDDEN_FOR_MEASURING).is_some_and(|value| value == "1")
 }
+
+/// What every agent that has `code_graph` is told (ADR 0195). Not in the base
+/// instructions, where the user's own text would replace it.
+pub(crate) const RULE: &str = "\n## Finding your way\n\nTo find code or see how it relates (\"what uses X\", \"where is Y\", \"what does this change affect\"), always call `code_graph` first, then read only the lines it points to. Reading or grepping whole files costs context. Use grep for plain text, or when `code_graph` has no answer or says that the index is unavailable.\n";
 
 /// `told` without the lines about a tool that isn't there.
 pub(crate) fn without_mentions(told: &str) -> String {

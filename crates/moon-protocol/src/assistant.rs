@@ -40,6 +40,10 @@ pub enum RookAction {
 		project: String,
 		name: String,
 	},
+	/// What the workspace's sessions changed and where they meet, per project.
+	Map {
+		workspace: String,
+	},
 	/// Puts a session away. It can be brought back.
 	Archive {
 		workspace: String,
@@ -222,7 +226,7 @@ pub struct RookWorkspace {
 	pub name: String,
 	pub error: Option<String>,
 	pub sessions: Vec<RookSession>,
-	/// The text answer of `Detail` and `Graph`, capped.
+	/// The text answer of `Detail`, `Graph` and `Map`, capped.
 	#[serde(default)]
 	pub text: Option<String>,
 	/// The names of the workspace's projects, for `List`.

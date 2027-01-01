@@ -1,6 +1,6 @@
 # ADR 0179: Canopy reloads its session list on change notices
 
-Extends [ADR 0165](0165-rook-assistant.md).
+Extends [ADR 0165](0165-rook-assistant.md). Extended by [ADR 0207](0207-canopy-shows-the-queue.md): Canopy also subscribes while it shows the queue, on this PC only.
 
 ## Context
 

@@ -1,23 +1,7 @@
 //! Puts a line of Rook's own in a chat without asking a model
-//! ([ADR 0189](../../../../specs/decisions/0189-canopy-goals.md)).
+//! ([ADR 0200](../../../../specs/decisions/0200-pull-request-clean-up.md)).
 
 use super::*;
-
-impl CoderHandle {
-	/// Adds `text` to the visible chat as the agent's own line. False, with
-	/// nothing added, while a turn runs there.
-	pub async fn add_to_chat(&self, text: &str) -> Result<bool, CoderError> {
-		let (rt, _, folder) = self.state.active_visible_runtime().await?;
-		// Held to the end, so that no turn starts in between.
-		let turn = rt.turn.lock().await;
-		if turn.cancel.is_some() {
-			return Ok(false);
-		}
-		add_line(&self.state, &rt, &folder, text).await;
-		drop(turn);
-		Ok(true)
-	}
-}
 
 /// Writes the line into `rt`'s chat. The caller holds the turn's lock and has
 /// seen that no turn runs.
@@ -82,26 +66,4 @@ pub(super) async fn add_line(state: &CoderState, rt: &SessionRuntime, folder: &U
 		thinking: None,
 		created_at_ms: Some(current_time_ms()),
 	});
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-	use super::super::job_tests::{answers, Stage};
-	use super::*;
-
-	#[tokio::test]
-	async fn a_message_waits_for_the_running_turn_and_starts_none() {
-		let mut stage = Stage::with_a_running_turn().await;
-		assert!(!stage.coder.add_to_chat("news").await.unwrap());
-		stage.say(&answers("Done."));
-		stage.turn_ends().await;
-		assert!(stage.coder.add_to_chat("news").await.unwrap());
-		let mut is_shown = false;
-		while let Ok(envelope) = stage.events.try_recv() {
-			is_shown |= matches!(envelope.event, CoderEvent::AssistantMessageEnd { ref text, .. } if text == "news");
-		}
-		assert!(is_shown);
-		let (rt, _) = stage.coder.state.runtime_for_session(&stage.session_id).await.unwrap();
-		assert!(rt.turn.lock().await.cancel.is_none());
-	}
 }

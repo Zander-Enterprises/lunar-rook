@@ -1,5 +1,6 @@
 <script lang="ts">
-	// The Sessions page's list of everything that needs the owner (ADR 0194).
+	// Everything that needs the owner, as a list on the Sessions page (ADR 0194)
+	// and one entry at a time in Canopy (ADR 0207).
 	// Cards belong to the agents' sessions. Never copy them into the assistant's transcript.
 	import { onMount, tick, untrack } from 'svelte';
 	import type { CanopyCard } from '../../../crates/moon-protocol/bindings/CanopyCard';
@@ -31,7 +32,22 @@
 	/** A workspace that did not answer sends no notice when it can again. */
 	const RETRY_MS = 5000;
 
-	let { machines }: { machines: Machine[] } = $props();
+	let {
+		machines,
+		oneAtATime = false,
+		asked = 0,
+		moved = 0,
+		onfocuslost,
+	}: {
+		machines: Machine[];
+		oneAtATime?: boolean;
+		/** Counts the times the owner asked for the queue. */
+		asked?: number;
+		/** Counts the times something around the list moved it. */
+		moved?: number;
+		/** Takes the focus when the list it was in leaves altogether. */
+		onfocuslost?: () => void;
+	} = $props();
 
 	let cards = $state.raw<CanopyCard[]>([]);
 	// The listing that the cards were loaded after.
@@ -42,6 +58,8 @@
 	let drafts = $state<Record<string, string>>({});
 	let sending = $state<Record<string, boolean>>({});
 	let holding = $state(false);
+	// The key of the entry to show one at a time.
+	let selected = $state<string | null>(null);
 	let heading = $state<HTMLElement>();
 	let list = $state<HTMLElement>();
 
@@ -64,13 +82,57 @@
 		return previous;
 	});
 	const count = $derived(shown.filter((entry) => !entry.gone).length);
+	const current = $derived(shown.find((entry) => entry.key === selected) ?? shown[0]);
+	const currentKey = $derived(current?.key);
+	const position = $derived(current ? shown.indexOf(current) : 0);
+	const visible = $derived(oneAtATime ? shown.filter((entry) => entry === current) : shown);
+	// Until both the sessions and their cards came, the first entry may still change.
+	const isListed = $derived(
+		!!checked?.some((machine) => machine.host === null && (machine.spaces.length > 0 || !!machine.error)),
+	);
 	const local = $derived(machines.find((machine) => machine.host === null));
 	const notices = $derived(noticesOf());
 	// Anything that shifts an entry under the pointer.
-	const layout = $derived(JSON.stringify([notices, shown.map((entry) => [entry.key, entry.gone, whyOf(entry)])]));
+	const layout = $derived(
+		JSON.stringify([moved, notices, visible.map((entry) => [entry.key, entry.gone, whyOf(entry)])]),
+	);
 	// Said only when everything was checked and nothing waits.
 	const isClear = $derived(loaded && !!local?.spaces.length && !notices.length && !hasNeeds(machines));
 	const title = $derived(count ? `Needs you · ${count}` : isClear ? 'Nothing needs you.' : 'Needs you');
+	// In Canopy's small window nothing shows while there is nothing to say.
+	const isShown = $derived(!oneAtATime || shown.length > 0 || notices.length > 0 || asked > 0);
+
+	// A request for the queue starts at the first entry again.
+	$effect.pre(() => {
+		if (asked) {
+			// Pinned here: where the first entry already shows, nothing else changes.
+			untrack(() => {
+				letGo();
+				selected = isListed ? (shown[0]?.key ?? null) : null;
+			});
+		}
+	});
+
+	// Stays on the shown entry while others come and go around it.
+	$effect.pre(() => {
+		if (isListed && current) {
+			selected = current.key;
+		}
+	});
+
+	// An entry shows from its top, where what is asked for stands.
+	$effect(() => {
+		void currentKey;
+		if (oneAtATime && list) {
+			list.scrollTop = 0;
+		}
+	});
+
+	$effect.pre(() => {
+		void position;
+		void shown.length;
+		untrack(rescueStepFocus);
+	});
 
 	$effect.pre(() => {
 		void layout;
@@ -99,7 +161,8 @@
 			problem && `Couldn’t check for permissions and questions. ${problem}`,
 			local?.error && `Couldn’t list sessions. ${local.error}`,
 			silent.length && `No answer from ${silent.join(', ')}. Something may wait there.`,
-			unclear && 'Some sessions stand still without saying why. See the list below.',
+			unclear &&
+				`Some sessions stand still without saying why. ${oneAtATime ? 'Open Sessions to see them.' : 'See the list below.'}`,
 		].filter((line): line is string => Boolean(line));
 	}
 
@@ -130,8 +193,34 @@
 			!active || active === document.body || active.closest<HTMLElement>('[data-key]')?.dataset['key'] === focusedKey;
 		focusedKey = null;
 		if (isLost) {
-			void tick().then(() => heading?.focus());
+			void tick().then(takeFocus);
 		}
+	}
+
+	function takeFocus() {
+		if (heading?.isConnected) {
+			heading.focus();
+		} else {
+			onfocuslost?.();
+		}
+	}
+
+	// A previous or next button that stops working or leaves takes the focus with it.
+	function rescueStepFocus() {
+		const button = document.activeElement;
+		if (!(button instanceof HTMLButtonElement) || !button.classList.contains('step')) {
+			return;
+		}
+		if (!heading?.closest('section')?.contains(button)) {
+			return;
+		}
+		void tick().then(() => {
+			const isStranded = !button.isConnected || button.disabled;
+			const active = document.activeElement;
+			if (isStranded && (active === button || active === document.body)) {
+				takeFocus();
+			}
+		});
 	}
 
 	async function refresh() {
@@ -229,8 +318,20 @@
 		}
 	}
 
+	// Previous and next. Leaving an entry ends the hold on its place.
+	function step(by: number) {
+		const next = shown[position + by];
+		if (!next) {
+			return;
+		}
+		letGo();
+		focusedKey = null;
+		selected = next.key;
+	}
+
 	function hold(key: string) {
 		window.clearTimeout(releaseTimer);
+		selected = key;
 		typingKey = key;
 		holding = true;
 	}
@@ -243,6 +344,7 @@
 
 	function focusIn(event: FocusEvent, key: string) {
 		focusedKey = key;
+		selected = key;
 		if (event.target instanceof HTMLTextAreaElement) {
 			hold(key);
 		} else if (typingKey === key) {
@@ -294,67 +396,89 @@
 	});
 </script>
 
-<section aria-label="Needs you">
-	<h2 bind:this={heading} tabindex="-1">{title}</h2>
-	{#each notices as notice (notice)}
-		<p class="problem" role="alert">{notice}</p>
-	{/each}
-	<ul bind:this={list} onclickcapture={stopEarlyClick}>
-		{#each shown as entry (entry.key)}
-			<li
-				data-key={entry.key}
-				onfocusin={(event) => focusIn(event, entry.key)}
-				onfocusout={(event) => focusOut(event, entry.key)}
-				oninput={() => hold(entry.key)}
-				class:gone={entry.gone}
-			>
-				<header>
-					<strong>{kindLabel(entry)}</strong>
-					<span class="where">{[entry.workspace, entry.project, entry.title].filter(Boolean).join(' / ')}</span>
-					<span>{duration(Date.now() - entry.since)}</span>
-				</header>
-				{#if entry.gone}
-					<p>No longer listed</p>
-				{/if}
-				{#if entry.type === 'card'}
-					<ToolBodyAskUser
-						args={{ questions: entry.card.questions }}
-						result={undefined}
-						hasResult={false}
-						callId={entry.card.call_id}
-						respond={(answers) => decide(entry, answers)}
-					/>
-				{:else if takesMessage(entry)}
-					{@const draftKey = targetKey(entry.target)}
-					<p class="why">{entry.need.why}</p>
-					<textarea
-						rows="2"
-						aria-label="Message to {entry.title}"
-						placeholder="Message this session… (Shift+Enter for a new line)"
-						bind:value={drafts[draftKey]}
-						readonly={entry.gone || sending[entry.key]}
-						onkeydown={(event) => {
-							if (event.key === 'Enter' && !event.shiftKey) {
-								event.preventDefault();
-								void send(entry);
-							}
-						}}
-					></textarea>
-					{#if !entry.gone}
-						<button
-							type="button"
-							class="send"
-							disabled={sending[entry.key] || !drafts[draftKey]?.trim()}
-							onclick={() => void send(entry)}>Send</button
-						>
-					{/if}
-				{:else}
-					<p>Answer it in the session’s own chat.</p>
-				{/if}
-			</li>
+{#if isShown}
+	<section aria-label="Needs you" class:compact={oneAtATime}>
+		<div class="top">
+			<h2 bind:this={heading} tabindex="-1">{title}</h2>
+			{#if oneAtATime && shown.length > 1}
+				<button
+					type="button"
+					class="step"
+					aria-label="Previous request"
+					disabled={position === 0}
+					onclick={() => step(-1)}>‹</button
+				>
+				<span class="count">{position + 1} / {shown.length}</span>
+				<button
+					type="button"
+					class="step"
+					aria-label="Next request"
+					disabled={position === shown.length - 1}
+					onclick={() => step(1)}>›</button
+				>
+			{/if}
+		</div>
+		{#each notices as notice (notice)}
+			<p class="problem" role="alert">{notice}</p>
 		{/each}
-	</ul>
-</section>
+		<ul bind:this={list} onclickcapture={stopEarlyClick}>
+			{#each shown as entry (entry.key)}
+				<li
+					data-key={entry.key}
+					onfocusin={(event) => focusIn(event, entry.key)}
+					onfocusout={(event) => focusOut(event, entry.key)}
+					oninput={() => hold(entry.key)}
+					class:gone={entry.gone}
+					hidden={oneAtATime && entry !== current}
+				>
+					<header>
+						<strong>{kindLabel(entry)}</strong>
+						<span class="where">{[entry.workspace, entry.project, entry.title].filter(Boolean).join(' / ')}</span>
+						<span>{duration(Date.now() - entry.since)}</span>
+					</header>
+					{#if entry.gone}
+						<p>No longer listed</p>
+					{/if}
+					{#if entry.type === 'card'}
+						<ToolBodyAskUser
+							args={{ questions: entry.card.questions }}
+							result={undefined}
+							hasResult={false}
+							callId={entry.card.call_id}
+							respond={(answers) => decide(entry, answers)}
+						/>
+					{:else if takesMessage(entry)}
+						{@const draftKey = targetKey(entry.target)}
+						<p class="why">{entry.need.why}</p>
+						<textarea
+							rows="2"
+							aria-label="Message to {entry.title}"
+							placeholder="Message this session… (Shift+Enter for a new line)"
+							bind:value={drafts[draftKey]}
+							readonly={entry.gone || sending[entry.key]}
+							onkeydown={(event) => {
+								if (event.key === 'Enter' && !event.shiftKey) {
+									event.preventDefault();
+									void send(entry);
+								}
+							}}
+						></textarea>
+						{#if !entry.gone}
+							<button
+								type="button"
+								class="send"
+								disabled={sending[entry.key] || !drafts[draftKey]?.trim()}
+								onclick={() => void send(entry)}>Send</button
+							>
+						{/if}
+					{:else}
+						<p>Answer it in the session’s own chat.</p>
+					{/if}
+				</li>
+			{/each}
+		</ul>
+	</section>
+{/if}
 
 <style>
 	/* At most half the page, so the session list stays usable. */
@@ -365,9 +489,42 @@
 		max-height: 50%;
 		overflow-wrap: anywhere;
 	}
-	h2 {
+	/* Tall enough for the buttons, so that their arrival moves nothing. */
+	.top {
+		display: flex;
+		align-items: center;
+		gap: var(--m-space-2);
+		min-height: 25px;
 		margin: var(--m-space-2) 0;
+	}
+	h2 {
+		flex: 1;
+		margin: 0;
 		font-size: var(--m-text-md);
+	}
+	.step {
+		width: 25px;
+		height: 25px;
+		padding: 0;
+		font: inherit;
+		font-size: 18px;
+		line-height: 1;
+		color: var(--m-fg);
+		background: transparent;
+		border: 1px solid #484b53;
+		border-radius: 999px;
+		cursor: pointer;
+	}
+	.step:disabled {
+		opacity: 0.55;
+		cursor: default;
+	}
+	.count {
+		font:
+			12px/1.5 RookMono,
+			monospace;
+		letter-spacing: normal;
+		color: #cbd3e1;
 	}
 	p {
 		margin: 0;
@@ -393,6 +550,33 @@
 		padding: var(--m-space-2);
 		border: 1px solid var(--m-border);
 		border-radius: var(--m-radius-md);
+	}
+	li[hidden] {
+		display: none;
+	}
+	/* Canopy's small window. */
+	.compact {
+		flex: 0 1 auto;
+		min-height: 0;
+		max-height: 380px;
+		padding: 12px 16px;
+		font-size: 13px;
+		background: #08090d;
+		border: 1px solid #41434b;
+		border-radius: 20px;
+	}
+	.compact .top {
+		margin: 0 0 var(--m-space-2);
+	}
+	.compact h2 {
+		font-size: 13px;
+	}
+	.compact ul {
+		scrollbar-width: thin;
+	}
+	.compact li {
+		padding: 0;
+		border: none;
 	}
 	/* What left offers no answer, but keeps what was typed. */
 	.gone :global(.ask-options),

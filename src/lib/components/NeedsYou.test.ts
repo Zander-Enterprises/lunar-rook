@@ -98,8 +98,10 @@ async function wait(ms = 0) {
 	flushSync();
 }
 
-async function show(listing: Machine[]) {
-	app = mount(NeedsYou, { target, props: { machines: listing } });
+type Props = { oneAtATime?: boolean; asked?: number; onfocuslost?: () => void };
+
+async function show(listing: Machine[], props: Props = {}) {
+	app = mount(NeedsYou, { target, props: { machines: listing, ...props } });
 	flushSync();
 	await wait();
 }
@@ -534,4 +536,343 @@ test('a card whose answer failed while another was typed in can still be answere
 	pointerClick(option());
 	await wait();
 	expect(decisions()).toHaveLength(2);
+});
+
+// Canopy's small window shows one entry at a time.
+const one = { oneAtATime: true };
+const onScreen = () =>
+	[...target.querySelectorAll('li:not([hidden]) .where')].map((where) => where.textContent?.split(' / ').at(-1));
+const shownOption = () => target.querySelector<HTMLButtonElement>('li:not([hidden]) .ask-option')!;
+const shownBox = () => target.querySelector<HTMLTextAreaElement>('li:not([hidden]) textarea')!;
+const count = () => target.querySelector('.count')?.textContent;
+const stepButton = (name: 'Previous' | 'Next') =>
+	target.querySelector<HTMLButtonElement>(`[aria-label="${name} request"]`)!;
+async function step(name: 'Previous' | 'Next') {
+	stepButton(name).click();
+	await wait();
+}
+const mixed = () => machines([session('stuck', 'stalled', 1), session('blocked', 'blocked', 2)], [asks]);
+
+test('both modes list the same entries in the same order', async () => {
+	answer(() => [card, later]);
+	await show(mixed());
+	const onPage = titles();
+	await unmount(app);
+	await show(mixed(), one);
+	expect(onPage).toEqual(['asks', 'asks', 'blocked', 'stuck']);
+	expect(titles()).toEqual(onPage);
+});
+
+test('shows one entry at a time with its place among those that wait', async () => {
+	answer(() => [card]);
+	await show(mixed(), one);
+	expect(onScreen()).toEqual(['asks']);
+	expect(count()).toBe('1 / 3');
+	expect(heading()).toBe('Needs you · 3');
+});
+
+test('previous and next go through the entries and stop at both ends', async () => {
+	answer(() => [card]);
+	await show(mixed(), one);
+	expect(stepButton('Previous').disabled).toBe(true);
+	await step('Next');
+	expect(onScreen()).toEqual(['blocked']);
+	expect(count()).toBe('2 / 3');
+	expect(stepButton('Previous').disabled).toBe(false);
+	await step('Next');
+	expect(onScreen()).toEqual(['stuck']);
+	expect(stepButton('Next').disabled).toBe(true);
+	await step('Previous');
+	expect(onScreen()).toEqual(['blocked']);
+});
+
+test('a single entry has no buttons or count', async () => {
+	answer(() => [card]);
+	await show(machines([], [asks]), one);
+	expect(count()).toBeUndefined();
+	expect(stepButton('Next')).toBeNull();
+});
+
+test('the shown entry stays when a more urgent one arrives', async () => {
+	let open: CanopyCard[] = [];
+	answer(() => open);
+	await show(machines([session('blocked', 'blocked', 2)], [quiet]), one);
+	open = [card];
+	await notice();
+	expect(onScreen()).toEqual(['blocked']);
+	expect(count()).toBe('2 / 2');
+});
+
+test('the first entry shows after the shown one goes', async () => {
+	let open = [card, later];
+	answer(() => open);
+	await show(machines([session('blocked', 'blocked', 2)], [asks]), one);
+	await step('Next');
+	expect(count()).toBe('2 / 3');
+	open = [card];
+	await notice();
+	expect(onScreen()).toEqual(['asks']);
+	expect(count()).toBe('1 / 2');
+});
+
+test('a click just after the shown entry changed does nothing', async () => {
+	answer(() => [card, later]);
+	await show(machines([], [asks]), one);
+	await wait(600);
+	await step('Next');
+	pointerClick(shownOption());
+	await wait(500);
+	pointerClick(shownOption());
+	await wait();
+	expect(decisions()).toHaveLength(0);
+	await wait(100);
+	pointerClick(shownOption());
+	await wait();
+	expect(decisions().map(([request]) => request.call_id)).toEqual(['call-2']);
+});
+
+test('a keyboard click counts at once after next', async () => {
+	answer(() => [card, later]);
+	await show(machines([], [asks]), one);
+	await step('Next');
+	keyboardClick(shownOption());
+	await wait();
+	expect(decisions().map(([request]) => request.call_id)).toEqual(['call-2']);
+});
+
+test('an answer sends the decision and nothing else', async () => {
+	answer(() => [card]);
+	await show(machines([], [asks]), one);
+	await wait(600);
+	pointerClick(shownOption());
+	await wait();
+	expect(decisions()).toEqual([
+		[
+			{
+				kind: 'decide',
+				workspace: 'beta',
+				session: 'asks',
+				call_id: 'call-1',
+				answers: [{ question_id: 'q', selected: ['yes'], free_text: '' }],
+			},
+		],
+	]);
+	expect(mocks.run).not.toHaveBeenCalled();
+});
+
+test('typing holds the shown entry, which is marked when it goes', async () => {
+	let open = [card];
+	answer(() => open);
+	await show(machines([session('blocked', 'blocked', 2)], [asks]), one);
+	const box = shownBox();
+	box.focus();
+	type(box, 'the second one');
+	open = [];
+	await notice();
+	expect(onScreen()).toEqual(['asks']);
+	expect(shownBox()).toBe(box);
+	expect(target.querySelector('li:not([hidden])')!.textContent).toContain('No longer listed');
+	box.blur();
+	await wait(300);
+	expect(onScreen()).toEqual(['blocked']);
+});
+
+test('next leaves a typed entry, which keeps its text', async () => {
+	answer(() => []);
+	await show(machines([session('one', 'blocked', 1), session('two', 'blocked', 2)]), one);
+	shownBox().focus();
+	type(shownBox(), 'go on');
+	await step('Next');
+	expect(onScreen()).toEqual(['two']);
+	expect(shownBox().value).toBe('');
+	await step('Previous');
+	expect(shownBox().value).toBe('go on');
+});
+
+test('the focus goes to the heading when the shown entry leaves', async () => {
+	let open = [card];
+	answer(() => open);
+	await show(machines([session('blocked', 'blocked', 2)], [asks]), one);
+	shownOption().focus();
+	open = [];
+	await notice();
+	expect(onScreen()).toEqual(['blocked']);
+	expect(document.activeElement).toBe(target.querySelector('h2'));
+});
+
+test('focus that moved out of the queue stays there', async () => {
+	let open = [card];
+	answer(() => open);
+	await show(machines([session('blocked', 'blocked', 2)], [asks]), one);
+	const outside = document.createElement('textarea');
+	document.body.append(outside);
+	shownOption().focus();
+	outside.focus();
+	open = [];
+	await notice();
+	expect(document.activeElement).toBe(outside);
+	outside.remove();
+});
+
+test('focus that went elsewhere unnoticed is left alone', async () => {
+	let open = [card];
+	answer(() => open);
+	await show(machines([session('blocked', 'blocked', 2)], [asks]), one);
+	const outside = document.createElement('textarea');
+	document.body.append(outside);
+	shownOption().focus();
+	// A button that is disabled while focused names no next element.
+	shownOption().dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+	const active = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(outside);
+	const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+	open = [];
+	await notice();
+	expect(focus).not.toHaveBeenCalled();
+	focus.mockRestore();
+	active.mockRestore();
+	outside.remove();
+});
+
+test('shows nothing while nothing waits, unless asked', async () => {
+	answer(() => []);
+	await show(machines([]), one);
+	expect(target.querySelector('section')).toBeNull();
+	await unmount(app);
+	await show(machines([]), { oneAtATime: true, asked: 1 });
+	expect(heading()).toBe('Nothing needs you.');
+});
+
+test('shows a problem when no entry waits', async () => {
+	answer(() => [], undefined, ['beta']);
+	await show(machines([]), one);
+	expect(target.querySelector('[role="alert"]')?.textContent).toContain('No answer from beta');
+});
+
+test('the scroll returns to the top with another entry, and only then', async () => {
+	let open = [card, later];
+	answer(
+		() => open,
+		async () => (open = [later]),
+	);
+	await show(machines([], [asks]), one);
+	const list = target.querySelector('ul')!;
+	list.scrollTop = 200;
+	await notice();
+	expect(list.scrollTop).toBe(200);
+	await step('Next');
+	expect(list.scrollTop).toBe(0);
+	await step('Previous');
+	list.scrollTop = 200;
+	await wait(600);
+	pointerClick(shownOption());
+	await wait();
+	expect(count()).toBeUndefined();
+	expect(list.scrollTop).toBe(0);
+});
+
+test('says to open Sessions about a session that gives no reason', async () => {
+	answer(() => []);
+	await show(machines([session('older', null)]), one);
+	expect(target.textContent).toContain('Open Sessions to see them.');
+	expect(target.textContent).not.toContain('See the list below.');
+});
+
+test('a notice line that appears holds clicks back', async () => {
+	let unanswered: string[] = [];
+	mocks.permissions.mockImplementation((request: CanopyRequest) =>
+		Promise.resolve(request.kind === 'list' ? { cards: [card], unanswered } : {}),
+	);
+	await show(machines([], [asks]), one);
+	await wait(600);
+	unanswered = ['alpha'];
+	await notice();
+	pointerClick(shownOption());
+	await wait();
+	expect(decisions()).toHaveLength(0);
+	await wait(600);
+	pointerClick(shownOption());
+	await wait();
+	expect(decisions()).toHaveLength(1);
+});
+
+test('a failed typed answer keeps its words and can be sent again, one at a time', async () => {
+	let works = false;
+	answer(
+		() => [card],
+		() => (works ? Promise.resolve() : Promise.reject(new Error('no reply'))),
+	);
+	await show(machines([], [asks]), one);
+	const box = shownBox();
+	type(box, 'a long answer');
+	press(box, 'Enter');
+	await wait();
+	expect(shownBox()).toBe(box);
+	expect(box.value).toBe('a long answer');
+	expect(box.disabled).toBe(false);
+	works = true;
+	press(box, 'Enter');
+	await wait();
+	expect(decisions()).toHaveLength(2);
+});
+
+test('one entry is not answered twice, nor the one that moves into view', async () => {
+	let open = [card, later];
+	const finish: (() => void)[] = [];
+	answer(
+		() => open,
+		() => new Promise((resolve) => finish.push(() => resolve({}))),
+	);
+	await show(machines([], [asks]), one);
+	await wait(600);
+	pointerClick(shownOption());
+	pointerClick(shownOption());
+	await wait();
+	expect(decisions()).toHaveLength(1);
+	open = [later];
+	finish[0]!();
+	await wait();
+	pointerClick(shownOption());
+	await wait();
+	expect(decisions()).toHaveLength(1);
+});
+
+test('a next button that stops working hands the focus to the heading', async () => {
+	answer(() => [card, later]);
+	await show(machines([], [asks]), one);
+	stepButton('Next').focus();
+	await step('Next');
+	expect(document.activeElement).toBe(target.querySelector('h2'));
+});
+
+test('a focused button that leaves hands the focus to the heading', async () => {
+	let open = [card, later];
+	answer(() => open);
+	await show(machines([], [asks]), one);
+	stepButton('Next').focus();
+	open = [card];
+	await notice();
+	expect(stepButton('Next')).toBeNull();
+	expect(document.activeElement).toBe(target.querySelector('h2'));
+});
+
+test('says where the focus was when the whole queue leaves', async () => {
+	let open = [card];
+	answer(() => open);
+	const onfocuslost = vi.fn();
+	await show(machines([], [quiet]), { oneAtATime: true, onfocuslost });
+	shownOption().focus();
+	open = [];
+	await notice();
+	expect(target.querySelector('section')).toBeNull();
+	expect(onfocuslost).toHaveBeenCalledOnce();
+});
+
+test('does not ask for the focus when it was elsewhere', async () => {
+	let open = [card];
+	answer(() => open);
+	const onfocuslost = vi.fn();
+	await show(machines([], [quiet]), { oneAtATime: true, onfocuslost });
+	open = [];
+	await notice();
+	expect(onfocuslost).not.toHaveBeenCalled();
 });

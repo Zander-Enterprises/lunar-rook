@@ -556,7 +556,8 @@ fn push_or_merge_user<'a>(out: &mut Vec<Message<'a>>, mut blocks: Vec<Block<'a>>
 	}
 }
 
-/// A message of Rook's own (`add_to_chat`) can open a chat or follow an answer.
+/// A message of Rook's own can follow an answer, and a chat saved by an earlier
+/// version can open with one (a goal's news, ADR 0189).
 /// Anthropic wants a user message first, and no two of one role in a row.
 fn push_assistant<'a>(out: &mut Vec<Message<'a>>, mut blocks: Vec<Block<'a>>) {
 	if out.is_empty() {

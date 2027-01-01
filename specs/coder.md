@@ -241,8 +241,11 @@ keeps the choice local even when project workspaces run over SSH.
 The popup picks it up on the next turn. Project chats and follow-ups
 sent to another session use their own settings.
 
-Canopy shows every open card of live local sessions, workers included, above
-the composer: host commands, outside writes, agent files, cloud and folder
+Canopy shows above the composer what needs the owner in the open local
+workspaces, one entry at a time, in the order of the Sessions page
+([ADR 0207](decisions/0207-canopy-shows-the-queue.md)). "What needs me?" shows
+it without asking a model. Open cards are among them, workers' included: host
+commands, outside writes, agent files, cloud and folder
 consent, Claude Code permissions and agents' questions. Each card has the
 options and text field the IDE gives it, and an answer is the same as one given
 in the IDE. See [ADR 0171](decisions/0171-canopy-answers-every-request.md).
@@ -267,8 +270,8 @@ sessions. Closing an issue needs the owner's yes, as stopping a session does. Se
 [ADR 0199](decisions/0199-canopy-and-the-board.md).
 
 It also sets a session's goal when the owner asks, and shows each goal and its
-state. A goal that ends as blocked or stuck on an open workspace is told once in
-its chat, without a model turn and after any running one. See
+state. A goal that ends as blocked or stuck shows in the queue above; Canopy's
+chat gets no message about it. See
 [ADR 0189](decisions/0189-canopy-goals.md).
 
 Canopy alone has the tool `look_at_screen` and a Look button. Each look asks

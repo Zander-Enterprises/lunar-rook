@@ -429,7 +429,7 @@ export const ipc = {
 		model: () => local<CoderModelSettings>('rook_popup_model'),
 		run: (host: string | null, action: RookAction) => local<RookWorkspace[]>('rook_assistant', { host, action }),
 		/** Starts `rook-sessions-changed` events; the number ends them. */
-		watch: () => local<number>('rook_watch'),
+		watch: (localOnly: boolean) => local<number>('rook_watch', { localOnly }),
 		unwatch: (view: number) => local<void>('rook_unwatch', { view }),
 	},
 	/** Microphone and local speech recognition; desktop-local (the mic

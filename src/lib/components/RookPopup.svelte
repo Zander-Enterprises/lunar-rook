@@ -6,10 +6,10 @@
 	import { ipc } from '../ipc';
 	import { subscribe } from '../transport';
 	import { formatError } from '../protocol';
-	import { sessionRequest, type SessionRequest } from '../rook-assistant';
+	import { needsRequest, sessionRequest, type SessionRequest } from '../rook-assistant';
 	import { lookRequest } from '../canopy-look';
 	import { dictation, mergeWords } from '../dictation.svelte';
-	import CanopyPermissions from './CanopyPermissions.svelte';
+	import CanopyQueue from './CanopyQueue.svelte';
 	import RookAssistant from './RookAssistant.svelte';
 	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
 	import MicIcon from './icons/MicIcon.svelte';
@@ -29,6 +29,10 @@
 	let request = $state<SessionRequest | null>(null);
 	let open = $state(false);
 	let ready = $state(false);
+	// Counts the times the owner asked what needs them, since the last other message.
+	let asked = $state(0);
+	// Counts the height changes of what shares the column with the queue.
+	let moved = $state(0);
 	let error = $state('');
 	const voicePhase = $derived(dictation.phaseFor('popup'));
 	const recording = $derived(voicePhase === 'recording');
@@ -58,9 +62,28 @@
 		});
 	});
 
+	// On everything around the queue, so that a click can't land on a button
+	// that just moved under the pointer.
+	function watchHeight(node: Element) {
+		let height: number | undefined;
+		const observer = new ResizeObserver(() => {
+			const next = node.getBoundingClientRect().height;
+			if (next !== height) {
+				height = next;
+				moved += 1;
+			}
+		});
+		observer.observe(node);
+		return () => {
+			observer.disconnect();
+			moved += 1;
+		};
+	}
+
 	async function back() {
 		sessions = false;
 		request = null;
+		asked = 0;
 		await tick();
 		input?.focus();
 	}
@@ -70,6 +93,7 @@
 			dictation.stopListening('popup');
 			sessions = false;
 			request = null;
+			asked = 0;
 		}
 		await ipc.assistant.visible(visible);
 		if (visible) {
@@ -179,6 +203,13 @@
 			return;
 		}
 		error = '';
+		// Answered here. Nothing of the queue reaches a model.
+		if (needsRequest(coder.draft)) {
+			coder.draft = '';
+			asked += 1;
+			return;
+		}
+		asked = 0;
 		request = sessionRequest(coder.draft);
 		if (request) {
 			sessions = true;
@@ -241,7 +272,13 @@
 		</div>
 	{:else}
 		{#if ready && !folded}
-			<div class="thread" class:empty={rows.length === 0 && !coder.busy} bind:this={transcript} aria-live="polite">
+			<div
+				class="thread"
+				class:empty={rows.length === 0 && !coder.busy}
+				bind:this={transcript}
+				aria-live="polite"
+				{@attach watchHeight}
+			>
 				{#each rows as row (row.id)}
 					{#if row.kind === 'user' || (row.kind === 'assistant' && row.text) || row.kind === 'error'}
 						<p class="message" class:mine={row.kind === 'user'} class:problem={row.kind === 'error'}>{row.text}</p>
@@ -257,14 +294,14 @@
 			</div>
 		{/if}
 		{#if error}
-			<div class="alert panel" role="alert">
+			<div class="alert panel" role="alert" {@attach watchHeight}>
 				{error}<button title="Dismiss" aria-label="Dismiss" onclick={() => (error = '')}><CloseIcon /></button>
 			</div>
 		{/if}
 		{#if open}
-			<CanopyPermissions />
+			<CanopyQueue {asked} {moved} onfocuslost={() => input?.focus()} />
 		{/if}
-		<div class="bar" class:recording class:busy={coder.busy || converting}>
+		<div class="bar" class:recording class:busy={coder.busy || converting} {@attach watchHeight}>
 			<div class="orbit" role="presentation" onpointerdown={drag} title="Drag anywhere here to move Canopy">
 				<svg width="68" height="46" viewBox="0 0 146 91" aria-hidden="true">
 					<defs>

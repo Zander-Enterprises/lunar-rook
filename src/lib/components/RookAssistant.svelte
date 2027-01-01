@@ -5,14 +5,11 @@
 	import { dictation, mergeWords } from '../dictation.svelte';
 	import { ipc } from '../ipc';
 	import { formatError } from '../protocol';
-	import { subscribe } from '../transport';
 	import { workspace } from '../state.svelte';
 	import {
 		callLabel,
 		duration,
 		findSessions,
-		hostReloader,
-		needsRetry,
 		stalledFor,
 		stateOf,
 		status,
@@ -21,6 +18,7 @@
 		type Target,
 		type SessionRequest,
 	} from '../rook-assistant';
+	import { sessionListing } from '../session-listing.svelte';
 	import type { RookDigest } from '../../../crates/moon-protocol/bindings/RookDigest';
 	import RefreshIcon from './icons/RefreshIcon.svelte';
 	import MicIcon from './icons/MicIcon.svelte';
@@ -39,10 +37,10 @@
 		onload?: (machines: Machine[]) => void;
 	} = $props();
 
-	const RETRY_MS = 5000;
+	const listing = sessionListing({ isLocalOnly: () => page, blocked: () => recording });
+	const machines = $derived(listing.machines);
+	const refreshing = $derived(listing.refreshing);
 
-	let machines = $state<Machine[]>([]);
-	let refreshing = $state(false);
 	let search = $state('');
 	let runningOnly = $state(false);
 	let selected = $state('');
@@ -83,7 +81,7 @@
 			startText = '';
 			starting = false;
 			workspace.flash('Session started');
-			await reloader.all();
+			await listing.reload();
 		} catch (err) {
 			workspace.flash(formatError(err));
 		} finally {
@@ -121,7 +119,6 @@
 	const voicePhase = $derived(dictation.phaseFor('sessions'));
 	const recording = $derived(voicePhase !== 'idle');
 	let disposed = false;
-	let retryTimer: number | undefined;
 	function isListed(target: Target): boolean {
 		return !page || (!target.space.error && !target.session.archived);
 	}
@@ -129,41 +126,9 @@
 	const running = $derived(findSessions(machines, '', true).length);
 	$effect(() => onload?.($state.snapshot(machines)));
 
-	// Loads the named hosts, plus any not listed yet.
-	async function load(changed: Set<string | null> | null) {
-		refreshing = true;
-		try {
-			const catalog = page ? [] : await ipc.workspaces.catalog();
-			const hosts = [...new Set([null, ...catalog.flatMap((m) => (m.remote ? [m.remote.host] : []))])];
-			const stale = hosts.filter((host) => !changed || changed.has(host) || !machines.some((m) => m.host === host));
-			machines = hosts.map((host) => machines.find((m) => m.host === host) ?? { host, spaces: [] });
-			await Promise.all(stale.map((host) => loadHost(host, hosts.indexOf(host))));
-		} catch (err) {
-			workspace.flash(formatError(err));
-		} finally {
-			refreshing = false;
-		}
-		window.clearTimeout(retryTimer);
-		if (!disposed && needsRetry(machines)) {
-			retryTimer = window.setTimeout(() => void reloader.changed(null), RETRY_MS);
-		}
-	}
-
-	async function loadHost(host: string | null, index: number) {
-		try {
-			const spaces = await ipc.assistant.run(host, { kind: 'list' });
-			machines[index] = { host, spaces };
-		} catch (err) {
-			machines[index] = { host, spaces: [], error: formatError(err) };
-		}
-	}
-
-	// The list reloads on change notices, and on a timer only while a list is
-	// missing. Not while hidden or recording.
-	const reloader = hostReloader(load, () => disposed || document.hidden || recording);
 	$effect(() => {
 		if (!recording) {
-			void reloader.flush();
+			void listing.flush();
 		}
 	});
 
@@ -202,36 +167,16 @@
 		coder.draft = '';
 	}
 
-	// Listen first, then subscribe, so no notice is lost. Returns what ends both.
-	async function watchSessions() {
-		const off = await subscribe('rook-sessions-changed', (host: string | null) => void reloader.changed(host));
-		try {
-			const view = await ipc.assistant.watch();
-			return () => {
-				off();
-				void ipc.assistant.unwatch(view);
-			};
-		} catch (err) {
-			off();
-			workspace.flash(formatError(err));
-			return () => {};
-		}
-	}
-
 	onMount(() => {
-		const watching = watchSessions();
-		void reloader.all().then(() => {
+		const stop = listing.watch();
+		void listing.reload().then(() => {
 			if (request && !disposed) {
 				route(request);
 			}
 		});
-		const shown = () => void reloader.flush();
-		document.addEventListener('visibilitychange', shown);
 		return () => {
 			disposed = true;
-			window.clearTimeout(retryTimer);
-			document.removeEventListener('visibilitychange', shown);
-			void watching.then((stop) => stop());
+			stop();
 			// The drafts go with this view, so nothing could receive the words.
 			if (dictation.phaseFor('sessions') !== 'idle') {
 				void dictation.cancel();
@@ -282,7 +227,7 @@
 				drafts[goalKey(target)] = '';
 			}
 			workspace.flash(kind === 'stop' ? 'Stop requested' : kind === 'goal' ? 'Goal sent' : 'Message sent');
-			await reloader.all();
+			await listing.reload();
 		} catch (err) {
 			workspace.flash(formatError(err));
 		} finally {
@@ -320,7 +265,7 @@
 			title="Refresh sessions"
 			aria-label="Refresh sessions"
 			disabled={refreshing || recording}
-			onclick={() => void reloader.all()}><RefreshIcon /></button
+			onclick={() => void listing.reload()}><RefreshIcon /></button
 		>
 	</header>
 	<input

@@ -1,11 +1,12 @@
-// What the Sessions page lists as needing the owner, and in what order (ADR 0194).
+// What needs the owner and in what order, on the Sessions page and in Canopy
+// (ADR 0194, ADR 0207).
 import type { CanopyCard } from '../../crates/moon-protocol/bindings/CanopyCard';
 import type { CanopyKind } from '../../crates/moon-protocol/bindings/CanopyKind';
 import type { RookNeed } from '../../crates/moon-protocol/bindings/RookNeed';
 import type { RookNeedKind } from '../../crates/moon-protocol/bindings/RookNeedKind';
 import { targetKey, type Machine, type Target } from './rook-assistant';
 
-export const KIND_LABELS: Record<CanopyKind, string> = {
+const KIND_LABELS: Record<CanopyKind, string> = {
 	command: 'Command',
 	write: 'File write',
 	agent_file: 'Agent file',

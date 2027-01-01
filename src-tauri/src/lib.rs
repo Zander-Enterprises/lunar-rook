@@ -580,14 +580,6 @@ pub fn run() {
 						tracing::warn!(%err, "Canopy chat notices unavailable");
 					}
 				});
-				// Canopy's chat hears of goals that stop short (ADR 0189).
-				let config_dir = config_dir.clone();
-				let catalog = move || {
-					let config_dir = config_dir.clone();
-					async move { Ok::<_, anyhow::Error>(core_app_state::load(&config_dir).await?.workspaces) }
-				};
-				let dir = resolve_workspaces_dir().map_err(|err| format!("no workspaces dir: {err}"))?;
-				tauri::async_runtime::spawn(rook_assistant::watch_goals(dir, catalog, core.coder.clone()));
 			}
 
 			// Agents open terminals through the registry they share

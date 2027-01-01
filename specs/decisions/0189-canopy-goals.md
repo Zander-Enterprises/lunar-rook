@@ -1,5 +1,7 @@
 # ADR 0189: Canopy sets goals and hears when one stops short
 
+Superseded in part by [ADR 0207](0207-canopy-shows-the-queue.md): the news of a blocked or stuck goal.
+
 Amends [ADR 0170](0170-canopy-oversees-sessions.md). Builds on [ADR 0178](0178-goals.md), [ADR 0179](0179-canopy-change-notices.md) and [ADR 0187](0187-sessions-page.md).
 
 ## Context

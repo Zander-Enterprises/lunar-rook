@@ -7,6 +7,7 @@ import {
 	stalledFor,
 	needsRetry,
 	sessionRequest,
+	needsRequest,
 	findSessions,
 	hostReloader,
 	status,
@@ -147,6 +148,29 @@ describe('typed and dictated session commands', () => {
 		expect(sessionRequest('Check session release')).toEqual({ query: 'release', running: false });
 		expect(sessionRequest('Tell Jim to call me')).toBeNull();
 		expect(sessionRequest('Show me how to build sessions')).toBeNull();
+	});
+
+	it('recognizes only the question of what needs the owner', () => {
+		for (const words of [
+			'What needs me?',
+			'what needs my attention',
+			'  Hey Rook, what needs me?  ',
+			'Rook what needs me',
+			'Hey Canopy, what needs my attention?',
+			'Canopy: what needs me!',
+		]) {
+			expect(needsRequest(words), words).toBe(true);
+		}
+		for (const words of [
+			'What needs me to restart?',
+			'Tell me what needs me',
+			'What needs doing?',
+			'Rookie, what needs me?',
+			'Hey, what needs me?',
+			'',
+		]) {
+			expect(needsRequest(words), words).toBe(false);
+		}
 	});
 
 	it('names a collapsed call by tool, count and target', () => {

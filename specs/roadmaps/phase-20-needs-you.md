@@ -1,6 +1,6 @@
 # Phase 20 — One queue for everything that needs the owner
 
-STATUS: approved by the owner on 31 December 2026. No code yet.
+STATUS: approved by the owner on 31 December 2026. A slice is built once its issue is closed.
 
 ## The problem
 
@@ -105,10 +105,10 @@ Canopy's window is small, so it shows one entry at a time, in the same order,
 with the number that wait. "What needs me?" shows the queue without asking the
 model, as "show running sessions" already does for the session list.
 
-Canopy's chat now gets a message when a goal is blocked or stuck
+Canopy's chat got a message when a goal was blocked or stuck
 ([ADR 0189](../decisions/0189-canopy-goals.md)). The queue shows the same, also
-for what stopped while Canopy was closed, which the messages miss. So the
-messages go.
+for what stopped while Canopy was closed, which the messages missed. So the
+messages went ([ADR 0207](../decisions/0207-canopy-shows-the-queue.md)).
 
 **Check:** the page and Canopy show the same entries in the same order. Opening
 the queue and answering an entry sends nothing to a model. A goal that got stuck

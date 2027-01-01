@@ -6,10 +6,8 @@ mod canopy;
 pub mod changes;
 pub mod chat;
 pub mod digest;
-mod goal_news;
 pub use canopy::{canopy, listen_canopy};
 pub use changes::listen_changes;
-pub use goal_news::watch_goals;
 
 use anyhow::{bail, ensure, Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};

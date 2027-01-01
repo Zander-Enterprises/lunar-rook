@@ -28,4 +28,4 @@ With many sessions, what waits for the owner was spread out: one card at a time 
 - A blocked or stalled scratch chat in a workspace with projects is not listed. Its cards are.
 - A question that replaces another one with the same call id, in the moment before the page reloads, could get the answer meant for the first. Permissions have ids of their own.
 - Waiting times move only when the list changes.
-- Canopy's popup keeps its single card until #125.
+- Canopy's popup shows this list one entry at a time ([ADR 0207](0207-canopy-shows-the-queue.md)).

@@ -157,7 +157,8 @@ async fn remote(ssh: crate::remote_workspace::Ssh, action: RookAction) -> anyhow
 	Ok(serde_json::from_slice(&output.stdout)?)
 }
 
-/// The one change subscription of the popup's session view.
+/// The one change subscription of a window's session list: the Sessions page,
+/// Canopy's queue or its session view.
 #[cfg(unix)]
 #[derive(Default)]
 pub struct RookWatch(std::sync::Mutex<WatchSlot>);
@@ -214,8 +215,9 @@ pub fn canopy_open(window: tauri::WebviewWindow) -> Result<(), MoonError> {
 	Ok(())
 }
 
-/// Subscribes the session view to change notices (ADR 0179), replacing any earlier
-/// subscription. Returns the number that ends it.
+/// Subscribes a session list to change notices (ADR 0179), replacing any earlier
+/// subscription. Returns the number that ends it. With `local_only` no other
+/// machine is reached over SSH (ADR 0207).
 #[cfg(unix)]
 #[tauri::command]
 pub async fn rook_watch(
@@ -223,6 +225,7 @@ pub async fn rook_watch(
 	app: tauri::AppHandle,
 	state: State<'_, AppState>,
 	watch: State<'_, RookWatch>,
+	local_only: bool,
 ) -> Result<u32, MoonError> {
 	require_owners_window(&window)?;
 	let dir = crate::resolve_workspaces_dir().map_err(MoonError::internal)?;
@@ -235,7 +238,7 @@ pub async fn rook_watch(
 		.workspaces
 		.into_iter()
 		.filter_map(|meta| meta.remote)
-		.filter(|_| popup)
+		.filter(|_| popup && !local_only)
 		.map(|target| (target.host.clone(), target))
 		.collect::<std::collections::BTreeMap<_, _>>();
 	let mut slot = watch.0.lock().map_err(|_| MoonError::internal("Watch lock poisoned"))?;

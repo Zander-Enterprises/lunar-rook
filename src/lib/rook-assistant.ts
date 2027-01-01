@@ -182,6 +182,15 @@ export function hostReloader(load: (hosts: Set<string | null> | null) => Promise
 
 export type SessionRequest = { query: string; running: boolean; message?: string };
 
+/** "What needs me?", which shows the queue without asking a model. */
+export function needsRequest(input: string): boolean {
+	const text = input
+		.trim()
+		.replace(/^(?:hey )?(?:rook|canopy)\b[,.:!]* */i, '')
+		.replace(/[.?!]+$/, '');
+	return /^what needs (?:me|my attention)$/i.test(text);
+}
+
 /** Resolve these locally before anything reaches a model. Sending a follow-up
  *  still requires pressing Send on the selected session. */
 export function sessionRequest(input: string): SessionRequest | null {

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="color-scheme" content="dark light" />
+		<meta
+			name="description"
+			content="An interactive visual concept for Rook IDE. Fictional project, in-memory interactions, no backend."
+		/>
+		<title>Atlas — Rook v3 mockup</title>
+		<link rel="stylesheet" href="style.css" />
+	</head>
+	<body>
+		<nav id="nav" aria-label="Workspace navigation"></nav>
+		<div id="workspace">
+			<aside id="sidebar" aria-label="Files and Git"></aside>
+			<div
+				id="side-resize"
+				class="resize vertical"
+				role="separator"
+				tabindex="0"
+				aria-label="Resize sidebar"
+				aria-orientation="vertical"
+				aria-valuemin="200"
+				aria-valuemax="600"
+				aria-valuenow="260"
+			></div>
+			<main id="main">
+				<section id="editor" aria-label="Code editor"></section>
+				<div
+					id="terminal-resize"
+					class="resize horizontal"
+					role="separator"
+					tabindex="0"
+					aria-label="Resize bottom panel"
+					aria-orientation="horizontal"
+					aria-valuemin="120"
+					aria-valuemax="500"
+					aria-valuenow="240"
+					hidden
+				></div>
+				<section id="bottom" aria-label="Bottom panel" hidden></section>
+			</main>
+			<div
+				id="coder-resize"
+				class="resize vertical"
+				role="separator"
+				tabindex="0"
+				aria-label="Resize agent panel"
+				aria-orientation="vertical"
+				aria-valuemin="300"
+				aria-valuemax="900"
+				aria-valuenow="440"
+			></div>
+			<aside id="coder" aria-label="Rook agent"></aside>
+			<section id="desk" aria-label="Desk notes" hidden></section>
+		</div>
+		<footer id="status" aria-label="Status and panel controls"></footer>
+		<dialog id="dialog"><div id="dialog-content"></div></dialog>
+		<div id="menu" class="menu" role="menu" hidden></div>
+		<div id="toast" role="status" hidden></div>
+		<script src="script.js"></script>
+		<script src="settings.js"></script>
+		<script src="git.js"></script>
+		<script src="voice.js"></script>
+		<script src="boot.js"></script>
+	</body>
+</html>

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="color-scheme" content="dark light" />
+		<title>Rook — agent-first workspace study</title>
+		<meta
+			name="description"
+			content="A local, fictional design study for a connected notebook inside Rook. No connection to Desk or an AI model."
+		/>
+		<link rel="stylesheet" href="style.css" />
+	</head>
+	<body>
+		<header class="review">
+			<div class="study-title">
+				<span class="study-mark">R / 01</span>
+				<div>
+					<strong>Rook — agent-first workspace</strong><span>Code, with a thinking partner. <i> / </i> Study 01</span>
+				</div>
+			</div>
+			<nav class="scenarios" aria-label="Design scenarios">
+				<button data-view="agent">01 <span>Agent workspace</span></button
+				><button data-view="review">02 <span>Review changes</span></button
+				><button data-view="chat">03 <span>Focused chat</span></button
+				><button data-view="code">04 <span>Desk beside code</span></button
+				><button data-view="desk">05 <span>Desk & sync</span></button>
+			</nav>
+			<button class="icon-button" data-action="design" aria-label="Open design notes" title="Design notes">
+				<svg viewBox="0 0 24 24">
+					<circle cx="12" cy="12" r="8" />
+					<path d="M12 11v6m0-10v1" />
+				</svg>
+			</button>
+		</header>
+		<div class="mobile-guidance">
+			A desktop workspace study. On a smaller screen, notes and connection previews are simplified; use a wider window
+			to explore the full IDE.
+		</div>
+		<div id="app" class="app"></div>
+		<footer class="review-footer">
+			<span><i class="permanent-dot"></i>Interactive concept · fictional content · no connection to Desk</span
+			><span>Agent-first. Context by choice. <i class="footer-divider">/</i> No tools or models connected.</span>
+		</footer>
+		<dialog id="dialog" aria-labelledby="dialog-title"><div id="dialog-content"></div></dialog>
+		<div id="toast" role="status" aria-live="polite"></div>
+		<script src="script.js"></script>
+	</body>
+</html>

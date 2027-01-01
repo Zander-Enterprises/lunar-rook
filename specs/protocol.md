@@ -67,6 +67,12 @@ STATUS: partial — Phase 0 ships fs operations via Tauri commands. Streams (`fs
 
 Shapes: [`crates/moon-protocol/src/review.rs`](../crates/moon-protocol/src/review.rs).
 
+### `issues.*` (ADR 0193)
+
+- `issues_list() -> IssueList` — the issues of the project folders' `origin` repositories: all open ones, and those closed in the last 30 days. Never errors for a server's sake: a repository that can't be read carries `error`, and the others have their issues. `column` comes from the issue's state and its `status/…` label, which `labels` leaves out. `chat` is always `null` for now.
+
+Shapes: [`crates/moon-protocol/src/issues.rs`](../crates/moon-protocol/src/issues.rs).
+
 ### `inbox.*` (ADR 0112)
 
 - `inbox_fetch({ watchedAuthors }) -> InboxSnapshot` — one poll of GitHub through the host's `gh`, limited to the bound folders' GitHub repositories (echoed in `repos`; empty means nothing was asked). Never errors for GitHub's sake: `status` reports a missing or logged-out `gh`, and `failures` lists the sources whose rows are absent from this snapshot.

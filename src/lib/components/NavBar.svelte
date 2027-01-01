@@ -10,6 +10,7 @@
 	import { workspace } from '../state.svelte';
 	import CodeIcon from './icons/CodeIcon.svelte';
 	import CommentIcon from './icons/CommentIcon.svelte';
+	import IssueIcon from './icons/IssueIcon.svelte';
 	import NotesIcon from './icons/NotesIcon.svelte';
 	import CoordinatorIcon from './icons/CoordinatorIcon.svelte';
 	import LocalRook from './LocalRook.svelte';
@@ -23,6 +24,7 @@
 		{ id: 'chat', label: 'Chat', Icon: CommentIcon },
 		{ id: 'notes', label: 'Notes', Icon: NotesIcon },
 		{ id: 'sessions', label: 'Sessions', Icon: CoordinatorIcon },
+		{ id: 'issues', label: 'Issues', Icon: IssueIcon },
 	];
 
 	// The chats of OpenCode are the chat screen too.

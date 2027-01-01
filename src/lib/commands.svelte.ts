@@ -439,6 +439,11 @@ export const builtInCommands: Command[] = [
 		run: () => screen.show('notes'),
 	},
 	{
+		id: 'screen.issues',
+		title: 'Screen: Issues',
+		run: () => screen.show('issues'),
+	},
+	{
 		id: 'settings.open',
 		title: 'Settings: Open',
 		run: () => coder.openSettings(),

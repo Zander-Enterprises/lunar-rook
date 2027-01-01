@@ -448,6 +448,33 @@ export type IssueDetail = {
 	comments: ConversationComment[];
 };
 
+/** One read of the workspace's issues, in board order. Mirrors
+ * `moon_protocol::issues::IssueList`. */
+export type IssueList = { repos: IssueRepo[]; issues: IssueRow[] };
+
+/** `error` says why this repository's issues are missing. */
+export type IssueRepo = { repo: string; folderPath: string; error: string | null };
+
+/** `needs_you`: a question, a permission or a finished pull request waits. */
+export type IssueColumn = 'backlog' | 'todo' | 'working' | 'needs_you' | 'done';
+
+/** The chat that works on an issue, and what it does or waits for. */
+export type IssueChat = { title: string; note: string | null };
+
+export type IssueRow = {
+	repo: string;
+	number: number;
+	title: string;
+	url: string;
+	column: IssueColumn;
+	chat: IssueChat | null;
+	labels: IssueLabel[];
+	milestone: string | null;
+	assignees: string[];
+	commentCount: number;
+	updatedAt: string;
+};
+
 /** The diff of a pull request opened without a checkout, from
  * `mergeBase` to its head. Mirrors `moon_protocol::review::PrDiff`. */
 export type PrDiff = {

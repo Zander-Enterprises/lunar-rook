@@ -18,6 +18,7 @@
 	import RemoteStatusOverlay from './lib/components/RemoteStatusOverlay.svelte';
 	import CoderColumn from './lib/components/CoderColumn.svelte';
 	import NavBar from './lib/components/NavBar.svelte';
+	import IssuesScreen from './lib/components/IssuesScreen.svelte';
 	import NotesScreen from './lib/components/NotesScreen.svelte';
 	import SessionsScreen from './lib/components/SessionsScreen.svelte';
 	import ResizeHandle from './lib/components/ResizeHandle.svelte';
@@ -555,7 +556,7 @@
 	     the middle to itself; the editor and the terminals are hidden,
 	     not unmounted, so they are as they were on the way back. -->
 	<NavBar />
-	<div class="app" inert={screen.current === 'notes' || screen.current === 'sessions'}>
+	<div class="app" inert={screen.current === 'notes' || screen.current === 'sessions' || screen.current === 'issues'}>
 		{#if workspace.sidePanelVisible}
 			<aside class="sidebar" bind:this={sidebarEl} style:width="{sidebarWidth.px}px">
 				<Sidebar onPickFolder={pickFolder} />
@@ -636,6 +637,9 @@
 	{/if}
 	{#if screen.current === 'sessions'}
 		<SessionsScreen />
+	{/if}
+	{#if screen.current === 'issues'}
+		<IssuesScreen />
 	{/if}
 	<BrowserFrames />
 	<ImageLightbox />

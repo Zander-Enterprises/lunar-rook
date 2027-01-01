@@ -23,6 +23,7 @@ pub mod focus_socket;
 pub mod fs;
 pub mod git;
 pub mod inbox;
+pub mod issues;
 pub mod local_rook;
 pub mod logs;
 pub mod lsp;

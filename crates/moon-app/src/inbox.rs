@@ -13,17 +13,22 @@ use moon_protocol::MoonError;
 
 use crate::AppCore;
 
-/// GitHub repositories of the bound project folders. Worktrees are
-/// left out: they share their project's remote.
-async fn bound_repos(app: &AppCore) -> Vec<InboxRepo> {
-	let roots: Vec<String> = app
+/// The bound project folders. Worktrees are left out: they share their
+/// project's remote.
+pub(crate) async fn project_folders(app: &AppCore) -> Vec<String> {
+	app
 		.workspaces
 		.folders()
 		.await
 		.into_iter()
 		.filter(|entry| matches!(entry.folder.origin, FolderOrigin::UserPicked))
 		.map(|entry| entry.folder.path.clone())
-		.collect();
+		.collect()
+}
+
+/// GitHub repositories of the project folders.
+async fn bound_repos(app: &AppCore) -> Vec<InboxRepo> {
+	let roots = project_folders(app).await;
 	tokio::task::spawn_blocking(move || {
 		let mut repos: Vec<InboxRepo> = Vec::new();
 		for folder_path in roots {

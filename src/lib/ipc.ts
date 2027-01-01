@@ -84,6 +84,7 @@ import type {
 	InboxPrRef,
 	InboxSnapshot,
 	IssueDetail,
+	IssueList,
 	LogEntry,
 	LogLevel,
 	LspCodeAction,
@@ -315,6 +316,9 @@ export const ipc = {
 		/** One model call; fails when the coder isn't signed in. */
 		group: (request: InboxGroupRequest) => call<InboxGrouping>('inbox_group', { request }),
 		openPr: (folderPath: string, branch: string) => call<InboxOpenedPr>('inbox_open_pr', { folderPath, branch }),
+	},
+	issues: {
+		list: () => call<IssueList>('issues_list'),
 	},
 	search: {
 		files: (options: FileSearchOptions) => call<FileSearchResult[]>('search_files', { options }),

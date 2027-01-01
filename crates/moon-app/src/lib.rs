@@ -26,6 +26,7 @@ mod fs;
 pub mod fs_watcher;
 mod graph;
 mod inbox;
+mod issues;
 mod lifecycle;
 pub mod logs;
 pub mod lsp;
@@ -110,6 +111,7 @@ impl AppCore {
 			fs,
 			graph,
 			inbox,
+			issues,
 			search,
 			editorconfig,
 			session,

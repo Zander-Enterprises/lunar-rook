@@ -3615,6 +3615,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "camino",
+ "chrono",
  "ec4rs",
  "globset",
  "grep-matcher",

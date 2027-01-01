@@ -34,6 +34,7 @@ which = { workspace = true }
 moon-gate = { workspace = true }
 url = { workspace = true }
 reqwest = { workspace = true }
+chrono = { workspace = true, features = ["serde"] }
 
 tempfile = { workspace = true }
 

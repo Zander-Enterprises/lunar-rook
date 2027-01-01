@@ -2,10 +2,10 @@
 // launches.
 //
 // To add one: name it here, give it a button in `NavBar.svelte`, and say
-// what it shows in `App.svelte` and `Sidebar.svelte`. `notes` and `sessions`
-// lie over the others.
+// what it shows in `App.svelte` and `Sidebar.svelte`. `notes`, `sessions` and
+// `issues` lie over the others.
 
-const SCREENS = ['editor', 'chat', 'opencode', 'notes', 'sessions'] as const;
+const SCREENS = ['editor', 'chat', 'opencode', 'notes', 'sessions', 'issues'] as const;
 export type ScreenId = (typeof SCREENS)[number];
 
 const KEY = 'moon-screen';

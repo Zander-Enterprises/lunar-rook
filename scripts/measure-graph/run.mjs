@@ -16,6 +16,7 @@ import { createInterface } from 'node:readline';
 import { createInterface as createPrompt } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { withoutSession } from './environment.mjs';
 import { compare, readAnswer, report, SIDES } from './score.mjs';
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -105,7 +106,7 @@ function makeData() {
 
 function environment(side) {
 	return {
-		...process.env,
+		...withoutSession(process.env),
 		XDG_DATA_HOME: appData,
 		XDG_CONFIG_HOME: join(options.out, 'config'),
 		XDG_RUNTIME_DIR: join(options.out, 'run'),
@@ -199,7 +200,7 @@ function within(promise, ms, what) {
 
 /** Sends the question and gathers the turn until it ends. */
 async function ask(rook, session, text) {
-	const seen = { replies: [], tokens: 0, uncached: 0 };
+	const seen = { replies: [], tokens: 0, uncached: 0, commands: 0 };
 	const turn = new Promise((resolve, reject) => {
 		rook.onEvent = (channel, payload) => {
 			if (channel !== 'coder:event' || payload.session_id !== session) {
@@ -212,6 +213,8 @@ async function ask(rook, session, text) {
 				// Rook also sends estimates of its own, which count nothing.
 				seen.tokens += event.total_tokens;
 				seen.uncached += event.total_tokens - event.cache_read_tokens;
+			} else if (event.kind === 'tool_call' && event.name === 'bash') {
+				seen.commands += 1;
 			} else if (event.kind === 'tool_call' && event.name === 'ask_user') {
 				reject(new Error('it asked the user something'));
 			} else if (event.kind === 'error' || event.kind === 'aborted') {
@@ -269,9 +272,19 @@ async function measure({ question, side, name, workspace }) {
 /** A run that fails is a result too, and is kept. */
 async function measured(run) {
 	const about = { question: run.question.id, side: run.side };
-	const nothing = { tokens: 0, uncached: 0, seconds: 0, reads: 0, searches: 0, lookups: 0, missing: [], wrong: [] };
+	const nothing = {
+		tokens: 0,
+		uncached: 0,
+		seconds: 0,
+		reads: 0,
+		searches: 0,
+		commands: 0,
+		lookups: 0,
+		missing: [],
+		wrong: [],
+	};
 	try {
-		const { counts, replies, tokens, uncached, seconds } = await measure(run);
+		const { counts, replies, tokens, uncached, seconds, commands } = await measure(run);
 		const lookups = counts.answered + counts.empty + counts.failed;
 		if (run.side === 'without' && lookups > 0) {
 			throw new Error('it used the graph that was to be hidden');
@@ -279,7 +292,7 @@ async function measured(run) {
 		const answer = readAnswer(replies.at(-1) ?? '');
 		const { missing, wrong } = compare(answer ?? [], run.question.answer);
 		const isCorrect = answer !== null && missing.length === 0 && wrong.length === 0;
-		const numbers = { tokens, uncached, seconds, reads: counts.reads, searches: counts.searches, lookups };
+		const numbers = { tokens, uncached, seconds, reads: counts.reads, searches: counts.searches, commands, lookups };
 		return { ...about, ...numbers, failure: null, isCorrect, missing, wrong, answer };
 	} catch (err) {
 		return { ...about, ...nothing, failure: err.message, isCorrect: false, answer: null };

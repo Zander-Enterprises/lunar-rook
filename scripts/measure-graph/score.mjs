@@ -8,6 +8,7 @@ const MEASURES = [
 	['seconds', 'Seconds'],
 	['reads', 'Files read'],
 	['searches', 'Searches'],
+	['commands', 'Shell commands'],
 	['lookups', 'Graph lookups'],
 ];
 
@@ -49,6 +50,9 @@ function spread(runs, measure) {
 	return `${shown(median(numbers))} (${shown(Math.min(...numbers))} to ${shown(Math.max(...numbers))})`;
 }
 
+/** Medians closer than this part of each other count as the same. */
+const TOO_CLOSE = 0.01;
+
 /** In how many questions the graph's side had the lower median. */
 export function wins(runs, measure) {
 	const count = { fewer: 0, more: 0, same: 0 };
@@ -62,12 +66,16 @@ export function wins(runs, measure) {
 			continue;
 		}
 		const difference = median(graph) - median(none);
-		count[difference < 0 ? 'fewer' : difference > 0 ? 'more' : 'same'] += 1;
+		if (Math.abs(difference) <= median(none) * TOO_CLOSE) {
+			count.same += 1;
+			continue;
+		}
+		count[difference < 0 ? 'fewer' : 'more'] += 1;
 	}
 	return count;
 }
 
-/** One plain sentence. A few questions more or less can be chance. */
+/** The result in plain words. A few questions more or less can be chance. */
 export function verdict(runs) {
 	const tokens = wins(runs, 'uncached');
 	const compared = tokens.fewer + tokens.more + tokens.same;
@@ -75,15 +83,16 @@ export function verdict(runs) {
 	if (compared < 5) {
 		return 'Too few questions were compared to say whether the graph helps.';
 	}
-	const correctness = `Correct answers: ${graph} with the graph, ${none} without.`;
-	if (tokens.fewer >= compared * 0.8) {
-		const isWorse = graph < none ? ' It saved tokens at the price of correct answers.' : '';
-		return `The graph saved tokens in ${tokens.fewer} of ${compared} questions. ${correctness}${isWorse}`;
+	const all = wins(runs, 'tokens');
+	const isWorse = graph < none ? ' The graph gave fewer correct answers.' : '';
+	const details = `Correct answers: ${graph} with the graph, ${none} without.${isWorse} With cache reads it used fewer tokens in ${all.fewer} questions and more in ${all.more}.`;
+	if (tokens.fewer >= compared * 0.8 && all.fewer >= all.more) {
+		return `The graph saved tokens, not counting cache reads, in ${tokens.fewer} of ${compared} questions. ${details}`;
 	}
 	if (tokens.more >= compared * 0.8) {
-		return `The graph does not help: it cost more tokens in ${tokens.more} of ${compared} questions. ${correctness}`;
+		return `The graph does not help: it cost more tokens, not counting cache reads, in ${tokens.more} of ${compared} questions. ${details}`;
 	}
-	return `The graph shows no clear saving: fewer tokens in ${tokens.fewer} of ${compared} questions, more in ${tokens.more}. ${correctness}`;
+	return `The graph shows no clear saving: not counting cache reads, fewer tokens in ${tokens.fewer} of ${compared} questions, more in ${tokens.more}, about the same in ${tokens.same}. ${details}`;
 }
 
 function outcome(run) {
@@ -118,10 +127,12 @@ export function report(runs, about) {
 		row('Correct', ...bySide.map((side) => `${side.filter((run) => run.isCorrect).length} of ${side.length}`)),
 		...MEASURES.map(([measure, label]) => row(label, ...finished.map((side) => spread(side, measure)))),
 		'',
+		'Files read and searches leave out what shell commands read and searched. Shell commands leave out those of sub-agents.',
+		'',
 		'## Every run',
 		'',
-		row('Question', 'Side', 'Tokens without cache reads', 'Seconds', 'Read', 'Lookups', 'Outcome'),
-		row('---', '---', '---', '---', '---', '---', '---'),
+		row('Question', 'Side', 'Tokens without cache reads', 'Seconds', 'Read', 'Commands', 'Lookups', 'Outcome'),
+		row('---', '---', '---', '---', '---', '---', '---', '---'),
 		...runs.map((run) =>
 			row(
 				run.question,
@@ -129,6 +140,7 @@ export function report(runs, about) {
 				shown(run.uncached),
 				shown(run.seconds),
 				run.reads,
+				run.commands,
 				run.lookups,
 				outcome(run).replaceAll('|', '\\|').replaceAll('\n', ' '),
 			),

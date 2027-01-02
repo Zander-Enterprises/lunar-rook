@@ -1,6 +1,6 @@
 # ADR 0194: One list of everything that needs the owner
 
-Extends [ADR 0187](0187-sessions-page.md). Answers cards as in [ADR 0171](0171-canopy-answers-every-request.md). What Canopy's model is told is extended by [ADR 0208](0208-canopy-finds-what-needs-the-owner.md).
+Extends [ADR 0187](0187-sessions-page.md). Answers cards as in [ADR 0171](0171-canopy-answers-every-request.md). What Canopy's model is told is extended by [ADR 0208](0208-canopy-finds-what-needs-the-owner.md). Extended by [ADR 0210](0210-setting-a-stalled-chat-aside.md): a stall can be set aside.
 
 ## Context
 
@@ -23,7 +23,7 @@ With many sessions, what waits for the owner was spread out: one card at a time 
 
 ## Limits
 
-- Stalled sessions of the last 7 days show until they go on or are archived; setting one aside is #127.
+- Stalled sessions of the last 7 days show until they go on, are archived or are set aside ([ADR 0210](0210-setting-a-stalled-chat-aside.md)).
 - A session that was last written more than 7 days ago and is not open is not read, so its blocked goal does not show.
 - A blocked or stalled scratch chat in a workspace with projects is not listed. Its cards are.
 - A question that replaces another one with the same call id, in the moment before the page reloads, could get the answer meant for the first. Permissions have ids of their own.

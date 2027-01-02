@@ -34,6 +34,8 @@ struct Signals {
 	is_cut_off: bool,
 	/// The chat's file was written a moment ago.
 	is_fresh: bool,
+	/// The owner set the chat aside, and it was not written to since.
+	is_set_aside: bool,
 }
 
 // The first that holds says it.
@@ -94,6 +96,8 @@ fn need_of(state: RookState, signals: &Signals, halt: &Halt) -> Option<RookNeed>
 				.map(|goal| crate::overseer::cut(&goal.note, WHY_CHARS))
 				.unwrap_or_default(),
 		}),
+		// Only a stall can be set aside. A card or a blocked goal always shows.
+		RookState::Stalled if signals.is_set_aside => None,
 		RookState::Stalled => Some(RookNeed {
 			kind: RookNeedKind::Stalled,
 			since_ms: halt.stalled_since_ms.unwrap_or(halt.written_at_ms),
@@ -233,6 +237,7 @@ impl CoderHandle {
 			has_failed: chat.last_error,
 			is_cut_off: chat.interrupted,
 			is_fresh: now - chat.updated_at_ms < BETWEEN_TURNS_MS,
+			is_set_aside: chat.set_aside,
 			..Signals::default()
 		};
 		let mut goal = past.goal.clone();
@@ -268,6 +273,7 @@ impl CoderHandle {
 			id: chat.id.clone(),
 			state,
 			need,
+			set_aside: state == RookState::Stalled && signals.is_set_aside,
 			goal: goal.map(goal_of),
 			waiting_for: waiting_for
 				.iter()
@@ -437,6 +443,26 @@ mod tests {
 				"A goal is active, but nothing is at work on it."
 			)
 		);
+	}
+
+	#[test]
+	fn a_stall_that_was_set_aside_needs_nothing() {
+		let set_aside = |s: &mut Signals| (s.has_failed, s.is_set_aside) = (true, true);
+		assert_eq!(state(set_aside), RookState::Stalled);
+		assert_eq!(need(set_aside, Halt::default()), None);
+		// Written to again, its mark no longer holds.
+		assert!(need(|s| s.has_failed = true, Halt::default()).is_some());
+	}
+
+	#[test]
+	fn a_card_and_a_blocked_goal_show_also_with_a_mark() {
+		let asked = need(|s| (s.has_card, s.is_set_aside) = (true, true), Halt::default());
+		assert_eq!(asked, needed(RookNeedKind::Question, 0, ""));
+		let blocked = need(
+			|s| (s.goal, s.is_set_aside) = (Some(GoalStatus::Blocked), true),
+			Halt::default(),
+		);
+		assert_eq!(blocked, needed(RookNeedKind::Blocked, 0, ""));
 	}
 
 	#[test]

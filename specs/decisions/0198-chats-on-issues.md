@@ -17,7 +17,7 @@ Starting work meant copying an issue into a chat, watching it, closing the issue
 - **The owner merges.** When the issue closes and its chat rests, the chat is archived.
 - **Todo starts by itself when the owner switches it on**, in order, up to a number they choose (2 to begin with). Backlog is never touched.
 - **A chat holds its place until its work is finished**, also while it waits for an answer, and while it works after the owner took its card back. Otherwise every chat could write a plan and make room for the next, until all of Todo waits for the owner.
-- **It rests, and says why,** while 5 or more things in the workspace need the owner (waiting and stalled chats, and finished issues that are not merged), while a plan limit lasts, and after two of its chats in a row failed or could not start.
+- **It rests, and says why,** while 5 or more things in the workspace need the owner (waiting chats, stalled ones that were not [set aside](0210-setting-a-stalled-chat-aside.md), and finished issues that are not merged), while a plan limit lasts, and after two of its chats in a row failed or could not start.
 - **An issue waits for the open ones under its "Depends on"**, as a heading or a line. The next one is taken instead.
 
 ## Rejected alternatives

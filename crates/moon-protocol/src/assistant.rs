@@ -49,6 +49,12 @@ pub enum RookAction {
 		workspace: String,
 		id: String,
 	},
+	/// Takes a stalled session out of the queue until it is written to again
+	/// (ADR 0210). Only the owner does this.
+	SetAside {
+		workspace: String,
+		id: String,
+	},
 	/// The workspace's Issues board (ADR 0199).
 	Board {
 		workspace: String,
@@ -191,6 +197,8 @@ pub struct RookFacts {
 	pub state: RookState,
 	/// Set while the chat needs the owner.
 	pub need: Option<RookNeed>,
+	/// Stalled, and the owner set it aside, so that it needs nothing.
+	pub set_aside: bool,
 	pub goal: Option<RookGoal>,
 	/// Jobs, sub-agents and workers that will bring the chat back.
 	pub waiting_for: Vec<String>,

@@ -2749,6 +2749,31 @@ export class CoderPanelState {
 		}
 	}
 
+	/** Dismiss sessions until each is written to again. They leave "Needs you"
+	 *  at once, and come back if this fails, which is thrown. */
+	async setSessionsAside(ids: readonly string[]): Promise<void> {
+		const folder = this.current;
+		const mark = (isSetAside: boolean): void => {
+			for (const row of folder.sessions ?? []) {
+				if (ids.includes(row.id)) {
+					row.set_aside = isSetAside;
+				}
+			}
+		};
+		mark(true);
+		try {
+			await ipc.coder.setAside([...ids]);
+		} catch (err) {
+			mark(false);
+			await this.refreshSessions();
+			throw err;
+		}
+		// The folder bar rolls up the same `finished` marker.
+		for (const id of ids) {
+			folder.clearSessionAttention(id);
+		}
+	}
+
 	/** Leave the open session for `next`, or for a blank one when there is
 	 *  none. The list stays on screen if the user is in it, so that they
 	 *  can go on tidying up. */
@@ -4237,7 +4262,8 @@ export class CoderPanelState {
 							return s;
 						}
 						touched = true;
-						return { ...s, updated_at_ms: now };
+						// Written to, so no longer set aside.
+						return { ...s, updated_at_ms: now, set_aside: false };
 					});
 					if (touched) {
 						next.sort((a, b) => b.updated_at_ms - a.updated_at_ms);

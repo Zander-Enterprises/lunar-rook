@@ -556,7 +556,7 @@ impl Board {
 
 	/// What every chat of the workspace is doing now.
 	pub fn see(&mut self, facts: &[RookFacts]) {
-		self.needs = facts.iter().filter(|facts| needs_owner(facts.state)).count();
+		self.needs = facts.iter().filter(|facts| facts.need.is_some()).count();
 		self.has_plan_limit = facts
 			.iter()
 			.any(|facts| facts.waiting_for.iter().any(|what| what.contains("plan limit")));
@@ -845,11 +845,6 @@ impl Board {
 		}
 		(held, finished)
 	}
-}
-
-/// The states that wait for the owner. The queue of ADR 0194 has the same rule.
-fn needs_owner(state: RookState) -> bool {
-	matches!(state, RookState::WaitingForOwner | RookState::Stalled)
 }
 
 /// Where a chat's state puts its card. A paused chat leaves it where it is.

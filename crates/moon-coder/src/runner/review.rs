@@ -45,13 +45,7 @@ impl Ledger {
 	}
 
 	async fn write(&self, path: &Utf8Path) -> Result<(), String> {
-		let text = serde_json::to_string(self).map_err(|err| err.to_string())?;
-		if let Some(dir) = path.parent() {
-			tokio::fs::create_dir_all(dir).await.map_err(|err| err.to_string())?;
-		}
-		let written = path.with_extension("json.new");
-		tokio::fs::write(&written, text).await.map_err(|err| err.to_string())?;
-		tokio::fs::rename(&written, path).await.map_err(|err| err.to_string())
+		json_file::write(path, self).await
 	}
 }
 

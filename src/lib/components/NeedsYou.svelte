@@ -12,6 +12,7 @@
 		holdPlaces,
 		kindLabel,
 		needsYou,
+		stallKey,
 		takesMessage,
 		unexplained,
 		unlisted,
@@ -56,7 +57,10 @@
 	let unanswered = $state.raw<string[]>([]);
 	let problem = $state('');
 	let drafts = $state<Record<string, string>>({});
+	// Entries with a message or a set-aside on its way.
 	let sending = $state<Record<string, boolean>>({});
+	// Stalls set aside here, until a listing no longer has them.
+	let setAsideStalls = $state.raw<ReadonlySet<string>>(new Set());
 	let holding = $state(false);
 	// The key of the entry to show one at a time.
 	let selected = $state<string | null>(null);
@@ -76,7 +80,9 @@
 	let retryTimer: number | undefined;
 	let movedAt = 0;
 
-	const live = $derived(needsYou(machines, cards, checked, seen));
+	const live = $derived(
+		needsYou(machines, cards, checked, seen).filter((entry) => !setAsideStalls.has(stallKey(entry))),
+	);
 	const shown = $derived.by(() => {
 		previous = holdPlaces(holding ? previous : [], live);
 		return previous;
@@ -101,6 +107,17 @@
 	const title = $derived(count ? `Needs you · ${count}` : isClear ? 'Nothing needs you.' : 'Needs you');
 	// In Canopy's small window nothing shows while there is nothing to say.
 	const isShown = $derived(!oneAtATime || shown.length > 0 || notices.length > 0 || asked > 0);
+
+	// Forgotten once listed without it, so that the next stall shows.
+	$effect.pre(() => {
+		const listed = new Set(needsYou(machines, []).map(stallKey));
+		untrack(() => {
+			const kept = [...setAsideStalls].filter((stall) => listed.has(stall));
+			if (kept.length < setAsideStalls.size) {
+				setAsideStalls = new Set(kept);
+			}
+		});
+	});
 
 	// A request for the queue starts at the first entry again.
 	$effect.pre(() => {
@@ -318,6 +335,33 @@
 		}
 	}
 
+	function hasDraft(entry: SessionEntry): boolean {
+		return Boolean(drafts[targetKey(entry.target)]?.trim());
+	}
+
+	// Takes a stall out of the queue until its session is written to again.
+	async function setAside(entry: SessionEntry) {
+		const { space, session } = entry.target;
+		// Unsent words would be lost with the entry.
+		if (sending[entry.key] || hasDraft(entry) || !isWaiting(entry.key)) {
+			return;
+		}
+		sending[entry.key] = true;
+		try {
+			await ipc.assistant.run(null, { kind: 'set_aside', workspace: space.id, id: session.id });
+			if (typingKey === entry.key) {
+				letGo();
+			}
+			// Not kept as gone while the owner types in another entry.
+			previous = previous.filter((held) => held.key !== entry.key);
+			setAsideStalls = new Set([...setAsideStalls, stallKey(entry)]);
+		} catch (err) {
+			workspace.flash(formatError(err));
+		} finally {
+			sending[entry.key] = false;
+		}
+	}
+
 	// Previous and next. Leaving an entry ends the hold on its place.
 	function step(by: number) {
 		const next = shown[position + by];
@@ -464,12 +508,25 @@
 							}}
 						></textarea>
 						{#if !entry.gone}
-							<button
-								type="button"
-								class="send"
-								disabled={sending[entry.key] || !drafts[draftKey]?.trim()}
-								onclick={() => void send(entry)}>Send</button
-							>
+							<div class="actions">
+								<button
+									type="button"
+									class="send"
+									disabled={sending[entry.key] || !hasDraft(entry)}
+									onclick={() => void send(entry)}>Send</button
+								>
+								{#if entry.need.kind === 'stalled'}
+									<button
+										type="button"
+										class="aside"
+										title={hasDraft(entry)
+											? 'Send or clear your message first'
+											: 'Hide until the session is written to again'}
+										disabled={sending[entry.key] || hasDraft(entry)}
+										onclick={() => void setAside(entry)}>Set aside</button
+									>
+								{/if}
+							</div>
 						{/if}
 					{:else}
 						<p>Answer it in the session’s own chat.</p>
@@ -613,17 +670,29 @@
 		border: 1px solid var(--m-border);
 		border-radius: var(--m-radius-md);
 	}
-	.send {
-		align-self: flex-start;
+	.actions {
+		display: flex;
+		gap: var(--m-space-2);
+	}
+	.send,
+	.aside {
 		padding: 4px 12px;
 		font: inherit;
-		color: var(--m-bg-1);
-		background: var(--m-fg);
-		border: none;
 		border-radius: var(--m-radius-md);
 		cursor: pointer;
 	}
-	.send:disabled {
+	.send {
+		color: var(--m-bg-1);
+		background: var(--m-fg);
+		border: none;
+	}
+	.aside {
+		color: var(--m-fg);
+		background: transparent;
+		border: 1px solid var(--m-border);
+	}
+	.send:disabled,
+	.aside:disabled {
 		opacity: 0.5;
 		cursor: default;
 	}

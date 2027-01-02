@@ -44,6 +44,11 @@ export function cardMark(workspace: string, session: string, startedAtMs: number
 	return JSON.stringify([workspace, session, startedAtMs]);
 }
 
+/** Names one stall, so that a later one of the same session shows again. */
+export function stallKey({ key, since }: Entry): string {
+	return JSON.stringify([key, since]);
+}
+
 export function kindLabel(entry: Entry): string {
 	return entry.type === 'card' ? KIND_LABELS[entry.card.kind] : NEED_LABELS[entry.need.kind];
 }
@@ -61,10 +66,10 @@ export function unlisted(machines: Machine[]): string[] {
 }
 
 /** How many listed sessions stand still without saying what they need, as those
- *  of an older Rook do. */
+ *  of an older Rook do. One that was set aside needs nothing. */
 export function unexplained(machines: Machine[]): number {
 	return localSessions(machines).filter(({ session }) => {
-		if (session.archived || session.facts?.need) {
+		if (session.archived || session.facts?.need || session.facts?.set_aside) {
 			return false;
 		}
 		const state = session.facts?.state;
@@ -157,7 +162,11 @@ export function holdPlaces(shown: Entry[], next: Entry[]): HeldEntry[] {
 	const kept = shown.map((entry) => {
 		const current = waiting.get(entry.key);
 		waiting.delete(entry.key);
-		return { ...(current ?? entry), gone: !current };
+		return held(current ?? entry, !current);
 	});
-	return [...kept, ...[...waiting.values()].map((entry) => ({ ...entry, gone: false }))];
+	return [...kept, ...[...waiting.values()].map((entry) => held(entry, false))];
+}
+
+function held(entry: Entry, gone: boolean): HeldEntry {
+	return { ...entry, gone };
 }

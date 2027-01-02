@@ -99,27 +99,6 @@ export function isDismissable(state: SessionRowState): boolean {
 	return state === 'failed' || state === 'interrupted' || state === 'finished';
 }
 
-export type SessionDismissal = { id: string; updated_at_ms: number };
-
-/** Dismissals kept at most; the oldest fall off. Sessions outlive
- *  their dismissal harmlessly (they are idle by then or resurface). */
-const MAX_DISMISSALS = 500;
-
-/** A dismissal holds until the session is written to again. */
-export function isDismissed(
-	dismissals: readonly SessionDismissal[],
-	session: { id: string; updated_at_ms: number },
-): boolean {
-	return dismissals.some((entry) => entry.id === session.id && entry.updated_at_ms >= session.updated_at_ms);
-}
-
-export function withDismissal(dismissals: readonly SessionDismissal[], session: SessionDismissal): SessionDismissal[] {
-	return [
-		...dismissals.filter((entry) => entry.id !== session.id),
-		{ id: session.id, updated_at_ms: session.updated_at_ms },
-	].slice(-MAX_DISMISSALS);
-}
-
 export type WorkerChild<T> = {
 	session: T;
 	state: SessionRowState;

@@ -7,6 +7,7 @@ import type { RookNeedKind } from '../../../crates/moon-protocol/bindings/RookNe
 import type { RookSession } from '../../../crates/moon-protocol/bindings/RookSession';
 import type { Machine } from '../rook-assistant';
 import NeedsYou from './NeedsYou.svelte';
+import { reactiveProps } from './reactiveProps.svelte';
 
 const mocks = vi.hoisted(() => ({
 	permissions: vi.fn(),
@@ -42,6 +43,7 @@ function session(id: string, kind: RookNeedKind | null, since = 0): RookSession 
 			id,
 			state: kind === 'stalled' ? 'stalled' : 'waiting_for_owner',
 			need: kind && { kind, since_ms: since, why: `${id} needs a key` },
+			set_aside: false,
 			goal: null,
 			waiting_for: [],
 			changed_at_ms: null,
@@ -875,4 +877,130 @@ test('does not ask for the focus when it was elsewhere', async () => {
 	open = [];
 	await notice();
 	expect(onfocuslost).not.toHaveBeenCalled();
+});
+
+// Setting aside (ADR 0210).
+const asides = () => [...target.querySelectorAll<HTMLButtonElement>('.aside')];
+const titleOf = (inside: HTMLElement) =>
+	inside.closest('li')!.querySelector('.where')!.textContent?.split(' / ').at(-1);
+const stalls = () => machines([session('stuck', 'stalled', 1), session('next', 'stalled', 2)]);
+
+test.each([false, true])('only a stalled session can be set aside (one at a time: %s)', async (oneAtATime) => {
+	answer(() => [card]);
+	const waiting = [
+		session('stuck', 'stalled', 1),
+		session('blocked', 'blocked', 2),
+		session('hidden', 'permission', 3),
+	];
+	await show(machines(waiting, [asks]), { oneAtATime });
+	expect(titles()).toHaveLength(4);
+	expect(asides().map(titleOf)).toEqual(['stuck']);
+});
+
+test('a stall that left the list offers nothing to set aside', async () => {
+	answer(() => []);
+	const props = reactiveProps({ machines: stalls() });
+	app = mount(NeedsYou, { target, props });
+	await wait();
+	target.querySelector('textarea')!.focus();
+	props.machines = machines([]);
+	await wait();
+	expect(target.textContent).toContain('No longer listed');
+	expect(asides()).toEqual([]);
+});
+
+test.each([false, true])('a stall set aside leaves at once (one at a time: %s)', async (oneAtATime) => {
+	answer(() => []);
+	await show(stalls(), { oneAtATime });
+	await wait(600);
+	pointerClick(asides()[0]!);
+	await wait();
+	expect(mocks.run).toHaveBeenCalledExactlyOnceWith(null, { kind: 'set_aside', workspace: 'alpha', id: 'stuck' });
+	expect(titles()).toEqual(['next']);
+	expect(mocks.flash).not.toHaveBeenCalled();
+});
+
+test('a stall that could not be set aside stays and says why', async () => {
+	answer(() => []);
+	mocks.run.mockRejectedValue(new Error('not stalled now'));
+	await show(stalls());
+	keyboardClick(asides()[0]!);
+	await wait();
+	expect(titles()).toEqual(['stuck', 'next']);
+	expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining('not stalled now'));
+	expect(asides()[0]!.disabled).toBe(false);
+});
+
+test('a stall is not set aside twice while the first call runs', async () => {
+	answer(() => []);
+	mocks.run.mockReturnValue(new Promise(() => {}));
+	await show(stalls());
+	keyboardClick(asides()[0]!);
+	keyboardClick(asides()[0]!);
+	await wait();
+	expect(mocks.run).toHaveBeenCalledOnce();
+	expect(asides()[0]!.disabled).toBe(true);
+});
+
+test('unsent words keep a stall from being set aside', async () => {
+	answer(() => []);
+	await show(stalls());
+	const box = target.querySelector('textarea')!;
+	type(box, 'try once more');
+	await wait();
+	expect(asides()[0]!.disabled).toBe(true);
+	expect(asides()[0]!.title).toBe('Send or clear your message first');
+	keyboardClick(asides()[0]!);
+	await wait();
+	expect(mocks.run).not.toHaveBeenCalled();
+	type(box, '');
+	await wait();
+	expect(asides()[0]!.disabled).toBe(false);
+});
+
+test('a double click does not set the next stall aside', async () => {
+	answer(() => []);
+	await show(stalls());
+	await wait(600);
+	pointerClick(asides()[0]!);
+	await wait();
+	pointerClick(asides()[0]!);
+	await wait();
+	expect(mocks.run).toHaveBeenCalledOnce();
+	expect(titles()).toEqual(['next']);
+});
+
+test('a stall set aside leaves also while another entry is typed in', async () => {
+	answer(() => []);
+	await show(machines([session('blocked', 'blocked', 1), session('stuck', 'stalled', 2)]));
+	type(target.querySelector('textarea')!, 'here is the key');
+	keyboardClick(asides()[0]!);
+	await wait();
+	expect(titles()).toEqual(['blocked']);
+});
+
+test('the focus goes to the heading when its stall is set aside', async () => {
+	answer(() => []);
+	await show(stalls());
+	asides()[0]!.focus();
+	keyboardClick(asides()[0]!);
+	await wait();
+	expect(document.activeElement).toBe(target.querySelector('h2'));
+});
+
+test('an old listing does not bring a stall back, and its next stall shows', async () => {
+	answer(() => []);
+	const props = reactiveProps({ machines: stalls() });
+	app = mount(NeedsYou, { target, props });
+	await wait();
+	keyboardClick(asides()[0]!);
+	await wait();
+	props.machines = stalls();
+	await wait();
+	expect(titles()).toEqual(['next']);
+	props.machines = machines([]);
+	await wait();
+	props.machines = stalls();
+	await wait();
+	expect(titles()).toEqual(['stuck', 'next']);
 });

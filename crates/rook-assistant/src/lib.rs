@@ -74,7 +74,8 @@ fn check(action: &RookAction, workspace_id: &str) -> Result<()> {
 		RookAction::List => return Ok(()),
 		RookAction::Inspect { workspace, id }
 		| RookAction::Stop { workspace, id }
-		| RookAction::Archive { workspace, id } => (workspace, id.as_str(), "-", "-"),
+		| RookAction::Archive { workspace, id }
+		| RookAction::SetAside { workspace, id } => (workspace, id.as_str(), "-", "-"),
 		RookAction::Send { workspace, id, text } => (workspace, id.as_str(), text.as_str(), "-"),
 		RookAction::Detail { workspace, id, item } => (workspace, id.as_str(), "-", item.as_str()),
 		RookAction::Start { workspace, text, .. } => (workspace, "-", text.as_str(), "-"),
@@ -206,6 +207,18 @@ impl Source<'_> {
 			Source::Desktop(socket) => {
 				let params = serde_json::json!({"folder":folder,"id":id,"archived":true});
 				desktop(socket, "coder_set_session_archived", params).await?;
+			}
+		}
+		Ok(())
+	}
+
+	// The workspace refuses a session that is not stalled.
+	async fn set_aside(&self, folder: Option<&str>, id: &str) -> Result<()> {
+		match self {
+			Source::Headless(coder, _) => coder.set_stalled_aside_in(folder, id.to_owned()).await?,
+			Source::Desktop(socket) => {
+				let params = serde_json::json!({"folder":folder,"id":id});
+				desktop(socket, "coder_set_aside_stalled", params).await?;
 			}
 		}
 		Ok(())
@@ -370,6 +383,7 @@ async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookActi
 				| RookAction::Stop { id, .. }
 				| RookAction::Inspect { id, .. }
 				| RookAction::Archive { id, .. }
+				| RookAction::SetAside { id, .. }
 				| RookAction::Detail { id, .. } => id,
 				_ => {
 					let mut row = summary(found, &project.name, live);
@@ -427,6 +441,10 @@ async fn act_on(
 		RookAction::Archive { .. } => {
 			ensure!(!live, "The session is working. Stop it first");
 			source.archive(folder, &found.id).await?;
+			Ok(Outcome::default())
+		}
+		RookAction::SetAside { .. } => {
+			source.set_aside(folder, &found.id).await?;
 			Ok(Outcome::default())
 		}
 		RookAction::Send { text, .. } => {
@@ -534,11 +552,15 @@ async fn call(path: &Utf8Path, action: &RookAction) -> Result<Outcome> {
 	serde_json::from_slice::<Reply>(&response)?.map_err(anyhow::Error::msg)
 }
 
-// Send and Stop answer with nothing; the rest bring something back to read.
+// Send, Stop, Archive and SetAside answer with nothing; the rest bring something back to read.
 fn returns_data(action: &RookAction) -> bool {
 	!matches!(
 		action,
-		RookAction::List | RookAction::Send { .. } | RookAction::Stop { .. } | RookAction::Archive { .. }
+		RookAction::List
+			| RookAction::Send { .. }
+			| RookAction::Stop { .. }
+			| RookAction::Archive { .. }
+			| RookAction::SetAside { .. }
 	)
 }
 
@@ -889,6 +911,41 @@ mod tests {
 		let err = dispatch(root, vec![meta("live")], archive("s2")).await.unwrap_err();
 		assert!(format!("{err:#}").contains("Stop it first"), "{err:#}");
 		server.await.unwrap();
+	}
+
+	#[tokio::test]
+	async fn setting_aside_reaches_only_the_named_workspace_and_session() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let server = desktop_double(
+			root,
+			|method, _| match method {
+				"workspace_snapshot" => snapshot(),
+				"coder_list_sessions" => serde_json::json!([
+					{"id":"s1","title":"T","created_at_ms":1,"updated_at_ms":1},
+					{"id":"s2","title":"T","created_at_ms":1,"updated_at_ms":1}
+				]),
+				"coder_running_sessions" => serde_json::json!([]),
+				"coder_set_aside_stalled" => serde_json::json!(null),
+				other => panic!("Unexpected {other}"),
+			},
+			4,
+		)
+		.await;
+		let action = RookAction::SetAside {
+			workspace: "live".into(),
+			id: "s2".into(),
+		};
+		let rows = dispatch(root, vec![meta("live"), meta("other")], action).await.unwrap();
+		assert!(rows.is_empty());
+		let seen = server.await.unwrap();
+		assert_eq!(
+			seen[3],
+			(
+				"coder_set_aside_stalled".to_owned(),
+				serde_json::json!({"folder":"/p/app","id":"s2"})
+			)
+		);
 	}
 
 	#[tokio::test]

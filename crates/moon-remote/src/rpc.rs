@@ -666,6 +666,21 @@ impl BridgeRpcHandler for BridgeRpc {
 					.map_err(|e| e.to_string())?;
 				to_value(&summary)
 			}
+			"coder_set_aside_stalled" => {
+				#[derive(serde::Deserialize)]
+				struct Params {
+					#[serde(default)]
+					folder: Option<String>,
+					id: String,
+				}
+				let p: Params = parse_params(params)?;
+				self
+					.coder
+					.set_stalled_aside_in(p.folder.as_deref(), p.id)
+					.await
+					.map_err(|e| e.to_string())?;
+				Ok(Value::Null)
+			}
 			// --- Phase 14: the companion drives sessions fully
 			// (new, delete, answer ask_user prompts). These mirror the
 			// desktop's `#[tauri::command]`s 1:1 — same coder handle,
@@ -1537,6 +1552,7 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 	"coder_session_history_older",
 	"coder_rename_session",
 	"coder_set_session_archived",
+	"coder_set_aside_stalled",
 	"coder_send",
 	"coder_abort",
 	"coder_retry_last_turn",

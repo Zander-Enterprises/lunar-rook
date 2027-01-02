@@ -28,7 +28,6 @@
 		type SessionRowState,
 		type WorkerChild,
 	} from '../sessionGroups';
-	import { sessionDismissals } from '../sessionDismissals.svelte';
 	import { screen } from '../screen.svelte';
 	import { workspace } from '../state.svelte';
 	import SessionRenameInput from './SessionRenameInput.svelte';
@@ -149,7 +148,7 @@
 				attention: coder.current.isSessionAttention(session.id),
 				lastError: Boolean(session.last_error),
 				interrupted: Boolean(session.interrupted),
-				dismissed: sessionDismissals.isDismissed(session),
+				dismissed: Boolean(session.set_aside),
 			}),
 		})),
 	);
@@ -308,12 +307,13 @@
 	let renamingId = $state<string | null>(null);
 
 	/** Set sessions aside from "Needs you" without deleting them
-	 *  (ADR 0114). They come back when they have new activity. */
-	function dismissSessions(sessions: readonly CoderSessionSummary[]): void {
-		for (const session of sessions) {
-			coder.current.clearSessionAttention(session.id);
+	 *  (ADR 0210). They come back when they have new activity. */
+	async function dismissSessions(sessions: readonly CoderSessionSummary[]): Promise<void> {
+		try {
+			await coder.setSessionsAside(sessions.map((session) => session.id));
+		} catch (err) {
+			workspace.flash(`Couldn’t dismiss: ${formatError(err)}`);
 		}
-		sessionDismissals.dismiss(sessions);
 	}
 
 	const dismissableSessions = $derived(
@@ -329,7 +329,6 @@
 			return;
 		}
 		await coder.deleteSession(id);
-		sessionDismissals.forget(id);
 	}
 
 	const RELATIVE_FORMATTER = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
@@ -537,7 +536,7 @@
 								class="icon"
 								title="Dismiss: move to Earlier until there is new activity"
 								aria-label="Dismiss session"
-								onclick={() => dismissSessions([session])}
+								onclick={() => void dismissSessions([session])}
 							>
 								<CheckIcon size={12} />
 							</button>
@@ -633,7 +632,7 @@
 									type="button"
 									class="group-dismiss"
 									title="Move the failed, interrupted and finished sessions to Earlier until they have new activity"
-									onclick={() => dismissSessions(dismissableSessions)}
+									onclick={() => void dismissSessions(dismissableSessions)}
 								>
 									Dismiss all
 								</button>

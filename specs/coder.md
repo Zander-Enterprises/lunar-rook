@@ -1713,8 +1713,10 @@ visible while a session is open in the coder panel
   "Earlier", newest first within each and empty groups omitted; a
   bar on the row's left edge carries the same state. A failed,
   interrupted or finished row can be dismissed to "Earlier" until
-  it has new activity
-  ([ADR 0114](decisions/0114-sessions-in-the-sidebar.md)). With hover
+  it has new activity. The workspace process keeps that
+  (`set_aside.json` beside the chats), so the queue of what needs the
+  owner leaves a dismissed stall out too
+  ([ADR 0210](decisions/0210-setting-a-stalled-chat-aside.md)). With hover
   affordances for "open trace", archive and delete
   (confirmed), plus the per-row status cues described above. A search box above the rows filters by transcript content:
   the debounced query goes to `coder_search_sessions`, which scans

@@ -1,5 +1,7 @@
 # ADR 0114: Sessions live in the sidebar; files move to an optional right panel
 
+Superseded in part by [ADR 0210](0210-setting-a-stalled-chat-aside.md): the workspace process keeps what was dismissed, not each window.
+
 Amends [ADR 0111](0111-coder-in-the-middle.md) (the coder panel's
 persisted visibility, and what the sidebar holds).
 

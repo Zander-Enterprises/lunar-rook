@@ -239,10 +239,6 @@ pub struct WorkspaceSession {
 	/// list would drop each other's snoozes.
 	#[serde(default, skip_serializing_if = "InboxState::is_empty")]
 	pub inbox: InboxState,
-	/// Coder sessions the user dismissed from the sessions list's
-	/// "Needs you" group (ADR 0114). Frontend-owned.
-	#[serde(default, skip_serializing_if = "Vec::is_empty")]
-	pub dismissed_coder_sessions: Vec<DismissedCoderSession>,
 }
 
 /// Inbox slice of [`WorkspaceSession`]: what the user told the inbox,
@@ -281,18 +277,6 @@ pub struct InboxSnooze {
 	pub id: String,
 	/// RFC 3339 instant the item comes back.
 	pub until: String,
-}
-
-/// A coder session whose failed / interrupted / finished state the
-/// user has seen and set aside. It holds only while the session's
-/// `updated_at_ms` is still `updated_at_ms`: new activity brings the
-/// session back.
-#[derive(Debug, Clone, Serialize, Deserialize, TS, PartialEq, Eq)]
-#[ts(export)]
-pub struct DismissedCoderSession {
-	pub id: String,
-	#[ts(type = "number")]
-	pub updated_at_ms: i64,
 }
 
 /// One terminal tab's restore recipe. See

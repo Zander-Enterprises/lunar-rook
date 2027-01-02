@@ -92,7 +92,9 @@ mod graph_mcp;
 #[cfg(all(test, unix))]
 mod job_tests;
 mod jobs;
+mod json_file;
 mod opencode;
+mod set_aside;
 mod silence;
 mod work_map;
 mod worker_permissions;
@@ -347,6 +349,8 @@ struct CoderState {
 	worktree_gate: Mutex<()>,
 	/// Held while a review is started, so one commit gets one reviewer.
 	review_gate: Mutex<()>,
+	/// Held while the record of what was set aside is rewritten.
+	set_aside_gate: Mutex<()>,
 	/// Folders the editor holds unsaved text of, which the disk cannot show.
 	unsaved_editor: std::sync::RwLock<HashSet<String>>,
 	/// Stands in for the system trash, which tests never touch.
@@ -1361,6 +1365,7 @@ impl Session {
 			last_error: false,
 			interrupted: false,
 			archived: self.header.archived,
+			set_aside: false,
 		}
 	}
 }
@@ -1732,6 +1737,7 @@ impl CoderHandle {
 				expiry_started: Default::default(),
 				worktree_gate: Default::default(),
 				review_gate: Default::default(),
+				set_aside_gate: Default::default(),
 				unsaved_editor: Default::default(),
 				#[cfg(test)]
 				test_trash: Default::default(),
@@ -2944,6 +2950,10 @@ impl CoderHandle {
 	pub async fn list_sessions_in(&self, folder: Option<&str>) -> Result<Vec<SessionSummary>, CoderError> {
 		let dir = self.sessions_dir_of(folder).await?;
 		let mut summaries = sessions::list_sessions(&dir).await?;
+		let set_aside = set_aside::SetAside::read(&dir).await;
+		for summary in &mut summaries {
+			summary.set_aside = set_aside.holds(&summary.id, summary.updated_at_ms);
+		}
 		// A live turn writes the same partial record shapes the
 		// `interrupted` fold keys on — clear the flag for sessions
 		// whose turn is running right now, so the badge means
@@ -4843,6 +4853,7 @@ impl CoderHandle {
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
+			set_aside: false,
 		})
 	}
 
@@ -4913,6 +4924,7 @@ impl CoderHandle {
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
+			set_aside: false,
 		})
 	}
 
@@ -5214,6 +5226,7 @@ impl CoderHandle {
 			last_error: false,
 			interrupted: false,
 			archived: header.archived,
+			set_aside: false,
 		};
 		// Snapshot what the panel needs for the restore-time
 		// usage hint *before* the move into `Session`. We prefer
@@ -5678,6 +5691,7 @@ impl CoderHandle {
 		let (fs, folder_path) = self.state.folder_session_or_active(folder).await?;
 		let dir = sessions_dir(&self.state.coder_sessions_dir, &folder_path);
 		sessions::delete(&dir, &id).await?;
+		set_aside::forget(&self.state, &dir, &id).await;
 		// Reap any MCP server instances (headless browsers) the
 		// session owned.
 		self.state.tools.mcp().drop_session_connections(&id).await;

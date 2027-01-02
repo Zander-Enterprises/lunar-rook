@@ -34,7 +34,7 @@ pub async fn session_load(app: &AppCore) -> Result<WorkspaceSession, MoonError> 
 ///
 /// The frontend is authoritative for `folders` (bound folder
 /// list + per-folder open files / splits), `active_folder_path`,
-/// `terminals`, `inbox` and `dismissed_coder_sessions`.
+/// `terminals` and `inbox`.
 /// Every other field on [`WorkspaceSession`] is **backend-managed**
 /// (`coder_hub_bucket`, `coder_provider_lock`, `forwarded_ports`)
 /// and gets written through its own dedicated Tauri command —
@@ -59,7 +59,6 @@ fn merge_frontend_session(existing: WorkspaceSession, frontend: WorkspaceSession
 		// tick and is the only writer, so its payload wins.
 		terminals: frontend.terminals,
 		inbox: frontend.inbox,
-		dismissed_coder_sessions: frontend.dismissed_coder_sessions,
 		coder_provider_lock: existing.coder_provider_lock,
 		forwarded_ports: existing.forwarded_ports,
 		coder_hub_bucket: existing.coder_hub_bucket,
@@ -110,7 +109,6 @@ mod tests {
 			active_folder_path: Some(folder.into()),
 			terminals: Vec::new(),
 			inbox: Default::default(),
-			dismissed_coder_sessions: Vec::new(),
 			coder_provider_lock: None,
 			forwarded_ports: Vec::new(),
 			coder_hub_bucket: None,
@@ -149,7 +147,6 @@ mod tests {
 			},
 			terminals: Vec::new(),
 			inbox: Default::default(),
-			dismissed_coder_sessions: Vec::new(),
 		}
 	}
 
@@ -197,8 +194,8 @@ mod tests {
 	}
 
 	#[test]
-	fn merge_takes_inbox_and_dismissals_from_the_frontend() {
-		use moon_protocol::session::{DismissedCoderSession, InboxSnooze, InboxState};
+	fn merge_takes_the_inbox_from_the_frontend() {
+		use moon_protocol::session::{InboxSnooze, InboxState};
 		let mut payload = frontend("/home/me/work");
 		payload.inbox = InboxState {
 			watched_authors: vec!["moon-bot-app[bot]".into()],
@@ -209,13 +206,8 @@ mod tests {
 			tab_open: true,
 			..InboxState::default()
 		};
-		payload.dismissed_coder_sessions = vec![DismissedCoderSession {
-			id: "s1".into(),
-			updated_at_ms: 42,
-		}];
 		let merged = merge_frontend_session(backend_with_extras(), payload.clone());
 		assert_eq!(merged.inbox, payload.inbox);
-		assert_eq!(merged.dismissed_coder_sessions, payload.dismissed_coder_sessions);
 	}
 
 	#[test]

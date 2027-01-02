@@ -71,6 +71,7 @@ function facts(state: RookFacts['state'], events: RookFacts['events'] = []): Roo
 		id: 'x',
 		state,
 		need: null,
+		set_aside: false,
 		goal: null,
 		waiting_for: [],
 		changed_at_ms: null,

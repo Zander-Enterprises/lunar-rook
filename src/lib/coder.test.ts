@@ -573,3 +573,36 @@ describe('comments on a reply', () => {
 		expect(extractReplyQuotes(payload)).toEqual({ prompt: draft, quotes: [quote] });
 	});
 });
+
+describe('setting sessions aside (ADR 0210)', () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	function listed() {
+		const coder = new CoderPanelState();
+		coder.current.sessions = [summary('a', null), summary('b', null)];
+		const marks = () => coder.current.sessions?.map((session) => Boolean(session.set_aside));
+		return { coder, marks };
+	}
+
+	it('marks them at once and lets their finished marker go', async () => {
+		const { coder, marks } = listed();
+		const call = vi.spyOn(ipc.coder, 'setAside').mockResolvedValue(undefined);
+		const cleared = vi.spyOn(coder.current, 'clearSessionAttention');
+		const done = coder.setSessionsAside(['a']);
+		expect(marks()).toEqual([true, false]);
+		await done;
+		expect(call).toHaveBeenCalledExactlyOnceWith(['a']);
+		expect(cleared).toHaveBeenCalledExactlyOnceWith('a');
+	});
+
+	it('brings them back when that fails', async () => {
+		const { coder, marks } = listed();
+		vi.spyOn(ipc.coder, 'setAside').mockRejectedValue(new Error('closed'));
+		vi.spyOn(ipc.coder, 'listSessions').mockRejectedValue(new Error('closed'));
+		vi.spyOn(ipc.coder, 'runningSessions').mockResolvedValue([]);
+		const cleared = vi.spyOn(coder.current, 'clearSessionAttention');
+		await expect(coder.setSessionsAside(['a', 'b'])).rejects.toThrow('closed');
+		expect(marks()).toEqual([false, false]);
+		expect(cleared).not.toHaveBeenCalled();
+	});
+});

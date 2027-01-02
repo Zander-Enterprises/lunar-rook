@@ -2,13 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
 	groupSessions,
 	isDismissable,
-	isDismissed,
 	isInArchive,
 	nextInList,
 	rollupWorkers,
 	sessionGroupOf,
 	sessionRowState,
-	withDismissal,
 	type SessionRowSignals,
 	type SessionRowState,
 } from './sessionGroups';
@@ -113,20 +111,6 @@ describe('dismissal', () => {
 	it('is offered for ended states only', () => {
 		expect((['failed', 'interrupted', 'finished'] as const).every(isDismissable)).toBe(true);
 		expect((['awaiting', 'running', 'idle'] as const).some(isDismissable)).toBe(false);
-	});
-
-	it('holds until the session is written to again', () => {
-		const summary = { id: 'a', updated_at_ms: 100, title: 'not kept' };
-		const dismissals = withDismissal([], summary);
-		expect(dismissals).toEqual([{ id: 'a', updated_at_ms: 100 }]);
-		expect(isDismissed(dismissals, { id: 'a', updated_at_ms: 100 })).toBe(true);
-		expect(isDismissed(dismissals, { id: 'a', updated_at_ms: 101 })).toBe(false);
-		expect(isDismissed(dismissals, { id: 'b', updated_at_ms: 100 })).toBe(false);
-	});
-
-	it('replaces an older dismissal of the same session', () => {
-		const dismissals = withDismissal([{ id: 'a', updated_at_ms: 100 }], { id: 'a', updated_at_ms: 200 });
-		expect(dismissals).toEqual([{ id: 'a', updated_at_ms: 200 }]);
 	});
 });
 

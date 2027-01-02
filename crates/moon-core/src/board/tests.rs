@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use moon_protocol::assistant::RookGoal;
+use moon_protocol::assistant::{RookGoal, RookNeed, RookNeedKind};
 
 use super::*;
 use crate::issues::Issue;
@@ -130,10 +130,17 @@ impl Desk {
 }
 
 fn facts(id: &str, state: RookState) -> RookFacts {
+	let needs_owner = matches!(state, RookState::WaitingForOwner | RookState::Stalled);
+	let need = needs_owner.then(|| RookNeed {
+		kind: RookNeedKind::Stalled,
+		since_ms: 0,
+		why: String::new(),
+	});
 	RookFacts {
 		id: id.into(),
 		state,
-		need: None,
+		need,
+		set_aside: false,
 		goal: None,
 		waiting_for: Vec::new(),
 		changed_at_ms: None,
@@ -583,6 +590,18 @@ fn five_things_that_need_the_owner_hold_up_new_work() {
 		.board
 		.see(&finished.iter().cloned().chain(waiting(1)).collect::<Vec<_>>());
 	assert_eq!(desk.board.next_start(), Start::Issue(key(4)));
+}
+
+#[test]
+fn a_chat_that_was_set_aside_does_not_hold_up_new_work() {
+	let mut desk = on(Desk::with(vec![issue(1, Todo)]), 2);
+	let stalled = |index: usize| facts(&format!("other{index}"), RookState::Stalled);
+	let mut all: Vec<_> = (0..5).map(stalled).collect();
+	desk.board.see(&all);
+	rests(&desk, "5 things need you");
+	(all[0].need, all[0].set_aside) = (None, true);
+	desk.board.see(&all);
+	assert_eq!(desk.board.next_start(), Start::Issue(key(1)));
 }
 
 #[test]

@@ -81,6 +81,7 @@ const blocked: RookWorkspace = {
 				id: 'blocked',
 				state: 'waiting_for_owner',
 				need: { kind: 'blocked', since_ms: 1, why: 'needs a key' },
+				set_aside: false,
 				goal: null,
 				waiting_for: [],
 				changed_at_ms: null,
@@ -122,7 +123,7 @@ class FakeResizeObserver {
 }
 
 async function resize(node: Element, height: number) {
-	node.getBoundingClientRect = () => ({ height }) as DOMRect;
+	node.getBoundingClientRect = () => new DOMRect(0, 0, 0, height);
 	for (const observer of FakeResizeObserver.all.filter((each) => each.node === node)) {
 		observer.report();
 	}

@@ -110,7 +110,6 @@ mod tests {
 			active_folder_path: Some("/tmp/example".into()),
 			terminals: Vec::new(),
 			inbox: Default::default(),
-			dismissed_coder_sessions: Vec::new(),
 			coder_provider_lock: None,
 			forwarded_ports: Vec::new(),
 			coder_hub_bucket: None,
@@ -127,6 +126,18 @@ mod tests {
 		let s = load(&workspaces_dir, "default").await.unwrap();
 		assert!(s.folders.is_empty());
 		assert!(s.active_folder_path.is_none());
+	}
+
+	#[tokio::test]
+	async fn a_file_with_the_old_dismissals_still_loads() {
+		let dir = TempDir::new().unwrap();
+		let workspaces_dir = Utf8PathBuf::from_path_buf(dir.path().to_path_buf()).unwrap();
+		let old = r#"{"folders":[],"active_folder_path":"/p","dismissed_coder_sessions":[{"id":"s1","updated_at_ms":1}]}"#;
+		let path = session_path(&workspaces_dir, "default");
+		std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+		std::fs::write(&path, old).unwrap();
+		let loaded = load(&workspaces_dir, "default").await.unwrap();
+		assert_eq!(loaded.active_folder_path.as_deref(), Some("/p"));
 	}
 
 	#[tokio::test]

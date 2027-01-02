@@ -11,7 +11,11 @@ export type RookFacts = { id: string, state: RookState,
 /**
  * Set while the chat needs the owner.
  */
-need: RookNeed | null, goal: RookGoal | null, 
+need: RookNeed | null, 
+/**
+ * Stalled, and the owner set it aside, so that it needs nothing.
+ */
+set_aside: boolean, goal: RookGoal | null, 
 /**
  * Jobs, sub-agents and workers that will bring the chat back.
  */

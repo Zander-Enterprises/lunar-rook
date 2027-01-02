@@ -9,6 +9,8 @@ type Session = {
 	updated_at_ms: number;
 	archived?: boolean;
 	orchestrator_session_id?: string;
+	last_error?: boolean;
+	set_aside?: boolean;
 };
 
 const mocks = vi.hoisted(() => {
@@ -27,16 +29,17 @@ const mocks = vi.hoisted(() => {
 			hubBucket: null,
 			current,
 			setSessionArchived: vi.fn(),
+			setSessionsAside: vi.fn(),
 			moveOn: vi.fn(),
 		},
+		flash: vi.fn(),
 	};
 });
 vi.mock('../coder.svelte', () => ({ coder: mocks.coder }));
 vi.mock('../ipc', () => ({ ipc: {} }));
 vi.mock('../logs.svelte', () => ({ frontendLog: vi.fn() }));
-vi.mock('../state.svelte', () => ({ workspace: { gitBranch: {} } }));
+vi.mock('../state.svelte', () => ({ workspace: { gitBranch: {}, flash: mocks.flash } }));
 vi.mock('../screen.svelte', () => ({ screen: { current: 'chat' } }));
-vi.mock('../sessionDismissals.svelte', () => ({ sessionDismissals: { isDismissed: () => false } }));
 vi.mock('../sessionActions', () => ({ sessionBranch: () => null, worktreeFolderForBranch: () => null }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn() }));
 
@@ -68,6 +71,8 @@ beforeEach(() => {
 	mocks.coder.current.visibleSessionId = 'b';
 	mocks.coder.setSessionArchived.mockReset().mockResolvedValue(true);
 	mocks.coder.moveOn.mockReset().mockResolvedValue(undefined);
+	mocks.coder.setSessionsAside.mockReset().mockResolvedValue(undefined);
+	mocks.flash.mockReset();
 	target = document.createElement('div');
 	document.body.append(target);
 });
@@ -120,4 +125,28 @@ test('a session that could not be archived stays open', async () => {
 	await tick();
 	await tick();
 	expect(mocks.coder.moveOn).not.toHaveBeenCalled();
+});
+
+const failed = (id: string) => session(id, { last_error: true });
+const dismissAll = () => target.querySelector<HTMLButtonElement>('.group-dismiss')!;
+
+test('one row is dismissed, or all that can be', () => {
+	show([failed('a'), failed('b'), session('c')]);
+	click('Dismiss session', 1);
+	expect(mocks.coder.setSessionsAside).toHaveBeenLastCalledWith(['b']);
+	dismissAll().click();
+	expect(mocks.coder.setSessionsAside).toHaveBeenLastCalledWith(['a', 'b']);
+});
+
+test('a session that was set aside is not offered again', () => {
+	show([session('a', { last_error: true, set_aside: true })]);
+	expect(target.querySelector('button[aria-label="Dismiss session"]')).toBeNull();
+	expect(dismissAll()).toBeNull();
+});
+
+test('a dismissal that fails says why', async () => {
+	mocks.coder.setSessionsAside.mockRejectedValue(new Error('closed'));
+	show([failed('a')]);
+	click('Dismiss session');
+	await vi.waitFor(() => expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining('closed')));
 });

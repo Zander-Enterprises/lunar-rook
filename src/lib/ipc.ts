@@ -631,6 +631,7 @@ export const ipc = {
 		renameSession: (id: string, title: string) => call<CoderSessionSummary>('coder_rename_session', { id, title }),
 		setSessionArchived: (id: string, archived: boolean) =>
 			call<CoderSessionSummary>('coder_set_session_archived', { id, archived }),
+		setAside: (ids: string[]) => call<void>('coder_set_aside', { ids }),
 		sessionJsonlPath: (id: string) => call<string>('coder_session_jsonl_path', { id }),
 		getModelSettings: () => call<CoderModelSettings>('coder_get_model_settings'),
 		setModelSettings: (settings: CoderModelSettings) => call<void>('coder_set_model_settings', { settings }),

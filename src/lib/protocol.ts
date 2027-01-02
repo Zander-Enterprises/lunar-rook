@@ -1221,8 +1221,6 @@ export type WorkspaceSession = {
 	terminals: PersistedTerminal[];
 	/** What the user told the GitHub inbox. Frontend-owned. */
 	inbox: InboxState;
-	/** Coder sessions set aside from "Needs you". Frontend-owned. */
-	dismissed_coder_sessions: DismissedCoderSession[];
 };
 
 /** What the user told the inbox. Mirrors
@@ -1283,10 +1281,6 @@ export type InboxGrouping = { groups: InboxGroup[]; assignments: InboxGroupAssig
 
 /** An inbox item hidden until `until` (RFC 3339). */
 export type InboxSnooze = { id: string; until: string };
-
-/** A coder session dismissed from "Needs you". Holds while the
- * session's `updated_at_ms` is unchanged. */
-export type DismissedCoderSession = { id: string; updated_at_ms: number };
 
 /** One terminal tab's restore recipe. Mirrors
  * `moon_protocol::session::PersistedTerminal`. */
@@ -2328,6 +2322,9 @@ export type CoderSessionSummary = {
 	 * out of the main list without deleting it. Absent when false.
 	 */
 	archived?: boolean;
+	/** The owner dismissed it, and it was not written to since (ADR 0210).
+	 *  Absent when false. */
+	set_aside?: boolean;
 };
 
 /**

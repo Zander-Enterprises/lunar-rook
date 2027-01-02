@@ -31,6 +31,7 @@ function session(id: string, kind: RookNeedKind | null, since = 0, archived = fa
 			id,
 			state: 'idle',
 			need: kind && { kind, since_ms: since, why: '' },
+			set_aside: false,
 			goal: null,
 			waiting_for: [],
 			changed_at_ms: null,
@@ -137,6 +138,9 @@ describe('what was not checked', () => {
 		const archived = { ...still('stalled'), archived: true };
 		const unread = { ...session('b', null), facts: null };
 		expect(unexplained([machine([archived, unread])])).toBe(0);
+		const setAside = still('stalled');
+		setAside.facts!.set_aside = true;
+		expect(unexplained([machine([setAside])])).toBe(0);
 		expect(unexplained([machine([{ ...unread, running: true }])])).toBe(1);
 	});
 

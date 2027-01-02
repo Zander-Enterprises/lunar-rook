@@ -2003,6 +2003,10 @@ pub struct SessionSummary {
 	/// out of the main list without deleting it.
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub archived: bool,
+	/// True when the owner set this chat aside and it was not written to since
+	/// (ADR 0210). Only a folder's list of chats fills it.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub set_aside: bool,
 }
 
 /// Full load: header + every record in order. Used when the user
@@ -2442,6 +2446,7 @@ pub async fn load_summary(path: &Utf8Path) -> Result<SessionSummary, CoderError>
 				last_error: summary.1,
 				interrupted: summary.2,
 				archived: header.archived,
+				set_aside: false,
 			});
 		}
 	}
@@ -2460,6 +2465,7 @@ pub async fn load_summary(path: &Utf8Path) -> Result<SessionSummary, CoderError>
 		last_error,
 		interrupted,
 		archived: header.archived,
+		set_aside: false,
 	})
 }
 

@@ -76,7 +76,6 @@ import { GRAPH_PATH, isGraphPath } from './util/graphPath';
 import { INBOX_PATH, isInboxPath } from './util/inboxPath';
 import { inbox } from './inbox.svelte';
 import { screen } from './screen.svelte';
-import { sessionDismissals } from './sessionDismissals.svelte';
 import { commitPath, isCommitPath, shaFromCommitPath } from './util/commitPath';
 import { isIssuePath, issuePath, parseIssuePath } from './util/issuePath';
 import { isPrPath, parsePrPath, prPath, prTabName } from './util/prPath';
@@ -2218,8 +2217,6 @@ class WorkspaceState {
 			},
 		);
 		inbox.bindOnChange(() => this.persistAppState());
-		sessionDismissals.hydrate(session?.dismissed_coder_sessions ?? []);
-		sessionDismissals.bindOnChange(() => this.persistAppState());
 		inbox.start();
 		// Same for the bottom panel — visibility and height. Log
 		// streams aren't persisted (they back onto running processes
@@ -2913,7 +2910,6 @@ class WorkspaceState {
 				// field verbatim.
 				terminals: terminal.serialisePersisted(),
 				inbox: inbox.serialise(),
-				dismissed_coder_sessions: sessionDismissals.serialise(),
 			};
 			// `workspaces` and `coder` are written through their
 			// own paths (the `workspace_*` and `coder_*` commands).

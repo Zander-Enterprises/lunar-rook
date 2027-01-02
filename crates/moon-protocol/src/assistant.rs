@@ -55,6 +55,19 @@ pub enum RookAction {
 		workspace: String,
 		id: String,
 	},
+	/// The pull requests the recent sessions are finished with, as their
+	/// server knows them now (ADR 0211).
+	PullRequests {
+		workspace: String,
+	},
+	/// Takes a session's pull request out of the queue until the session is
+	/// written to again. Only the owner does this. `url` is the one they saw:
+	/// refused when the session names another now.
+	SetPullAside {
+		workspace: String,
+		id: String,
+		url: String,
+	},
 	/// The workspace's Issues board (ADR 0199).
 	Board {
 		workspace: String,
@@ -269,6 +282,26 @@ pub struct RookWorkspace {
 	/// The names of the workspace's projects, for `List`.
 	#[serde(default)]
 	pub projects: Vec<String>,
+	/// The answer of `PullRequests`: those open, and those that could not be
+	/// asked about.
+	#[serde(default)]
+	pub pull_requests: Vec<RookPullRequest>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct RookPullRequest {
+	/// The session that is finished with it.
+	pub session: String,
+	/// Built from the project's own remote.
+	pub url: String,
+	/// Empty while the server was never reached.
+	pub title: String,
+	/// When it was opened, else when the session was last written.
+	#[ts(type = "number")]
+	pub since_ms: i64,
+	/// Why the server could not be asked.
+	pub problem: Option<String>,
 }
 
 /// Only the local Canopy socket accepts these. Keep them out of RookAction,
@@ -349,4 +382,7 @@ pub struct CanopyCard {
 	pub questions: Vec<CanopyQuestion>,
 	#[ts(type = "number")]
 	pub started_at_ms: i64,
+	/// Set on a review's Merge card, from the workspace's own record of the review.
+	#[serde(default)]
+	pub pull_request: Option<String>,
 }

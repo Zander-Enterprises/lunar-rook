@@ -620,13 +620,15 @@ async fn the_owners_click_merges_the_reviewed_commit_once() {
 	// Canopy's list of cards has it too.
 	let rt = chat(&card.work, &card.reviewer).await;
 	let listed = card.work.stage.coder.canopy_cards().await;
-	assert!(listed.iter().any(|open| open.call_id == card.id));
+	let merge_card = listed.iter().find(|open| open.call_id == card.id).unwrap();
+	assert_eq!(merge_card.pull_request.as_deref(), Some("https://host/o/r/pulls/7"));
 	assert!(card.merged().is_empty(), "nothing before an answer");
 
 	assert!(card.click("merge").await);
 	assert!(!card.click("merge").await, "the first answer counts");
 	card.work.stage.hears("merged").await;
 	let url = "https://host/o/r/pulls/7".to_owned();
+	assert!(card.work.stage.coder.state.pulls.knows_merged(&url));
 	assert_eq!(card.merged(), [(url, card.head.clone())]);
 	assert_eq!(card.work.header().await.pull_request, None, "later work starts anew");
 	assert!(rt.open_cards.lock().unwrap().is_empty());
@@ -700,6 +702,8 @@ async fn a_refused_merge_is_told_in_the_reviewers_chat() {
 	assert!(card.click("merge").await);
 	let reply = card.work.stage.hears("was not merged").await.to_string();
 	assert!(reply.contains("has moved") && reply.contains("stays open"), "{reply}");
+	let pulls = &card.work.stage.coder.state.pulls;
+	assert!(!pulls.knows_merged("https://host/o/r/pulls/7"));
 }
 
 #[tokio::test]

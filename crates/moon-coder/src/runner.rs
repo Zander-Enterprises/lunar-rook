@@ -30,6 +30,7 @@ mod host_command;
 mod notice;
 mod overseer;
 mod pr_cleanup;
+mod pull_requests;
 mod resume_goals;
 mod review;
 mod review_card;
@@ -234,6 +235,14 @@ type TestTrash = Box<dyn Fn(&Utf8Path) -> Result<(), String> + Send + Sync>;
 #[cfg(test)]
 type TestMerge = Box<dyn Fn(&str, &str) -> Result<(), String> + Send + Sync>;
 
+/// Is given the address that would be asked about.
+#[cfg(test)]
+type TestPulls = Box<
+	dyn Fn(String) -> futures_util::future::BoxFuture<'static, Result<moon_core::pull_state::PullSummary, String>>
+		+ Send
+		+ Sync,
+>;
+
 /// Inner shared state. Each field is independently lockable / cloneable
 /// so the spawned turn future can take exactly the handles it needs
 /// without aliasing a single big lock.
@@ -351,6 +360,8 @@ struct CoderState {
 	review_gate: Mutex<()>,
 	/// Held while the record of what was set aside is rewritten.
 	set_aside_gate: Mutex<()>,
+	/// What the forge last said of the pull requests in the queue (ADR 0211).
+	pulls: pull_requests::PullCache,
 	/// Folders the editor holds unsaved text of, which the disk cannot show.
 	unsaved_editor: std::sync::RwLock<HashSet<String>>,
 	/// Stands in for the system trash, which tests never touch.
@@ -359,6 +370,9 @@ struct CoderState {
 	/// Stands in for the forge: tests merge nothing.
 	#[cfg(test)]
 	test_merge: std::sync::OnceLock<TestMerge>,
+	/// Stands in for the forge's word on a pull request.
+	#[cfg(test)]
+	test_pulls: std::sync::OnceLock<TestPulls>,
 	/// The forge's word on a pull request; unset says it is open, on the branch
 	/// and commit a remote has.
 	#[cfg(test)]
@@ -1738,11 +1752,14 @@ impl CoderHandle {
 				worktree_gate: Default::default(),
 				review_gate: Default::default(),
 				set_aside_gate: Default::default(),
+				pulls: Default::default(),
 				unsaved_editor: Default::default(),
 				#[cfg(test)]
 				test_trash: Default::default(),
 				#[cfg(test)]
 				test_merge: Default::default(),
+				#[cfg(test)]
+				test_pulls: Default::default(),
 				#[cfg(test)]
 				test_forge: Default::default(),
 				#[cfg(test)]

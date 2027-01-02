@@ -2,4 +2,8 @@
 import type { CanopyKind } from "./CanopyKind";
 import type { CanopyQuestion } from "./CanopyQuestion";
 
-export type CanopyCard = { workspace: string, workspace_name: string, session: string, title: string, call_id: string, kind: CanopyKind, questions: Array<CanopyQuestion>, started_at_ms: number, };
+export type CanopyCard = { workspace: string, workspace_name: string, session: string, title: string, call_id: string, kind: CanopyKind, questions: Array<CanopyQuestion>, started_at_ms: number, 
+/**
+ * Set on a review's Merge card, from the workspace's own record of the review.
+ */
+pull_request: string | null, };

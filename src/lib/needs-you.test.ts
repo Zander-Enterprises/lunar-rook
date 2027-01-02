@@ -3,6 +3,7 @@ import type { CanopyCard } from '../../crates/moon-protocol/bindings/CanopyCard'
 import type { RookNeedKind } from '../../crates/moon-protocol/bindings/RookNeedKind';
 import type { RookSession } from '../../crates/moon-protocol/bindings/RookSession';
 import {
+	askable,
 	cardKey,
 	cardMark,
 	hasNeeds,
@@ -49,7 +50,9 @@ function session(id: string, kind: RookNeedKind | null, since = 0, archived = fa
 function machine(sessions: RookSession[], host: string | null = null, error: string | null = null): Machine {
 	return {
 		host,
-		spaces: [{ id: 'w', name: 'Work', error, unanswered: false, text: null, projects: ['app'], sessions }],
+		spaces: [
+			{ id: 'w', name: 'Work', error, unanswered: false, text: null, projects: ['app'], sessions, pull_requests: [] },
+		],
 	};
 }
 
@@ -63,6 +66,7 @@ function card(id: string, since = 0): CanopyCard {
 		kind: 'command',
 		questions: [],
 		started_at_ms: since,
+		pull_request: null,
 	};
 }
 
@@ -165,5 +169,40 @@ describe('holdPlaces', () => {
 			['new', false],
 		]);
 		expect(kindLabel(held[1]!)).toBe('Stalled');
+	});
+});
+
+describe('pull requests', () => {
+	const pull = (id: string, url: string, since_ms: number) => ({
+		session: id,
+		url,
+		title: 'T',
+		since_ms,
+		problem: null,
+	});
+	const address = (number: number) => `https://forge.example/o/r/pulls/${number}`;
+
+	it('come last, longest wait first, once each', () => {
+		const machines = [machine([session('a', 'stalled', 99)])];
+		const pulls = new Map([['w', [pull('late', address(2), 5), pull('a', address(1), 3), pull('b', address(1), 1)]]]);
+		const entries = needsYou(machines, [], null, new Set(), pulls);
+		expect(titles(entries)).toEqual(['a', 'a', 'late']);
+		expect(entries.map(kindLabel)).toEqual(['Stalled', 'Pull request', 'Pull request']);
+		expect(entries[1]).toMatchObject({ project: 'app', goal: '', space: 'w' });
+	});
+
+	it('give way to their Merge card, which stands with them', () => {
+		const pulls = new Map([['w', [pull('a', address(1), 3), pull('b', address(2), 4)]]]);
+		const merge = { ...card('review', 9), pull_request: address(1).toUpperCase() };
+		const entries = needsYou([machine([])], [merge], null, new Set(), pulls);
+		expect(titles(entries)).toEqual(['b', 'review']);
+		expect(entries.map(kindLabel)).toEqual(['Pull request', 'Pull request']);
+	});
+
+	it('are asked of running workspaces of this PC only', () => {
+		const silent = machine([], null, 'timed out');
+		silent.spaces[0]!.unanswered = true;
+		expect(askable([silent, machine([])])).toHaveLength(2);
+		expect(askable([machine([], null, 'closed'), machine([], 'ez')])).toEqual([]);
 	});
 });

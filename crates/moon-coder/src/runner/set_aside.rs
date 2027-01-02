@@ -1,5 +1,6 @@
-//! Keeps which chats the owner set aside
-//! ([ADR 0210](../../../../specs/decisions/0210-setting-a-stalled-chat-aside.md)).
+//! Keeps which chats and pull requests the owner set aside
+//! ([ADR 0210](../../../../specs/decisions/0210-setting-a-stalled-chat-aside.md),
+//! [ADR 0211](../../../../specs/decisions/0211-pull-requests-in-the-queue.md)).
 
 use moon_protocol::assistant::RookNeedKind;
 use serde::{Deserialize, Serialize};
@@ -10,23 +11,55 @@ const FILE: &str = "set_aside.json";
 /// Marks kept at most; the oldest fall off.
 const MOST_MARKS: usize = 500;
 
-/// The record of one project. Another kind of entry gets a list of its own.
+/// The record of one project, with a list for each kind of entry.
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct SetAside {
-	/// Oldest first.
-	sessions: Vec<Mark>,
+	sessions: Marks,
+	pulls: Marks,
 }
+
+/// Oldest first.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Marks(Vec<Mark>);
 
 #[derive(Serialize, Deserialize)]
 struct Mark {
 	id: String,
 	/// When the chat was last written, as it was set aside.
 	updated_at_ms: i64,
+	/// The address, of a pull request's mark.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	url: Option<String>,
+}
+
+impl Marks {
+	/// The chat's mark, which holds until the chat is written to again.
+	fn holding(&self, id: &str, updated_at_ms: i64) -> Option<&Mark> {
+		self
+			.0
+			.iter()
+			.find(|mark| mark.id == id && mark.updated_at_ms >= updated_at_ms)
+	}
+
+	fn add(&mut self, mark: Mark) {
+		self.forget(&mark.id);
+		self.0.push(mark);
+		let excess = self.0.len().saturating_sub(MOST_MARKS);
+		self.0.drain(..excess);
+	}
+
+	/// True when there was a mark.
+	fn forget(&mut self, id: &str) -> bool {
+		let before = self.0.len();
+		self.0.retain(|mark| mark.id != id);
+		self.0.len() < before
+	}
 }
 
 impl SetAside {
-	/// A record that can't be read counts as empty: its chats only show again.
+	/// A record that can't be read counts as empty: its entries only show again.
 	pub(super) async fn read(dir: &Utf8Path) -> SetAside {
 		let path = dir.join(FILE);
 		let found = match tokio::fs::read_to_string(&path).await {
@@ -40,26 +73,19 @@ impl SetAside {
 		})
 	}
 
-	/// A mark holds until the chat is written to again.
+	/// Whether the chat is set aside.
 	pub(super) fn holds(&self, id: &str, updated_at_ms: i64) -> bool {
-		self
-			.sessions
-			.iter()
-			.any(|mark| mark.id == id && mark.updated_at_ms >= updated_at_ms)
+		self.sessions.holding(id, updated_at_ms).is_some()
 	}
 
-	fn add(&mut self, mark: Mark) {
-		self.forget(&mark.id);
-		self.sessions.push(mark);
-		let excess = self.sessions.len().saturating_sub(MOST_MARKS);
-		self.sessions.drain(..excess);
+	/// The address of the pull request set aside on this chat.
+	pub(super) fn pull_of(&self, id: &str, updated_at_ms: i64) -> Option<&str> {
+		self.pulls.holding(id, updated_at_ms)?.url.as_deref()
 	}
 
-	/// True when there was a mark.
-	fn forget(&mut self, id: &str) -> bool {
-		let before = self.sessions.len();
-		self.sessions.retain(|mark| mark.id != id);
-		self.sessions.len() < before
+	/// The chats with a pull request set aside, whether the mark still holds or not.
+	pub(super) fn pull_chats(&self) -> impl Iterator<Item = &str> {
+		self.pulls.0.iter().map(|mark| mark.id.as_str())
 	}
 
 	async fn write(&self, dir: &Utf8Path) -> Result<(), String> {
@@ -67,11 +93,37 @@ impl SetAside {
 	}
 }
 
+/// Rewrites the record of one project.
+async fn change(state: &CoderState, dir: &Utf8Path, apply: impl FnOnce(&mut SetAside)) -> Result<(), CoderError> {
+	let _gate = state.set_aside_gate.lock().await;
+	let mut record = SetAside::read(dir).await;
+	apply(&mut record);
+	record.write(dir).await.map_err(CoderError::Internal)
+}
+
+/// Sets aside the pull request of a chat, until the chat is written to again.
+pub(super) async fn add_pull(
+	state: &CoderState,
+	dir: &Utf8Path,
+	id: String,
+	updated_at_ms: i64,
+	url: String,
+) -> Result<(), CoderError> {
+	let mark = Mark {
+		id,
+		updated_at_ms,
+		url: Some(url),
+	};
+	change(state, dir, |record| record.pulls.add(mark)).await
+}
+
 /// Drops the mark of a chat that was deleted.
 pub(super) async fn forget(state: &CoderState, dir: &Utf8Path, id: &str) {
 	let _gate = state.set_aside_gate.lock().await;
 	let mut record = SetAside::read(dir).await;
-	if !record.forget(id) {
+	// Both lists, so no short cut after the first.
+	let had_mark = record.sessions.forget(id) | record.pulls.forget(id);
+	if !had_mark {
 		return;
 	}
 	if let Err(err) = record.write(dir).await {
@@ -97,14 +149,13 @@ impl CoderHandle {
 			marks.push(Mark {
 				id,
 				updated_at_ms: chat.updated_at_ms,
+				url: None,
 			});
 		}
-		{
-			let _gate = self.state.set_aside_gate.lock().await;
-			let mut record = SetAside::read(&dir).await;
-			marks.into_iter().for_each(|mark| record.add(mark));
-			record.write(&dir).await.map_err(CoderError::Internal)?;
-		}
+		change(&self.state, &dir, |record| {
+			marks.into_iter().for_each(|mark| record.sessions.add(mark));
+		})
+		.await?;
 		let sink = FolderEventSink::new(self.state.events.clone(), folder_path.to_string(), String::new());
 		sink.send(CoderEvent::SessionListChanged);
 		Ok(())
@@ -136,4 +187,4 @@ impl CoderHandle {
 
 #[cfg(test)]
 #[path = "set_aside_tests.rs"]
-mod tests;
+pub(super) mod tests;

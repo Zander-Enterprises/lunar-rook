@@ -22,6 +22,7 @@ const space = (unanswered: boolean): RookWorkspace => ({
 	sessions: [],
 	text: null,
 	projects: ['app'],
+	pull_requests: [],
 });
 
 let app: ReturnType<typeof mount>;

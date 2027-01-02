@@ -147,7 +147,9 @@ pub(super) async fn finish(
 	match choice {
 		Choice::NotNow => Ok(json!({ "status": "not_merged", "note": "The user did not merge. End your turn." })),
 		Choice::Merge => {
-			merge(state, sink, &review).await?;
+			// A look at the queue that comes meanwhile waits, and finds it merged.
+			let address = pull_requests::address_of(Utf8Path::new(&sink.folder), &review.url);
+			state.pulls.merging(&address, merge(state, sink, &review)).await?;
 			if let Some((author, _)) = state.runtime_for_session(&review.author).await {
 				pr_cleanup::forget_pull_request(&author, &review.url).await;
 			}

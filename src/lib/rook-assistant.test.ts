@@ -27,6 +27,7 @@ function machine(host: string | null, running: boolean): Machine {
 				unanswered: false,
 				text: null,
 				projects: ['Lunar'],
+				pull_requests: [],
 				sessions: [
 					{
 						id: 'same-id',

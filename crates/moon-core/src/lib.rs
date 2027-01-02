@@ -32,6 +32,7 @@ pub mod lsp;
 pub mod pre_save;
 pub mod process;
 pub mod pull_request;
+pub mod pull_state;
 pub mod removed_branches;
 pub mod review_merge;
 pub mod search;

@@ -479,6 +479,7 @@ mod tests {
 			sessions,
 			text: Some("graph text".into()),
 			projects: vec!["app".into()],
+			pull_requests: Vec::new(),
 		}
 	}
 

@@ -289,6 +289,7 @@ mod tests {
 				sessions: Vec::new(),
 				text: Some(json!({ "title": "Real title" }).to_string()),
 				projects: Vec::new(),
+				pull_requests: Vec::new(),
 			}])
 		}
 	}

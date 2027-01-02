@@ -599,3 +599,45 @@ async fn an_open_card_is_what_its_session_needs_and_says_nothing_of_it() {
 	assert_eq!(need.since_ms, card.started_at_ms);
 	assert_eq!(need.why, "");
 }
+
+#[tokio::test]
+async fn only_a_reviews_merge_card_names_its_pull_request() {
+	let fixture = fixture().await;
+	let url = "https://host/o/r/pulls/7";
+	fixture.runtime.session.lock().await.header.review = Some(crate::sessions::ReviewOf {
+		url: url.into(),
+		head: "head".into(),
+		author: "author".into(),
+	});
+	let args = json!({ "questions": [{ "id": "q", "question": "?", "options": [{ "id": "a" }] }] });
+	let mut parked = Vec::new();
+	for id in ["review-merge:1", "host-command:1"] {
+		fixture
+			.runtime
+			.show_card(&fixture.sink, id, &args, CanopyKind::Question);
+		parked.push(fixture.runtime.prompts.register(id).await);
+	}
+
+	let cards = fixture.coder.canopy_cards().await;
+
+	let of = |id: &str| cards.iter().find(|card| card.call_id == id).unwrap();
+	// Without an `origin` to match it, the address stays as recorded.
+	assert_eq!(of("review-merge:1").pull_request.as_deref(), Some(url));
+	assert_eq!(of("host-command:1").pull_request, None);
+
+	let git = fixture.root.path().join(".git");
+	std::fs::create_dir(&git).unwrap();
+	let config = "[remote \"origin\"]\n\turl = git@github.com:team/app.git\n";
+	std::fs::write(git.join("config"), config).unwrap();
+	let mut chat = fixture.runtime.session.lock().await;
+	chat.header.review.as_mut().unwrap().url = "https://GitHub.com/Team/App/pull/007".into();
+	drop(chat);
+
+	let cards = fixture.coder.canopy_cards().await;
+
+	let merge = cards.iter().find(|card| card.call_id == "review-merge:1").unwrap();
+	assert_eq!(
+		merge.pull_request.as_deref(),
+		Some("https://github.com/team/app/pull/7")
+	);
+}

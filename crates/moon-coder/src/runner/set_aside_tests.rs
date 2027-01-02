@@ -5,14 +5,14 @@ use moon_protocol::assistant::{RookFacts, RookState};
 use super::*;
 use crate::goal::{Goal, GoalStatus};
 
-struct Project {
+pub(in crate::runner) struct Project {
 	_dirs: Vec<tempfile::TempDir>,
-	folder: Utf8PathBuf,
-	data: Utf8PathBuf,
-	coder: CoderHandle,
+	pub(in crate::runner) folder: Utf8PathBuf,
+	pub(in crate::runner) data: Utf8PathBuf,
+	pub(in crate::runner) coder: CoderHandle,
 }
 
-async fn rook(folder: &Utf8Path, data: &Utf8Path) -> CoderHandle {
+pub(in crate::runner) async fn rook(folder: &Utf8Path, data: &Utf8Path) -> CoderHandle {
 	let registry = Arc::new(WorkspaceRegistry::new("ws".into()));
 	registry.add_folder(folder.to_owned()).await.unwrap();
 	registry.set_active_folder(folder.as_str()).await.unwrap();
@@ -27,7 +27,7 @@ async fn rook(folder: &Utf8Path, data: &Utf8Path) -> CoderHandle {
 	.unwrap()
 }
 
-async fn project() -> Project {
+pub(in crate::runner) async fn project() -> Project {
 	keyring::set_default_credential_builder(keyring::mock::default_credential_builder());
 	let dirs = vec![tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap()];
 	let folder = Utf8PathBuf::from_path_buf(moon_gate::canonical(dirs[0].path()).unwrap()).unwrap();
@@ -42,12 +42,12 @@ async fn project() -> Project {
 }
 
 impl Project {
-	fn chats(&self) -> Utf8PathBuf {
+	pub(in crate::runner) fn chats(&self) -> Utf8PathBuf {
 		sessions_dir(&self.data.join("coder-sessions"), &self.folder)
 	}
 
 	/// A message that nothing answered, which leaves the chat stalled.
-	async fn ask(&self, header: &SessionHeader) {
+	pub(in crate::runner) async fn ask(&self, header: &SessionHeader) {
 		let asked = SessionRecord::User {
 			text: "go".into(),
 			images: Vec::new(),
@@ -57,14 +57,14 @@ impl Project {
 	}
 
 	/// A stalled chat that is only on disk.
-	async fn stalled(&self) -> SessionHeader {
+	pub(in crate::runner) async fn stalled(&self) -> SessionHeader {
 		let header = Session::new_blank().header;
 		self.ask(&header).await;
 		header
 	}
 
 	/// The same, loaded, so that a test can say what runs in it.
-	async fn loaded(&self) -> (String, Arc<SessionRuntime>) {
+	pub(in crate::runner) async fn loaded(&self) -> (String, Arc<SessionRuntime>) {
 		let id = self.coder.new_session_in(None).await.unwrap().id;
 		let (rt, _) = self.coder.state.runtime_for_session(&id).await.unwrap();
 		let header = rt.session.lock().await.header.clone();
@@ -139,6 +139,19 @@ async fn a_record_that_can_not_be_read_counts_as_empty() {
 }
 
 #[tokio::test]
+async fn a_record_from_before_pull_requests_keeps_its_marks() {
+	let dir = tempfile::TempDir::new().unwrap();
+	let dir = Utf8Path::from_path(dir.path()).unwrap();
+	let old = r#"{"sessions":[{"id":"x","updated_at_ms":5}]}"#;
+	std::fs::write(dir.join(FILE), old).unwrap();
+
+	let record = SetAside::read(dir).await;
+
+	assert!(record.holds("x", 5));
+	assert_eq!(record.pull_chats().count(), 0);
+}
+
+#[tokio::test]
 async fn deleting_a_chat_forgets_its_mark_and_no_other() {
 	let project = project().await;
 	let (first, second) = (project.stalled().await.id, project.stalled().await.id);
@@ -193,13 +206,14 @@ fn the_oldest_mark_falls_off() {
 	let mark = |number: usize| Mark {
 		id: number.to_string(),
 		updated_at_ms: 1,
+		url: None,
 	};
-	(0..MOST_MARKS).for_each(|number| record.add(mark(number)));
+	(0..MOST_MARKS).for_each(|number| record.sessions.add(mark(number)));
 	// Set aside again, the first is the newest.
-	record.add(mark(0));
-	record.add(mark(MOST_MARKS));
+	record.sessions.add(mark(0));
+	record.sessions.add(mark(MOST_MARKS));
 
-	assert_eq!(record.sessions.len(), MOST_MARKS);
+	assert_eq!(record.sessions.0.len(), MOST_MARKS);
 	assert!(record.holds("0", 1));
 	assert!(!record.holds("1", 1));
 	assert!(record.holds(&MOST_MARKS.to_string(), 1));

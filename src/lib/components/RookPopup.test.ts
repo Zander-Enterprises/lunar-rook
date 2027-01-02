@@ -66,6 +66,7 @@ const blocked: RookWorkspace = {
 	unanswered: false,
 	text: null,
 	projects: ['app'],
+	pull_requests: [],
 	sessions: [
 		{
 			id: 'blocked',
@@ -105,6 +106,7 @@ const card: CanopyCard = {
 	kind: 'question',
 	questions: [{ id: 'q', question: 'Which?', options: [{ id: 'yes', label: 'Yes' }], allow_multiple: false }],
 	started_at_ms: 500,
+	pull_request: null,
 };
 
 /** A ResizeObserver that reports only what a test says. */
@@ -165,7 +167,9 @@ async function ask(words: string) {
 }
 const queue = () => target.querySelector('[aria-label="Needs you"]');
 const onScreen = () => queue()?.querySelector('li:not([hidden]) .where')?.textContent;
-const actions = () => mocks.run.mock.calls.map(([, action]) => action.kind);
+// The queue's own looks at pull requests are tested with it.
+const actions = () =>
+	mocks.run.mock.calls.map(([, action]) => action.kind).filter((kind: string) => kind !== 'pull_requests');
 
 beforeEach(() => {
 	vi.useFakeTimers();

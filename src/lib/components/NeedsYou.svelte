@@ -2,10 +2,13 @@
 	// Everything that needs the owner, as a list on the Sessions page (ADR 0194)
 	// and one entry at a time in Canopy (ADR 0207).
 	// Cards belong to the agents' sessions. Never copy them into the assistant's transcript.
+	import { openUrl } from '@tauri-apps/plugin-opener';
 	import { onMount, tick, untrack } from 'svelte';
 	import type { CanopyCard } from '../../../crates/moon-protocol/bindings/CanopyCard';
+	import type { RookPullRequest } from '../../../crates/moon-protocol/bindings/RookPullRequest';
 	import { ipc } from '../ipc';
 	import {
+		askable,
 		cardKey,
 		cardMark,
 		hasNeeds,
@@ -18,6 +21,7 @@
 		unlisted,
 		type CardEntry,
 		type HeldEntry,
+		type PullEntry,
 		type SessionEntry,
 	} from '../needs-you';
 	import { formatError, type QuestionAnswer } from '../protocol';
@@ -32,6 +36,11 @@
 	const LET_GO_MS = 300;
 	/** A workspace that did not answer sends no notice when it can again. */
 	const RETRY_MS = 5000;
+	/** How often the servers are asked about pull requests while the queue is visible. */
+	const LOOK_MS = 60_000;
+
+	/** What a workspace last said of its pull requests, and why it said nothing. */
+	type Look = { pulls: RookPullRequest[]; failed: string };
 
 	let {
 		machines,
@@ -61,6 +70,9 @@
 	let sending = $state<Record<string, boolean>>({});
 	// Stalls set aside here, until a listing no longer has them.
 	let setAsideStalls = $state.raw<ReadonlySet<string>>(new Set());
+	let looks = $state.raw<ReadonlyMap<string, Look>>(new Map());
+	// Something was dropped from the looks, and no look has said since what is left.
+	let isStale = $state(false);
 	let holding = $state(false);
 	// The key of the entry to show one at a time.
 	let selected = $state<string | null>(null);
@@ -79,9 +91,19 @@
 	let releaseTimer: number | undefined;
 	let retryTimer: number | undefined;
 	let movedAt = 0;
+	let looking = false;
+	let lookAgain = false;
+	// Counts what made a running look out of date.
+	let lookRevision = 0;
+	let lookedAt = -Infinity;
+	let lookTimer: number | undefined;
 
+	const pulls = $derived(new Map([...looks].map(([id, found]) => [id, found.pulls] as const)));
+	const askableIds = $derived(JSON.stringify(askable(machines).map((space) => space.id)));
+	const failedLooks = $derived(askable(machines).filter((space) => looks.get(space.id)?.failed));
+	const isLookedAt = $derived(askable(machines).every((space) => looks.get(space.id)?.failed === ''));
 	const live = $derived(
-		needsYou(machines, cards, checked, seen).filter((entry) => !setAsideStalls.has(stallKey(entry))),
+		needsYou(machines, cards, checked, seen, pulls).filter((entry) => !setAsideStalls.has(stallKey(entry))),
 	);
 	const shown = $derived.by(() => {
 		previous = holdPlaces(holding ? previous : [], live);
@@ -103,7 +125,9 @@
 		JSON.stringify([moved, notices, visible.map((entry) => [entry.key, entry.gone, whyOf(entry)])]),
 	);
 	// Said only when everything was checked and nothing waits.
-	const isClear = $derived(loaded && !!local?.spaces.length && !notices.length && !hasNeeds(machines));
+	const isClear = $derived(
+		loaded && isLookedAt && !isStale && !!local?.spaces.length && !notices.length && !hasNeeds(machines),
+	);
 	const title = $derived(count ? `Needs you · ${count}` : isClear ? 'Nothing needs you.' : 'Needs you');
 	// In Canopy's small window nothing shows while there is nothing to say.
 	const isShown = $derived(!oneAtATime || shown.length > 0 || notices.length > 0 || asked > 0);
@@ -170,6 +194,16 @@
 		untrack(() => void refresh());
 	});
 
+	// A workspace that was not looked at yet. Other changes of the listing wait for the timer.
+	$effect(() => {
+		void askableIds;
+		untrack(() => {
+			if (askable(machines).some((space) => !looks.has(space.id))) {
+				void look();
+			}
+		});
+	});
+
 	// What the list can't say, each in one line.
 	function noticesOf(): string[] {
 		const silent = [...new Set([...unanswered, ...unlisted(machines)])];
@@ -180,10 +214,16 @@
 			silent.length && `No answer from ${silent.join(', ')}. Something may wait there.`,
 			unclear &&
 				`Some sessions stand still without saying why. ${oneAtATime ? 'Open Sessions to see them.' : 'See the list below.'}`,
+			failedLooks.length &&
+				`Couldn’t look for pull requests in ${failedLooks.map((space) => space.name).join(', ')}. ${looks.get(failedLooks[0]!.id)?.failed}`,
 		].filter((line): line is string => Boolean(line));
 	}
 
+	// The lines of an entry that can change its height.
 	function whyOf(entry: HeldEntry): string {
+		if (entry.type === 'pull') {
+			return JSON.stringify([entry.pull.title, entry.goal, entry.pull.problem]);
+		}
 		return entry.type === 'session' ? entry.need.why : '';
 	}
 
@@ -255,7 +295,7 @@
 				for (const card of pending.cards) {
 					seen.add(cardMark(card.workspace, card.session, card.started_at_ms));
 				}
-				cards = pending.cards;
+				takeCards(pending.cards);
 				unanswered = pending.unanswered;
 				checked = listing;
 				loaded = true;
@@ -281,6 +321,123 @@
 		}
 	}
 
+	// A Merge card that left was answered, so its pull request is asked about again.
+	function takeCards(next: CanopyCard[]) {
+		const stays = new Set(next.map(cardKey));
+		const answered = cards.flatMap((card) =>
+			card.pull_request && !stays.has(cardKey(card)) ? [card.pull_request] : [],
+		);
+		cards = next;
+		if (answered.length) {
+			forgetPulls(answered);
+		}
+	}
+
+	// A workspace that fails keeps its last entries, with the reason.
+	async function lookIn(id: string): Promise<Look> {
+		try {
+			const [answer] = await ipc.assistant.run(null, { kind: 'pull_requests', workspace: id });
+			return { pulls: answer?.pull_requests ?? [], failed: '' };
+		} catch (err) {
+			const failed = formatError(err);
+			const kept = looks.get(id)?.pulls ?? [];
+			return { pulls: kept.map((pull) => unasked(pull, failed)), failed };
+		}
+	}
+
+	function unasked(pull: RookPullRequest, why: string): RookPullRequest {
+		return { ...pull, problem: why };
+	}
+
+	async function look() {
+		if (disposed) {
+			return;
+		}
+		if (document.visibilityState === 'hidden') {
+			// Due as soon as the page shows again.
+			lookedAt = -Infinity;
+			return;
+		}
+		if (looking) {
+			lookAgain = true;
+			return;
+		}
+		looking = true;
+		window.clearTimeout(lookTimer);
+		lookedAt = Date.now();
+		const generation = lookRevision;
+		const spaces = askable(machines);
+		looks = new Map([...looks].filter(([id]) => spaces.some((space) => space.id === id)));
+		// Each is kept as it comes, so that a slow one holds up no other.
+		await Promise.all(
+			spaces.map(async ({ id }) => {
+				const found = await lookIn(id);
+				if (generation === lookRevision && !disposed) {
+					looks = new Map(looks).set(id, found);
+				}
+			}),
+		);
+		looking = false;
+		if (generation === lookRevision) {
+			isStale = false;
+		} else {
+			lookedAt = -Infinity;
+		}
+		if (lookAgain) {
+			lookAgain = false;
+			await look();
+			return;
+		}
+		lookLater();
+	}
+
+	// One timer, and none while hidden. On becoming visible, a look that is due runs at once.
+	function lookLater() {
+		window.clearTimeout(lookTimer);
+		if (disposed || document.visibilityState === 'hidden') {
+			return;
+		}
+		lookTimer = window.setTimeout(() => void look(), Math.max(0, lookedAt + LOOK_MS - Date.now()));
+	}
+
+	// Drops what the owner just dealt with, and looks again at once.
+	function forgetPulls(urls: string[]) {
+		const gone = new Set(urls.map((url) => url.toLowerCase()));
+		const isGone = (pull: RookPullRequest) => gone.has(pull.url.toLowerCase());
+		lookRevision++;
+		isStale = true;
+		// Not kept as gone while the owner types in another entry.
+		previous = previous.filter((held) => held.type !== 'pull' || !isGone(held.pull));
+		looks = new Map(
+			[...looks].map(([id, found]) => [id, { ...found, pulls: found.pulls.filter((pull) => !isGone(pull)) }] as const),
+		);
+		void look();
+	}
+
+	function openPull(entry: PullEntry) {
+		if (isWaiting(entry.key)) {
+			void openUrl(entry.pull.url).catch((err: unknown) => workspace.flash(formatError(err)));
+		}
+	}
+
+	async function setPullAside(entry: PullEntry) {
+		if (sending[entry.key] || !isWaiting(entry.key)) {
+			return;
+		}
+		sending[entry.key] = true;
+		try {
+			const { session: id, url } = entry.pull;
+			await ipc.assistant.run(null, { kind: 'set_pull_aside', workspace: entry.space, id, url });
+			forgetPulls([url]);
+		} catch (err) {
+			workspace.flash(formatError(err));
+			// The session may name another pull request by now.
+			void look();
+		} finally {
+			sending[entry.key] = false;
+		}
+	}
+
 	function isWaiting(key: string): boolean {
 		return shown.some((entry) => entry.key === key && !entry.gone);
 	}
@@ -303,7 +460,7 @@
 			if (typingKey === entry.key) {
 				letGo();
 			}
-			cards = cards.filter((card) => cardKey(card) !== entry.key);
+			takeCards(cards.filter((card) => cardKey(card) !== entry.key));
 		} catch (err) {
 			workspace.flash(formatError(err));
 			throw err;
@@ -430,7 +587,10 @@
 
 	onMount(() => {
 		const off = subscribe('rook-sessions-changed', () => void refresh());
+		document.addEventListener('visibilitychange', lookLater);
 		return () => {
+			document.removeEventListener('visibilitychange', lookLater);
+			window.clearTimeout(lookTimer);
 			disposed = true;
 			revision++;
 			window.clearTimeout(releaseTimer);
@@ -491,6 +651,26 @@
 							callId={entry.card.call_id}
 							respond={(answers) => decide(entry, answers)}
 						/>
+					{:else if entry.type === 'pull'}
+						<p class="why">{entry.pull.title || entry.pull.url}</p>
+						{#if entry.goal}
+							<p>Goal: {entry.goal}</p>
+						{/if}
+						{#if entry.pull.problem}
+							<p class="problem">Couldn’t ask the server: {entry.pull.problem}</p>
+						{/if}
+						{#if !entry.gone}
+							<div class="actions">
+								<button type="button" class="send" onclick={() => openPull(entry)}>Open</button>
+								<button
+									type="button"
+									class="aside"
+									title="Hide until the session is written to again"
+									disabled={sending[entry.key]}
+									onclick={() => void setPullAside(entry)}>Set aside</button
+								>
+							</div>
+						{/if}
 					{:else if takesMessage(entry)}
 						{@const draftKey = targetKey(entry.target)}
 						<p class="why">{entry.need.why}</p>

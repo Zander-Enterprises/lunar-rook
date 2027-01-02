@@ -404,6 +404,25 @@ impl BridgeRpcHandler for BridgeRpc {
 					.map_err(|e| e.to_string())?;
 				to_value(&facts)
 			}
+			"coder_pull_requests" => {
+				let pull_requests = self.coder.pull_requests().await.map_err(|e| e.to_string())?;
+				to_value(&pull_requests)
+			}
+			"coder_set_pull_aside" => {
+				#[derive(serde::Deserialize)]
+				struct Params {
+					folder: String,
+					id: String,
+					url: String,
+				}
+				let p: Params = parse_params(params)?;
+				self
+					.coder
+					.set_pull_aside_in(&p.folder, p.id, &p.url)
+					.await
+					.map_err(|e| e.to_string())?;
+				Ok(Value::Null)
+			}
 			"coder_code_graph" => {
 				#[derive(serde::Deserialize)]
 				struct Params {
@@ -1553,6 +1572,8 @@ pub const SUPPORTED_METHODS: &[&str] = &[
 	"coder_rename_session",
 	"coder_set_session_archived",
 	"coder_set_aside_stalled",
+	"coder_pull_requests",
+	"coder_set_pull_aside",
 	"coder_send",
 	"coder_abort",
 	"coder_retry_last_turn",

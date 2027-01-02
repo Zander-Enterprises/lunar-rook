@@ -372,6 +372,7 @@ mod tests {
 			sessions: vec![session],
 			text: None,
 			projects: Vec::new(),
+			pull_requests: Vec::new(),
 		};
 		sessions_json(&[workspace], i64::MAX).to_string()
 	}

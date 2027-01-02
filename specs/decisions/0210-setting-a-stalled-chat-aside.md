@@ -8,8 +8,8 @@ A chat that failed days ago stayed under "Needs you", and a queue that never emp
 
 ## Decision
 
-- **The workspace process keeps the record**, in `set_aside.json` beside the project's chats: the chat's id and when the chat was last written as it was set aside. A mark holds until the chat is written to again. It is forgotten when the chat is deleted, and the oldest fall off after 500. The file has a list per kind of entry, so that pull requests can follow (#128).
-- **Only a stall can be hidden.** The one rule of ADR 0194 gives a stalled chat with a mark no `need`; its state stays `stalled` and its facts say `set_aside`. A card or a blocked goal shows with or without a mark.
+- **The workspace process keeps the record**, in `set_aside.json` beside the project's chats: the chat's id and when the chat was last written as it was set aside. A mark holds until the chat is written to again. It is forgotten when the chat is deleted, and the oldest fall off after 500. The file has a list per kind of entry; the second is for pull requests ([ADR 0211](0211-pull-requests-in-the-queue.md)).
+- **Only a stall can be hidden**, and since ADR 0211 a pull request. The one rule of ADR 0194 gives a stalled chat with a mark no `need`; its state stays `stalled` and its facts say `set_aside`. A card or a blocked goal shows with or without a mark.
 - **Only the owner sets aside**: the queue's button (`RookAction::SetAside`, refused unless the chat is stalled now) and "dismiss" in the session list, which also takes finished rows and refuses one with an open card. Canopy's model has no tool for it.
 - **What the Issues board counts** before it starts more work is the same `need`, so a chat that was set aside no longer holds it up.
 - **A record that can't be read counts as empty.** Its chats only show again.

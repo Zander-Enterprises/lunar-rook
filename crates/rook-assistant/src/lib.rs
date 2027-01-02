@@ -13,7 +13,7 @@ use anyhow::{bail, ensure, Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
 use moon_coder::{CoderEvent, CoderHandle, SessionSummary};
 use moon_core::WorkspaceRegistry;
-use moon_protocol::assistant::{BoardAsk, RookAction, RookFacts, RookSession, RookWorkspace};
+use moon_protocol::assistant::{BoardAsk, RookAction, RookFacts, RookPullRequest, RookSession, RookWorkspace};
 use moon_protocol::work_map::WorkMap;
 use moon_protocol::workspace::{validate_workspace_id, FolderOrigin, WorkspaceMeta};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,8 @@ const WAIT: Duration = Duration::from_secs(12);
 const MAP_WAIT: Duration = Duration::from_secs(10);
 /// The board asks the server that keeps the issues, and can make a worktree.
 const BOARD_WAIT: Duration = Duration::from_secs(90);
+/// A look at the pull requests asks their servers, and ends itself within 20 s.
+const PULLS_WAIT: Duration = Duration::from_secs(30);
 
 fn socket(dir: &Utf8Path, id: &str) -> Result<Utf8PathBuf> {
 	validate_workspace_id(id)?;
@@ -75,12 +77,13 @@ fn check(action: &RookAction, workspace_id: &str) -> Result<()> {
 		RookAction::Inspect { workspace, id }
 		| RookAction::Stop { workspace, id }
 		| RookAction::Archive { workspace, id }
-		| RookAction::SetAside { workspace, id } => (workspace, id.as_str(), "-", "-"),
+		| RookAction::SetAside { workspace, id }
+		| RookAction::SetPullAside { workspace, id, .. } => (workspace, id.as_str(), "-", "-"),
 		RookAction::Send { workspace, id, text } => (workspace, id.as_str(), text.as_str(), "-"),
 		RookAction::Detail { workspace, id, item } => (workspace, id.as_str(), "-", item.as_str()),
 		RookAction::Start { workspace, text, .. } => (workspace, "-", text.as_str(), "-"),
 		RookAction::Graph { workspace, name, .. } => (workspace, "-", "-", name.as_str()),
-		RookAction::Map { workspace } => (workspace, "-", "-", "-"),
+		RookAction::Map { workspace } | RookAction::PullRequests { workspace } => (workspace, "-", "-", "-"),
 		RookAction::Board { workspace, .. } => (workspace, "-", "-", "-"),
 	};
 	ensure!(
@@ -224,6 +227,28 @@ impl Source<'_> {
 		Ok(())
 	}
 
+	async fn pull_requests(&self) -> Result<Vec<RookPullRequest>> {
+		match self {
+			Source::Headless(coder, _) => Ok(coder.pull_requests().await?),
+			Source::Desktop(socket) => Ok(serde_json::from_value(
+				desktop(socket, "coder_pull_requests", serde_json::json!({})).await?,
+			)?),
+		}
+	}
+
+	async fn set_pull_aside(&self, folder: Option<&str>, id: &str, url: &str) -> Result<()> {
+		// A chat outside a project has no pull request of one.
+		let folder = folder.context("This session has no project")?;
+		match self {
+			Source::Headless(coder, _) => coder.set_pull_aside_in(folder, id.to_owned(), url).await?,
+			Source::Desktop(socket) => {
+				let params = serde_json::json!({"folder":folder,"id":id,"url":url});
+				desktop(socket, "coder_set_pull_aside", params).await?;
+			}
+		}
+		Ok(())
+	}
+
 	async fn board(&self, ask: &BoardAsk) -> Result<serde_json::Value> {
 		match self {
 			Source::Headless(coder, _) => Ok(coder.board_ask(ask.clone()).await?),
@@ -265,13 +290,15 @@ impl Source<'_> {
 	}
 }
 
-/// What one workspace answers: sessions, and for `Detail`, `Graph` and `Map` a text.
+/// What one workspace answers: sessions, for `Detail`, `Graph` and `Map` a text,
+/// and for `PullRequests` those.
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Outcome {
 	sessions: Vec<RookSession>,
 	text: Option<String>,
 	projects: Vec<String>,
+	pull_requests: Vec<RookPullRequest>,
 }
 
 impl Outcome {
@@ -384,6 +411,7 @@ async fn on_session(source: &Source<'_>, projects: &[Project], action: &RookActi
 				| RookAction::Inspect { id, .. }
 				| RookAction::Archive { id, .. }
 				| RookAction::SetAside { id, .. }
+				| RookAction::SetPullAside { id, .. }
 				| RookAction::Detail { id, .. } => id,
 				_ => {
 					let mut row = summary(found, &project.name, live);
@@ -447,6 +475,10 @@ async fn act_on(
 			source.set_aside(folder, &found.id).await?;
 			Ok(Outcome::default())
 		}
+		RookAction::SetPullAside { url, .. } => {
+			source.set_pull_aside(folder, &found.id, url).await?;
+			Ok(Outcome::default())
+		}
 		RookAction::Send { text, .. } => {
 			// Mounts the session if it is cold, so the message has somewhere to land.
 			source.events(folder, &found.id, 1).await?;
@@ -478,6 +510,10 @@ async fn handle(source: Source<'_>, action: RookAction) -> Result<Outcome> {
 		RookAction::Graph { project, name, .. } => graph(&source, &projects, project, name).await,
 		RookAction::Map { .. } => work_map(&source, &projects).await,
 		RookAction::Board { ask, .. } => Ok(Outcome::text(source.board(ask).await?.to_string())),
+		RookAction::PullRequests { .. } => Ok(Outcome {
+			pull_requests: source.pull_requests().await?,
+			..Outcome::default()
+		}),
 		_ => on_session(&source, &projects, &action).await,
 	}
 }
@@ -552,7 +588,7 @@ async fn call(path: &Utf8Path, action: &RookAction) -> Result<Outcome> {
 	serde_json::from_slice::<Reply>(&response)?.map_err(anyhow::Error::msg)
 }
 
-// Send, Stop, Archive and SetAside answer with nothing; the rest bring something back to read.
+// Send, Stop, Archive, SetAside and SetPullAside answer with nothing; the rest bring something back to read.
 fn returns_data(action: &RookAction) -> bool {
 	!matches!(
 		action,
@@ -561,6 +597,7 @@ fn returns_data(action: &RookAction) -> bool {
 			| RookAction::Stop { .. }
 			| RookAction::Archive { .. }
 			| RookAction::SetAside { .. }
+			| RookAction::SetPullAside { .. }
 	)
 }
 
@@ -577,6 +614,7 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 		jobs.spawn(async move {
 			let wait = match action {
 				RookAction::Board { .. } => BOARD_WAIT,
+				RookAction::PullRequests { .. } => PULLS_WAIT,
 				_ => WAIT,
 			};
 			let result = timeout(wait, call(&path, &action))
@@ -600,6 +638,7 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 					unanswered: false,
 					text: outcome.text,
 					projects: Vec::new(),
+					pull_requests: outcome.pull_requests,
 				}]);
 			}
 			return Ok(Vec::new());
@@ -619,6 +658,7 @@ pub async fn dispatch(dir: &Utf8Path, catalog: Vec<WorkspaceMeta>, action: RookA
 			unanswered,
 			text: None,
 			projects,
+			pull_requests: Vec::new(),
 		});
 	}
 	if !matches!(action, RookAction::List) {
@@ -944,6 +984,47 @@ mod tests {
 			(
 				"coder_set_aside_stalled".to_owned(),
 				serde_json::json!({"folder":"/p/app","id":"s2"})
+			)
+		);
+	}
+
+	#[tokio::test]
+	async fn pull_requests_and_setting_one_aside_reach_the_workspace() {
+		let temp = tempfile::tempdir().unwrap();
+		let root = Utf8Path::from_path(temp.path()).unwrap();
+		let listed = serde_json::json!([
+			{"session":"s1","url":"https://forge.example/o/r/pulls/7","title":"T","since_ms":1,"problem":null}
+		]);
+		let server = desktop_double(
+			root,
+			move |method, _| match method {
+				"workspace_snapshot" => snapshot(),
+				"coder_pull_requests" => listed.clone(),
+				"coder_list_sessions" => serde_json::json!([{"id":"s1","title":"T","created_at_ms":1,"updated_at_ms":1}]),
+				"coder_running_sessions" => serde_json::json!([]),
+				"coder_set_pull_aside" => serde_json::json!(null),
+				other => panic!("Unexpected {other}"),
+			},
+			6,
+		)
+		.await;
+		let action = RookAction::PullRequests {
+			workspace: "live".into(),
+		};
+		let rows = dispatch(root, vec![meta("live"), meta("other")], action).await.unwrap();
+		assert_eq!(rows[0].pull_requests[0].session, "s1");
+		let action = RookAction::SetPullAside {
+			workspace: "live".into(),
+			id: "s1".into(),
+			url: "https://forge.example/o/r/pulls/7".into(),
+		};
+		assert!(dispatch(root, vec![meta("live")], action).await.unwrap().is_empty());
+		let seen = server.await.unwrap();
+		assert_eq!(
+			seen[5],
+			(
+				"coder_set_pull_aside".to_owned(),
+				serde_json::json!({"folder":"/p/app","id":"s1","url":"https://forge.example/o/r/pulls/7"})
 			)
 		);
 	}

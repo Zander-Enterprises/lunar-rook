@@ -1326,6 +1326,10 @@ mod tests {
 		assert_eq!(input.as_deref(), Some(r#"{"state":"closed"}"#));
 		let (args, input) = gh_call("/repos/a/b/issues", Ask::Get);
 		assert_eq!((args.len(), input), (4, None));
+		assert_eq!(
+			gh_call("/repos/a/b/pulls/7", Ask::Get).0,
+			["api", "--method", "GET", "/repos/a/b/pulls/7"]
+		);
 		assert_eq!(gh_call("/x", Ask::Delete).0[2], "DELETE");
 		assert_eq!(gh_call("/x", Ask::Post(&text)).0[2], "POST");
 	}

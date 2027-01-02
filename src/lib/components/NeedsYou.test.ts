@@ -3,7 +3,9 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { CanopyCard } from '../../../crates/moon-protocol/bindings/CanopyCard';
 import type { CanopyRequest } from '../../../crates/moon-protocol/bindings/CanopyRequest';
+import type { RookAction } from '../../../crates/moon-protocol/bindings/RookAction';
 import type { RookNeedKind } from '../../../crates/moon-protocol/bindings/RookNeedKind';
+import type { RookPullRequest } from '../../../crates/moon-protocol/bindings/RookPullRequest';
 import type { RookSession } from '../../../crates/moon-protocol/bindings/RookSession';
 import type { Machine } from '../rook-assistant';
 import NeedsYou from './NeedsYou.svelte';
@@ -14,8 +16,20 @@ const mocks = vi.hoisted(() => ({
 	run: vi.fn(),
 	flash: vi.fn(),
 	notices: [] as (() => void)[],
+	pulls: vi.fn(),
+	openUrl: vi.fn(),
 }));
-vi.mock('../ipc', () => ({ ipc: { assistant: { permissions: mocks.permissions, run: mocks.run } } }));
+// The looks at pull requests have a mock of their own, apart from what the owner does.
+vi.mock('../ipc', () => ({
+	ipc: {
+		assistant: {
+			permissions: mocks.permissions,
+			run: (host: string | null, action: RookAction) =>
+				action.kind === 'pull_requests' ? mocks.pulls(action.workspace) : mocks.run(host, action),
+		},
+	},
+}));
+vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: mocks.openUrl }));
 vi.mock('../state.svelte', () => ({ workspace: { flash: mocks.flash } }));
 vi.mock('../coder.svelte', () => ({ isPermissionCard: () => false }));
 vi.mock('./toolBodyHelpers', () => ({ fmtJson: String }));
@@ -67,6 +81,7 @@ function machines(alpha: RookSession[], beta: RookSession[] = []): Machine[] {
 		text: null,
 		projects: ['app'],
 		sessions,
+		pull_requests: [],
 	});
 	return [{ host: null, spaces: [space('alpha', alpha), space('beta', beta)] }];
 }
@@ -83,6 +98,7 @@ const card: CanopyCard = {
 	kind: 'question',
 	questions: [{ id: 'q', question: 'Which?', options: [{ id: 'yes', label: 'Yes' }], allow_multiple: false }],
 	started_at_ms: 500,
+	pull_request: null,
 };
 
 /** What the workspaces answer: the open cards, and what a decision does. */
@@ -137,6 +153,8 @@ beforeEach(() => {
 	mocks.permissions.mockReset();
 	mocks.run.mockReset().mockResolvedValue([]);
 	mocks.flash.mockReset();
+	mocks.pulls.mockReset().mockResolvedValue([]);
+	mocks.openUrl.mockReset().mockResolvedValue(undefined);
 	mocks.notices.length = 0;
 	target = document.createElement('div');
 	document.body.append(target);
@@ -145,6 +163,7 @@ beforeEach(() => {
 afterEach(async () => {
 	await unmount(app);
 	target.remove();
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 });
 
@@ -1003,4 +1022,324 @@ test('an old listing does not bring a stall back, and its next stall shows', asy
 	props.machines = stalls();
 	await wait();
 	expect(titles()).toEqual(['stuck', 'next']);
+});
+
+const pr = 'https://forge.example/o/r/pulls/7';
+const pull = (id: string, over: Partial<RookPullRequest> = {}): RookPullRequest => ({
+	session: id,
+	url: pr,
+	title: 'Keep it',
+	since_ms: 1,
+	problem: null,
+	...over,
+});
+
+/** What each workspace says of its pull requests. */
+function server(said: () => RookPullRequest[], workspaceId = 'alpha') {
+	mocks.pulls.mockImplementation(async (id: string) => [{ pull_requests: id === workspaceId ? said() : [] }]);
+}
+
+function withGoal(text: string): RookSession {
+	const row = session('done', null);
+	row.facts!.state = 'done';
+	row.facts!.goal = { text, status: 'done', note: '' };
+	return row;
+}
+
+function visibility(state: 'hidden' | 'visible') {
+	vi.spyOn(document, 'visibilityState', 'get').mockReturnValue(state);
+	document.dispatchEvent(new Event('visibilitychange'));
+}
+
+const looked = () => mocks.pulls.mock.calls.length / 2;
+const button = (name: string) =>
+	[...target.querySelectorAll<HTMLButtonElement>('button')].find((each) => each.textContent === name)!;
+const merge: CanopyCard = { ...card, call_id: 'review-merge:1', pull_request: pr.toUpperCase() };
+
+test.each([false, true])('a finished pull request shows what it is and opens (one at a time: %s)', async (single) => {
+	answer(() => []);
+	server(() => [pull('done')]);
+	await show(machines([withGoal('ship the page'), session('stuck', 'stalled', 9)]), { oneAtATime: single });
+	expect(titles()).toEqual(['stuck', 'done']);
+	expect(heading()).toBe('Needs you · 2');
+	expect(target.textContent).toContain('alpha / app / done');
+	expect(target.textContent).toContain('Keep it');
+	expect(target.textContent).toContain('Goal: ship the page');
+	await wait(600);
+	pointerClick(button('Open'));
+	expect(mocks.openUrl).toHaveBeenCalledExactlyOnceWith(pr);
+});
+
+test('a click just after a pull request came opens nothing, and a failed opening says why', async () => {
+	answer(() => []);
+	server(() => [pull('done')]);
+	mocks.openUrl.mockRejectedValue(new Error('no browser'));
+	await show(machines([withGoal('')]));
+	pointerClick(button('Open'));
+	expect(mocks.openUrl).not.toHaveBeenCalled();
+	keyboardClick(button('Open'));
+	await wait();
+	expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining('no browser'));
+});
+
+test('looks when it mounts and each minute, and an entry that left the answer goes', async () => {
+	let open = [pull('done')];
+	answer(() => []);
+	server(() => open);
+	await show(machines([withGoal('')]));
+	expect(looked()).toBe(1);
+	await notice();
+	await wait(59_999);
+	expect(looked()).toBe(1);
+	open = [];
+	await wait(1);
+	expect(looked()).toBe(2);
+	expect(titles()).toEqual([]);
+	expect(heading()).toBe('Nothing needs you.');
+});
+
+test('does not look while hidden, and does on becoming visible once a minute passed', async () => {
+	answer(() => []);
+	await show(machines([]));
+	visibility('hidden');
+	await wait(180_000);
+	expect(looked()).toBe(1);
+	visibility('visible');
+	await wait();
+	expect(looked()).toBe(2);
+	visibility('hidden');
+	await wait(1000);
+	visibility('visible');
+	await wait(58_000);
+	expect(looked()).toBe(2);
+	// Told twice, there is still one timer.
+	visibility('visible');
+	await wait(1000);
+	expect(looked()).toBe(3);
+});
+
+test('mounted while hidden, it looks once shown, and never after it is gone', async () => {
+	answer(() => []);
+	vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+	await show(machines([]));
+	expect(looked()).toBe(0);
+	visibility('visible');
+	await wait();
+	expect(looked()).toBe(1);
+	await unmount(app);
+	visibility('visible');
+	await wait(120_000);
+	expect(looked()).toBe(1);
+	app = mount(NeedsYou, { target, props: { machines: [] } });
+});
+
+test('says nothing waits only once the pull requests were looked at', async () => {
+	answer(() => []);
+	let done: (said: unknown) => void = () => {};
+	mocks.pulls.mockReturnValue(new Promise((resolve) => (done = resolve)));
+	await show(machines([]));
+	expect(heading()).toBe('Needs you');
+	done([{ pull_requests: [] }]);
+	await wait();
+	expect(heading()).toBe('Nothing needs you.');
+});
+
+test('a workspace that fails keeps its entries with the reason', async () => {
+	answer(() => []);
+	server(() => [pull('done')]);
+	await show(machines([withGoal('')]));
+	mocks.pulls.mockRejectedValue(new Error('timed out'));
+	await wait(60_000);
+	expect(titles()).toEqual(['done']);
+	expect(target.textContent).toContain('Couldn’t ask the server: timed out');
+	expect(target.textContent).toContain('Couldn’t look for pull requests in alpha, beta.');
+});
+
+test('a failed look never says that nothing waits', async () => {
+	answer(() => []);
+	mocks.pulls.mockRejectedValue(new Error('timed out'));
+	await show(machines([]));
+	expect(heading()).toBe('Needs you');
+});
+
+test.each([
+	['alpha', 'beta'],
+	['alpha', 'alpha'],
+])('a Merge card of %s stands for the pull request of %s', async (cardSpace, pullSpace) => {
+	const open = { ...merge, workspace: cardSpace, workspace_name: cardSpace };
+	answer(() => [open]);
+	server(() => [pull('done')], pullSpace);
+	await show(machines([session('blocked', 'blocked', 999)]));
+	expect(titles()).toEqual(['blocked', 'asks']);
+	expect(target.querySelectorAll('strong')[1]!.textContent).toBe('Pull request');
+	expect(button('Open')).toBeUndefined();
+});
+
+test('after an answered Merge card the pull request is looked at again at once', async () => {
+	let open = [merge];
+	answer(
+		() => open,
+		async () => (open = []),
+	);
+	server(() => [pull('done')]);
+	await show(machines([withGoal('')], [asks]));
+	await wait(600);
+	pointerClick(option());
+	await wait();
+	expect(looked()).toBe(2);
+	expect(titles()).toEqual(['done']);
+});
+
+test('a pull request set aside leaves at once and is looked at again', async () => {
+	let open = [pull('done')];
+	answer(() => []);
+	server(() => open);
+	mocks.run.mockImplementation(async () => {
+		open = [];
+		return [];
+	});
+	await show(machines([withGoal('')]));
+	await wait(600);
+	pointerClick(button('Set aside'));
+	await wait();
+	expect(mocks.run).toHaveBeenCalledExactlyOnceWith(null, {
+		kind: 'set_pull_aside',
+		workspace: 'alpha',
+		id: 'done',
+		url: pr,
+	});
+	expect(looked()).toBe(2);
+	expect(titles()).toEqual([]);
+});
+
+test('a pull request that could not be set aside stays, and is not sent twice', async () => {
+	answer(() => []);
+	server(() => [pull('done')]);
+	let refuse: (err: Error) => void = () => {};
+	mocks.run.mockReturnValue(new Promise((_, reject) => (refuse = reject)));
+	await show(machines([withGoal('')]));
+	keyboardClick(button('Set aside'));
+	keyboardClick(button('Set aside'));
+	expect(mocks.run).toHaveBeenCalledOnce();
+	refuse(new Error('no pull request'));
+	await wait();
+	expect(titles()).toEqual(['done']);
+	expect(mocks.flash).toHaveBeenCalledWith(expect.stringContaining('no pull request'));
+	expect(button('Set aside').disabled).toBe(false);
+	expect(looked()).toBe(2);
+});
+
+test('an old answer does not bring back what was set aside meanwhile', async () => {
+	answer(() => []);
+	server(() => [pull('done')]);
+	await show(machines([withGoal('')]));
+	const answers: ((said: unknown) => void)[] = [];
+	mocks.pulls.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+	await wait(60_000);
+	keyboardClick(button('Set aside'));
+	await wait();
+	answers.forEach((done) => done([{ pull_requests: [pull('done')] }]));
+	await wait();
+	expect(titles()).toEqual([]);
+});
+
+test('a refused Merge never says that nothing waits, and its pull request returns', async () => {
+	let open = [merge];
+	answer(
+		() => open,
+		async () => (open = []),
+	);
+	server(() => [pull('done')]);
+	await show(machines([withGoal('')], [quiet]));
+	let done: (said: unknown) => void = () => {};
+	mocks.pulls.mockReturnValue(new Promise((resolve) => (done = resolve)));
+	await wait(600);
+	pointerClick(option());
+	await wait();
+	expect(titles()).toEqual([]);
+	expect(heading()).toBe('Needs you');
+	done([{ pull_requests: [pull('done')] }]);
+	await wait();
+	expect(titles()).toEqual(['done']);
+});
+
+test('a Merge card that left while hidden is looked at as soon as the page shows', async () => {
+	let open = [merge];
+	answer(() => open);
+	server(() => [pull('done')]);
+	await show(machines([withGoal('')], [quiet]));
+	visibility('hidden');
+	open = [];
+	await notice();
+	expect(looked()).toBe(1);
+	expect(heading()).toBe('Needs you');
+	visibility('visible');
+	await wait();
+	expect(looked()).toBe(2);
+	expect(titles()).toEqual(['done']);
+});
+
+test('a look whose answer was dropped while hidden runs again as soon as the page shows', async () => {
+	let open = [merge];
+	answer(() => open);
+	server(() => [pull('done')]);
+	await show(machines([withGoal('')], [quiet]));
+	let done: (said: unknown) => void = () => {};
+	mocks.pulls.mockReturnValue(new Promise((resolve) => (done = resolve)));
+	await wait(60_000);
+	visibility('hidden');
+	open = [];
+	await notice();
+	done([{ pull_requests: [] }]);
+	await wait();
+	expect(heading()).toBe('Needs you');
+	server(() => [pull('done')]);
+	visibility('visible');
+	await wait();
+	expect(looked()).toBe(3);
+	expect(titles()).toEqual(['done']);
+});
+
+const onlyAlpha = (): Machine[] => {
+	const [machine] = machines([withGoal('')]);
+	return [{ ...machine!, spaces: machine!.spaces.slice(0, 1) }];
+};
+
+test('a workspace that appears while a look runs is looked at after it', async () => {
+	answer(() => []);
+	let done: (said: unknown) => void = () => {};
+	mocks.pulls.mockReturnValueOnce(new Promise((resolve) => (done = resolve)));
+	const props = reactiveProps({ machines: onlyAlpha() });
+	app = mount(NeedsYou, { target, props });
+	await wait();
+	props.machines = machines([withGoal('')]);
+	await wait();
+	expect(mocks.pulls.mock.calls).toEqual([['alpha']]);
+	done([{ pull_requests: [] }]);
+	await wait();
+	expect(mocks.pulls.mock.calls).toEqual([['alpha'], ['alpha'], ['beta']]);
+	expect(heading()).toBe('Nothing needs you.');
+});
+
+test('a slow workspace holds up no other', async () => {
+	answer(() => []);
+	mocks.pulls.mockImplementation((id: string) =>
+		id === 'alpha' ? Promise.resolve([{ pull_requests: [pull('done')] }]) : new Promise(() => {}),
+	);
+	await show(machines([withGoal('')]));
+	expect(titles()).toEqual(['done']);
+});
+
+test('a pull request that leaves while the owner types elsewhere keeps its place without buttons', async () => {
+	answer(() => []);
+	let open = [pull('done')];
+	server(() => open);
+	await show(machines([session('blocked', 'blocked', 1), withGoal('')]));
+	type(target.querySelector('textarea')!, 'here is the key');
+	open = [];
+	await wait(60_000);
+	expect(titles()).toEqual(['blocked', 'done']);
+	expect(target.textContent).toContain('No longer listed');
+	expect(button('Open')).toBeUndefined();
+	expect(button('Set aside')).toBeUndefined();
 });

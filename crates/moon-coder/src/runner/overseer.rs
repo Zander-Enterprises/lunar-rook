@@ -159,6 +159,7 @@ mod tests {
 				sessions: Vec::new(),
 				text: Some(r#"{"title":"Trees grow"}"#.into()),
 				projects: Vec::new(),
+				pull_requests: Vec::new(),
 			}])
 		}
 	}

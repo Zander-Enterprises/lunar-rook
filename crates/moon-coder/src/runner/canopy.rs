@@ -1,6 +1,6 @@
 // Lists what agents ask the owner and answers it for Canopy, through the
 // same prompt registry the IDE's own cards answer through (ADR 0171).
-use super::{CoderHandle, OpenCard, PromptOutcome, PromptResponse, QuestionAnswer};
+use super::{pull_requests, review_card, CoderHandle, OpenCard, PromptOutcome, PromptResponse, QuestionAnswer};
 use moon_protocol::assistant::{CanopyAnswer, CanopyCard, CanopyKind, CanopyOption, CanopyQuestion};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -107,9 +107,14 @@ impl CoderHandle {
 	/// chat history.
 	pub async fn canopy_cards(&self) -> Vec<CanopyCard> {
 		let workspace = self.workspace_id().await;
-		let folders: Vec<_> = self.state.sessions_by_folder.read().await.values().cloned().collect();
+		let by_folder = self.state.sessions_by_folder.read().await;
+		let folders: Vec<_> = by_folder
+			.iter()
+			.map(|(path, folder)| (path.clone(), folder.clone()))
+			.collect();
+		drop(by_folder);
 		let mut pending = Vec::new();
-		for folder in folders {
+		for (project, folder) in folders {
 			let runtimes = folder.runtimes.read().await.clone();
 			for (session, runtime) in runtimes {
 				let cards = runtime.open_cards.lock().map(|cards| cards.clone()).unwrap_or_default();
@@ -120,15 +125,25 @@ impl CoderHandle {
 					if !runtime.prompts.holds(&card.id).await {
 						continue;
 					}
+					let (title, reviewed) = {
+						let chat = runtime.session.lock().await;
+						let reviewed = chat.header.review.as_ref().map(|review| review.url.clone());
+						(chat.header.title.clone(), reviewed)
+					};
+					// A reviewer's other cards, such as a permission, are no Merge card.
+					let pull_request = reviewed
+						.filter(|_| review_card::is_card(&card.id))
+						.map(|url| pull_requests::address_of(&project, &url));
 					pending.push(CanopyCard {
 						workspace: workspace.clone(),
 						workspace_name: workspace.clone(),
 						session: session.clone(),
-						title: runtime.session.lock().await.header.title.clone(),
+						title,
 						kind: card.kind,
 						questions,
 						call_id: card.id,
 						started_at_ms: card.started_at_ms,
+						pull_request,
 					});
 				}
 			}

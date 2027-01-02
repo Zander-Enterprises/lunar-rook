@@ -1,6 +1,6 @@
 # ADR 0194: One list of everything that needs the owner
 
-Extends [ADR 0187](0187-sessions-page.md). Answers cards as in [ADR 0171](0171-canopy-answers-every-request.md). What Canopy's model is told is extended by [ADR 0208](0208-canopy-finds-what-needs-the-owner.md). Extended by [ADR 0210](0210-setting-a-stalled-chat-aside.md): a stall can be set aside.
+Extends [ADR 0187](0187-sessions-page.md). Answers cards as in [ADR 0171](0171-canopy-answers-every-request.md). What Canopy's model is told is extended by [ADR 0208](0208-canopy-finds-what-needs-the-owner.md). Extended by [ADR 0210](0210-setting-a-stalled-chat-aside.md): a stall can be set aside. Extended by [ADR 0211](0211-pull-requests-in-the-queue.md): finished pull requests wait in a last group.
 
 ## Context
 

@@ -6,6 +6,9 @@
 import { convertFileSrc, invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
+/** What a command that keeps sending takes as an argument. */
+export { Channel } from '@tauri-apps/api/core';
+
 export type Unsubscribe = () => void;
 
 /** Call a command on the shared workspace-process surface (`moon-app`). */

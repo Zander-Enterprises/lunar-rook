@@ -1,7 +1,8 @@
-<!-- The main chat's microphone: dictates into the draft, never sends (ADR 0182). -->
+<!-- The main chat's microphone: words appear in the draft and are never sent (ADR 0182, 0209). -->
 <script lang="ts">
 	import { coder } from '../coder.svelte';
-	import { dictation, mergeWords } from '../dictation.svelte';
+	import { dictation } from '../dictation.svelte';
+	import { draftField } from '../draftField';
 	import { workspace } from '../state.svelte';
 	import MicIcon from './icons/MicIcon.svelte';
 
@@ -18,8 +19,8 @@
 			return 'Cancel dictation (Esc)';
 		}
 		return elsewhere
-			? 'Stop and add the words to the chat where you started (Esc to discard)'
-			: 'Stop and add the words to the message (Esc to discard)';
+			? 'Stop; the words stay in the chat where you started (Esc takes them out)'
+			: 'Stop and keep the words (Esc takes them out)';
 	});
 
 	function toggle(): void {
@@ -32,35 +33,21 @@
 			return;
 		}
 		const chat = coder.currentSession;
-		void dictation.start({
-			surface: 'panel',
-			chat,
-			add: (words) => add(chat, words),
-			report: (message) => workspace.flash(message),
+		const field = draftField({
+			read: () => chat.draft,
+			write: (draft) => {
+				chat.draft = draft;
+			},
+			box: () => (coder.currentSession === chat ? composer : undefined),
 		});
+		void dictation.start({ surface: 'panel', chat, field, report: (message) => workspace.flash(message) });
 	}
 
-	// At the caret while that chat is on screen, else on the end of its draft.
-	function add(chat: { draft: string }, words: string): void {
-		if (composer?.isConnected && coder.currentSession === chat && composer.value === chat.draft) {
-			insertAtCaret(composer, words);
-			return;
-		}
-		chat.draft = mergeWords(chat.draft, words);
-	}
-
-	// Through `insertText` so the dictation is one native undo step.
-	function insertAtCaret(el: HTMLTextAreaElement, words: string): void {
-		// After any selection, so selected text is not replaced.
-		const at = el.selectionEnd;
-		const before = el.value.slice(0, at);
-		const after = el.value.slice(at);
-		const lead = before === '' || /\s$/.test(before) ? '' : ' ';
-		const trail = after === '' || /^\s/.test(after) ? '' : ' ';
-		el.focus();
-		el.setSelectionRange(at, at);
-		if (document.activeElement !== el || !document.execCommand('insertText', false, lead + words + trail)) {
-			coder.draft = before + lead + words + trail + after;
+	// The composer keeps the focus: typing goes on, and Ctrl+Z covers the dictated words.
+	function keepFocus(event: PointerEvent): void {
+		event.preventDefault();
+		if (!elsewhere) {
+			composer?.focus();
 		}
 	}
 
@@ -93,6 +80,7 @@
 	{title}
 	aria-label={title}
 	aria-pressed={phase === 'recording'}
+	onpointerdown={keepFocus}
 	onclick={toggle}
 >
 	<MicIcon size={12} />
@@ -101,7 +89,7 @@
 	{:else if phase === 'recording'}
 		{elsewhere ? 'Listening for another chat…' : 'Listening…'}
 	{:else if phase === 'transcribing'}
-		Transcribing…
+		Finishing…
 	{/if}
 </button>
 

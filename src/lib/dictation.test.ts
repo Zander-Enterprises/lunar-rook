@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('./ipc', () => ({ ipc: { voice: {} } }));
 
-import { Dictation, mergeWords, type DictationTarget, type Microphone } from './dictation.svelte';
+import { Dictation, type DictationTarget, type Microphone } from './dictation.svelte';
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -27,22 +27,19 @@ function setup() {
 	const target: DictationTarget = {
 		surface: 'panel',
 		chat,
-		add: (words) => {
-			chat.draft = mergeWords(chat.draft, words);
+		field: {
+			read: () => chat.draft,
+			caret: () => chat.draft.length,
+			replace: ({ from, to, text }) => {
+				chat.draft = chat.draft.slice(0, from) + text + chat.draft.slice(to);
+			},
+			composing: () => false,
+			watch: () => () => {},
 		},
 		report,
 	};
 	return { dictation: new Dictation(mic), mic, starting, stopping, chat, target, report };
 }
-
-describe('mergeWords', () => {
-	it('keeps the draft and adds one space where needed', () => {
-		expect(mergeWords('', 'hello')).toBe('hello');
-		expect(mergeWords('fix this', 'please')).toBe('fix this please');
-		expect(mergeWords('line\n', 'next')).toBe('line\nnext');
-		expect(mergeWords('kept ', '')).toBe('kept ');
-	});
-});
 
 describe('Dictation', () => {
 	it('adds the words to the chat where it began, after what was typed meanwhile', async () => {
@@ -65,7 +62,7 @@ describe('Dictation', () => {
 	it('keeps the first target while one dictation is running', async () => {
 		const { dictation, mic, starting, target } = setup();
 		const started = dictation.start(target);
-		const other: DictationTarget = { surface: 'popup', chat: {}, add: vi.fn(), report: vi.fn() };
+		const other: DictationTarget = { surface: 'popup', chat: {}, field: target.field, report: vi.fn() };
 		await dictation.start(other);
 		expect(other.report).toHaveBeenCalled();
 		expect(dictation.phaseFor('popup')).toBe('idle');

@@ -18,4 +18,4 @@ The main chat sent recordings to Whisper on Hugging Face and needed that sign-in
 
 - Keeping the cloud path as a fallback: audio would leave the PC without the owner choosing it.
 - Building `whisper-cli` for the graphics card: needs a new build of the speech program and the owner's approval. It runs on 4 processor threads.
-- Live words while speaking: out of scope (issue #80).
+- Live words while speaking: out of scope (issue #80). Added by [ADR 0209](0209-words-while-speaking.md).

@@ -2377,13 +2377,17 @@ sent until one is. For reminders during a long task that shouldn't
 interrupt it.
 
 Next to it, a **mic** button dictates into the composer: click to
-record, click again to transcribe, Esc to discard (also while starting
-and transcribing). The words go to the draft of the chat where recording
-began, at the caret when that chat is still on screen, and are never
-sent by themselves. Recording and transcription are both desktop-local
+record, click again to stop, Esc to take the words out again (also while
+starting and finishing). Words appear in the draft of the chat where
+recording began while the owner speaks, at the caret it had then, and are
+never sent by themselves. The last few may still change; everything the
+owner types stays, and changing those last words stops dictation. That
+chat's draft can't be sent or parked until dictation has stopped.
+Recording and transcription are both desktop-local
 (`voice_*` commands: `pw-record`, else `arecord`, then `rook-voice`), so
 no cloud sign-in or call is involved and a remote workspace changes
-nothing. See [ADR 0182](decisions/0182-local-dictation.md).
+nothing. See [ADR 0182](decisions/0182-local-dictation.md) and
+[ADR 0209](decisions/0209-words-while-speaking.md).
 
 Images in transcript markdown (`![alt](path)`) load from a
 workspace-relative path or any absolute path. Clicking one opens the

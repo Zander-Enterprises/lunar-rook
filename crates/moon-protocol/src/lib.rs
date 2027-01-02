@@ -34,6 +34,7 @@ pub mod search;
 pub mod session;
 pub mod terminal;
 pub mod theme;
+pub mod voice;
 pub mod work_map;
 pub mod workspace;
 

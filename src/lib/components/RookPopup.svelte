@@ -8,7 +8,8 @@
 	import { formatError } from '../protocol';
 	import { needsRequest, sessionRequest, type SessionRequest } from '../rook-assistant';
 	import { lookRequest } from '../canopy-look';
-	import { dictation, mergeWords } from '../dictation.svelte';
+	import { dictation } from '../dictation.svelte';
+	import { draftField } from '../draftField';
 	import CanopyQueue from './CanopyQueue.svelte';
 	import RookAssistant from './RookAssistant.svelte';
 	import ToolBodyAskUser from './ToolBodyAskUser.svelte';
@@ -177,6 +178,7 @@
 	// The words go to the chat on screen when recording began.
 	function dictate() {
 		if (recording) {
+			input?.focus();
 			void dictation.finish();
 			return;
 		}
@@ -186,13 +188,18 @@
 		}
 		error = '';
 		const chat = coder.currentSession;
+		const field = draftField({
+			read: () => chat.draft,
+			write: (draft) => {
+				chat.draft = draft;
+			},
+			box: () => (coder.currentSession === chat ? input : undefined),
+		});
+		input?.focus();
 		void dictation.start({
 			surface: 'popup',
 			chat,
-			add: (words) => {
-				chat.draft = mergeWords(chat.draft, words);
-				input?.focus();
-			},
+			field,
 			report: (message) => {
 				error = message;
 			},

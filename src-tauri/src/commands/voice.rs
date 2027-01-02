@@ -1,17 +1,16 @@
-//! Microphone capture and local transcription for every chat box's mic (ADR 0182).
+//! Microphone capture and local transcription for every chat box's mic (ADR 0182), with
+//! words while the owner speaks (ADR 0209).
 use std::time::Duration;
 
+use moon_protocol::voice::LiveWords;
 use moon_protocol::MoonError;
-use rook_voice::Recognizer;
+use rook_voice::{Live, Recognizer};
+use tauri::ipc::Channel;
 use tokio::process::{Child, Command};
 use tokio::sync::{oneshot, Mutex};
 
 /// 16 kHz mono 16-bit: what Whisper consumes, and small (32 kB/s).
 const SAMPLE_RATE: &str = "16000";
-
-/// Below this RMS (16-bit scale, about -50 dBFS) the clip is treated
-/// as silence: Whisper invents text ("Thank you.") for empty audio.
-const SILENCE_RMS: f64 = 100.0;
 
 /// A recorder that quits within this has no microphone to read.
 const STARTUP: Duration = Duration::from_millis(200);
@@ -20,8 +19,9 @@ const NO_MICROPHONE: &str = "No sound reached Rook. Check that a microphone is c
 
 struct Recording {
 	child: Child,
-	dir: tempfile::TempDir,
-	recognizer: Recognizer,
+	/// Removes the recording when dropped.
+	_dir: tempfile::TempDir,
+	live: Live,
 	_microphone: std::fs::File,
 }
 
@@ -72,8 +72,13 @@ fn recorders(path: &str) -> [(&'static str, Vec<String>); 2] {
 }
 
 impl Voice {
-	/// Record with the first of `programs` that is installed.
-	async fn start<F, P>(&self, recognizer: Recognizer, programs: F) -> Result<(), String>
+	/// Record with the first of `programs` that is installed, and `show` the words heard so far.
+	async fn start<F, P>(
+		&self,
+		recognizer: Recognizer,
+		show: impl Fn(LiveWords) + Send + Sync + 'static,
+		programs: F,
+	) -> Result<(), String>
 	where
 		F: FnOnce(&str) -> P,
 		P: IntoIterator<Item = (&'static str, Vec<String>)>,
@@ -82,9 +87,8 @@ impl Voice {
 			.prefix("rook-voice-")
 			.tempdir()
 			.map_err(|err| format!("Could not create a recording directory: {err}"))?;
-		let programs: Vec<_> = programs(&dir.path().join("input.wav").to_string_lossy())
-			.into_iter()
-			.collect();
+		let recording = dir.path().join("input.wav");
+		let programs: Vec<_> = programs(&recording.to_string_lossy()).into_iter().collect();
 		let mut slot = self.slot.lock().await;
 		if !matches!(*slot, Slot::Idle) {
 			return Err("Already recording.".into());
@@ -96,8 +100,8 @@ impl Voice {
 		}
 		*slot = Slot::Recording(Box::new(Recording {
 			child,
-			dir,
-			recognizer,
+			_dir: dir,
+			live: Live::follow(recognizer, recording, show),
 			_microphone: microphone,
 		}));
 		Ok(())
@@ -135,6 +139,7 @@ impl Voice {
 			return;
 		}
 		if let Slot::Recording(mut recording) = std::mem::take(&mut *slot) {
+			recording.live.halt().await;
 			let _ = recording.child.kill().await;
 		}
 	}
@@ -142,16 +147,15 @@ impl Voice {
 
 impl Recording {
 	async fn transcribe(mut self) -> Result<String, String> {
+		// Before anything can drop the folder: nothing may still write in it then.
+		self.live.halt().await;
 		// A recorder that quit by itself lost the microphone.
 		let quit = !matches!(self.child.try_wait(), Ok(None));
 		finish(&mut self.child).await;
-		let path = self.dir.path().join("input.wav");
-		let bytes = tokio::fs::read(&path).await.unwrap_or_default();
-		match wav_rms(&bytes) {
-			Some(rms) if !quit && rms < SILENCE_RMS => Ok(String::new()),
-			Some(_) if !quit => self.recognizer.transcribe(&path).await,
-			_ => Err(NO_MICROPHONE.into()),
+		if quit {
+			return Err(NO_MICROPHONE.into());
 		}
+		self.live.finish().await?.ok_or_else(|| NO_MICROPHONE.into())
 	}
 }
 
@@ -166,11 +170,19 @@ fn spawn_recorder(programs: Vec<(&'static str, Vec<String>)>) -> Result<Child, S
 	Err("No recorder found: install PipeWire (pw-record) or alsa-utils (arecord).".into())
 }
 
-/// Start recording from the default input.
+/// Start recording from the default input; `words` gets everything heard so far, at each change.
 #[tauri::command]
-pub async fn voice_start(voice: tauri::State<'_, Voice>) -> Result<(), MoonError> {
+pub async fn voice_start(voice: tauri::State<'_, Voice>, words: Channel<LiveWords>) -> Result<(), MoonError> {
 	let recognizer = Recognizer::local().map_err(MoonError::internal)?;
-	voice.start(recognizer, recorders).await.map_err(MoonError::internal)
+	let show = move |heard: LiveWords| {
+		if let Err(err) = words.send(heard) {
+			tracing::warn!(%err, "could not show dictated words");
+		}
+	};
+	voice
+		.start(recognizer, show, recorders)
+		.await
+		.map_err(MoonError::internal)
 }
 
 /// Stop recording and transcribe it on this PC.
@@ -203,35 +215,6 @@ async fn finish(child: &mut Child) {
 	}
 }
 
-/// RMS of a 16-bit PCM WAV's samples; `None` when it isn't one or holds none.
-fn wav_rms(bytes: &[u8]) -> Option<f64> {
-	if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-		return None;
-	}
-	let mut at = 12;
-	while at + 8 <= bytes.len() {
-		let id = &bytes[at..at + 4];
-		let size = u32::from_le_bytes(bytes[at + 4..at + 8].try_into().ok()?) as usize;
-		let body = at + 8;
-		if id == b"data" {
-			// Recorders stopped mid-stream may leave the size unset.
-			let end = body.saturating_add(size).min(bytes.len());
-			let samples = bytes[body..end]
-				.as_chunks::<2>()
-				.0
-				.iter()
-				.map(|pair| f64::from(i16::from_le_bytes(*pair)));
-			let (sum, count) = samples.fold((0.0, 0usize), |(sum, count), s| (sum + s * s, count + 1));
-			if count == 0 {
-				return None;
-			}
-			return Some((sum / count as f64).sqrt());
-		}
-		at = body.saturating_add(size + size % 2);
-	}
-	None
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -253,15 +236,12 @@ mod tests {
 		out
 	}
 
-	#[test]
-	fn rms_tells_speech_from_silence() {
-		let quiet = wav(&[3, -2, 5, 0, -4]);
-		let loud = wav(&[3000, -2500, 4000, -3500]);
-		assert!(wav_rms(&quiet).unwrap() < SILENCE_RMS);
-		assert!(wav_rms(&loud).unwrap() > SILENCE_RMS);
-		assert_eq!(wav_rms(b"not a wav"), None);
-		assert_eq!(wav_rms(&wav(&[])), None);
-	}
+	/// Leaves the passes made while recording without words.
+	#[cfg(target_os = "linux")]
+	const QUICK_IS_SILENT: &str = r#"case "$*" in *-ac*) exit 0;; esac; "#;
+
+	#[cfg(target_os = "linux")]
+	const NOTE_AND_HANG: &str = r#"echo $$ > "$(dirname "$0")/pid"; exec sleep 60"#;
 
 	/// Stand-ins for the recorder and the recognizer, in a throwaway folder.
 	#[cfg(target_os = "linux")]
@@ -272,7 +252,11 @@ mod tests {
 		/// `recognize` is the body of the stand-in `whisper-cli`.
 		fn new(recognize: &str) -> Self {
 			let root = tempfile::tempdir().unwrap();
-			std::fs::write(root.path().join("speech.wav"), wav(&[3000, -2500, 4000, -3500])).unwrap();
+			std::fs::write(
+				root.path().join("speech.wav"),
+				wav(&[3000, -2500, 4000, -3500].repeat(4000)),
+			)
+			.unwrap();
 			std::fs::write(root.path().join("ggml-base.bin"), "stand-in").unwrap();
 			// Written by a child process, so no parallel test can hold it open for writing (ETXTBSY).
 			let status = std::process::Command::new("sh")
@@ -287,10 +271,18 @@ mod tests {
 
 		/// Writes the sample, notes where, then records until stopped.
 		async fn start(&self, voice: &Voice) -> Result<(), String> {
+			self.start_showing(voice, |_| {}).await
+		}
+
+		async fn start_showing(
+			&self,
+			voice: &Voice,
+			show: impl Fn(LiveWords) + Send + Sync + 'static,
+		) -> Result<(), String> {
 			let root = self.0.path().to_path_buf();
 			let recognizer = Recognizer::at(&root).unwrap();
 			voice
-				.start(recognizer, move |path: &str| {
+				.start(recognizer, show, move |path: &str| {
 					let script = r#"cp "$0" "$1"; echo "$1" > "$2"; exec sleep 60"#;
 					let args = vec![
 						"-c".into(),
@@ -322,6 +314,23 @@ mod tests {
 
 	#[cfg(target_os = "linux")]
 	#[tokio::test]
+	async fn words_are_shown_while_recording() {
+		let stand_in = StandIn::new("echo one two");
+		let voice = Voice::default();
+		let (heard, mut shown) = tokio::sync::mpsc::unbounded_channel();
+		let show = move |words| {
+			let _ = heard.send(words);
+		};
+		stand_in.start_showing(&voice, show).await.unwrap();
+		let words = tokio::time::timeout(Duration::from_secs(5), shown.recv()).await;
+		assert_eq!(words.unwrap().unwrap().tail, "one two");
+		voice.cancel().await;
+		assert!(!stand_in.recording_path().parent().unwrap().exists());
+		assert!(shown.recv().await.is_none());
+	}
+
+	#[cfg(target_os = "linux")]
+	#[tokio::test]
 	async fn cancel_while_recording_removes_the_recording() {
 		let stand_in = StandIn::new("echo one two");
 		let voice = Voice::default();
@@ -336,10 +345,10 @@ mod tests {
 	#[cfg(target_os = "linux")]
 	#[tokio::test]
 	async fn cancel_while_transcribing_stops_the_program() {
-		let stand_in = StandIn::new(r#"echo $$ > "$(dirname "$0")/pid"; exec sleep 60"#);
+		let stand_in = StandIn::new(&format!("{QUICK_IS_SILENT}{NOTE_AND_HANG}"));
 		let voice = std::sync::Arc::new(Voice::default());
 		stand_in.start(&voice).await.unwrap();
-		let stopping = tokio::spawn({
+		let stopping = tauri::async_runtime::spawn({
 			let voice = voice.clone();
 			async move { voice.stop().await }
 		});
@@ -369,7 +378,7 @@ mod tests {
 		let voice = Voice::default();
 		let recognizer = Recognizer::at(stand_in.0.path()).unwrap();
 		let error = voice
-			.start(recognizer, |_: &str| [("false", Vec::new())])
+			.start(recognizer, |_| {}, |_: &str| [("false", Vec::new())])
 			.await
 			.unwrap_err();
 		assert_eq!(error, NO_MICROPHONE);

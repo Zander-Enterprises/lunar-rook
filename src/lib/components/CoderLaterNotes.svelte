@@ -5,6 +5,7 @@
 	// sent. Send puts it through as a message (a steer while a turn
 	// runs); Edit moves it back into the composer.
 	import { coder } from '../coder.svelte';
+	import { dictation } from '../dictation.svelte';
 	import type { SessionNote } from '../protocol';
 	import CloseIcon from './icons/CloseIcon.svelte';
 
@@ -22,6 +23,9 @@
 	}
 
 	async function send(note: SessionNote): Promise<void> {
+		if (dictation.holds(coder.currentSession)) {
+			return;
+		}
 		intoComposer(note);
 		await coder.setNotes(without(note));
 		await coder.send();

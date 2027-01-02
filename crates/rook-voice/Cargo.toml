@@ -8,4 +8,9 @@ publish = false
 
 [dependencies]
 dirs = { workspace = true }
+moon-protocol = { workspace = true }
 tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

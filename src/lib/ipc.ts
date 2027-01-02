@@ -10,8 +10,9 @@ import type { GitReviewText } from '../../crates/moon-protocol/bindings/GitRevie
 import type { FileGraph } from '../../crates/moon-protocol/bindings/FileGraph';
 import type { GraphChatUsage } from '../../crates/moon-protocol/bindings/GraphChatUsage';
 import type { GraphUsage } from '../../crates/moon-protocol/bindings/GraphUsage';
+import type { LiveWords } from '../../crates/moon-protocol/bindings/LiveWords';
 import type { ProjectGraph } from '../../crates/moon-protocol/bindings/ProjectGraph';
-import { call, local } from './transport';
+import { call, Channel, local } from './transport';
 
 import type {
 	BaseInstructions,
@@ -438,7 +439,8 @@ export const ipc = {
 	/** Microphone and local speech recognition; desktop-local (the mic
 	 *  is on this machine, the workspace may not be). */
 	voice: {
-		start: () => local<void>('voice_start'),
+		/** `onWords` gets everything heard so far, at each change. */
+		start: (onWords: (words: LiveWords) => void) => local<void>('voice_start', { words: new Channel(onWords) }),
 		/** The words said, or '' for silence or a cancel. */
 		stop: () => local<string>('voice_stop'),
 		cancel: () => local<void>('voice_cancel'),

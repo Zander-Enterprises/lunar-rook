@@ -25,6 +25,7 @@
 
 	type ToolGroupItem = Extract<TranscriptItem, { kind: 'group' }>;
 	import { copyFromButton } from '../copyText';
+	import { dictation } from '../dictation.svelte';
 	import { frontendLog } from '../logs.svelte';
 	import { workspace } from '../state.svelte';
 	import { openLightbox } from '../imageLightbox.svelte';
@@ -621,7 +622,16 @@
 		composer?.focus();
 	}
 
+	async function parkDraft(): Promise<void> {
+		if (!dictation.holds(coder.currentSession)) {
+			await coder.parkDraft();
+		}
+	}
+
 	async function sendNudge(prompt: string): Promise<void> {
+		if (dictation.holds(coder.currentSession)) {
+			return;
+		}
 		composer?.focus();
 		const extra = coder.draft.trim();
 		coder.draft = extra.length > 0 ? `${prompt}\n\n${extra}` : prompt;
@@ -1683,12 +1693,14 @@
 		}
 		if (event.key === 'Enter' && event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
 			event.preventDefault();
-			await coder.parkDraft();
+			await parkDraft();
 			return;
 		}
 		if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
 			event.preventDefault();
-			await coder.send();
+			if (!dictation.holds(coder.currentSession)) {
+				await coder.send();
+			}
 		}
 		// Atomic attachment tokens: a Backspace / Delete that would
 		// chip away at an `@`-mention token (a selection / terminal
@@ -3512,7 +3524,7 @@
 						class="ship-it"
 						disabled={coder.draft.trim() === ''}
 						title="Keep this message for later, without sending it (Alt+Enter)"
-						onclick={() => void coder.parkDraft()}
+						onclick={() => void parkDraft()}
 					>
 						Later
 					</button>

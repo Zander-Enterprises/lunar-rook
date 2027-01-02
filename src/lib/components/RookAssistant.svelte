@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import { confirm } from '@tauri-apps/plugin-dialog';
 	import { coder } from '../coder.svelte';
-	import { dictation, mergeWords } from '../dictation.svelte';
+	import { dictation } from '../dictation.svelte';
+	import { draftField } from '../draftField';
 	import { ipc } from '../ipc';
 	import { formatError } from '../protocol';
 	import { workspace } from '../state.svelte';
@@ -115,6 +116,7 @@
 		}
 	}
 	let drafts = $state<Record<string, string>>({});
+	let followUp = $state<HTMLTextAreaElement>();
 	let busy = $state(false);
 	const voicePhase = $derived(dictation.phaseFor('sessions'));
 	const recording = $derived(voicePhase !== 'idle');
@@ -189,12 +191,18 @@
 			void dictation.finish();
 			return;
 		}
+		const field = draftField({
+			read: () => drafts[key] ?? '',
+			write: (draft) => {
+				drafts[key] = draft;
+			},
+			box: () => (selected === key ? followUp : undefined),
+		});
+		followUp?.focus();
 		void dictation.start({
 			surface: 'sessions',
 			chat: key,
-			add: (words) => {
-				drafts[key] = mergeWords(drafts[key] ?? '', words);
-			},
+			field,
 			report: (message) => workspace.flash(message),
 		});
 	}
@@ -400,6 +408,7 @@
 								aria-label="Follow-up for {s.title || s.id}"
 								placeholder="Message this session…"
 								bind:value={drafts[key]}
+								bind:this={followUp}
 								disabled={busy}
 							></textarea>
 							<div class="actions">

@@ -46,7 +46,6 @@ vi.mock('../workspace-id', () => ({ resolveAppInfo: () => Promise.resolve() }));
 vi.mock('../state.svelte', () => ({ workspace: { flash: vi.fn(), toast: '' } }));
 vi.mock('../dictation.svelte', () => ({
 	dictation: { phase: 'idle', phaseFor: () => 'idle', stopListening: vi.fn() },
-	mergeWords: vi.fn(),
 }));
 vi.mock('@tauri-apps/plugin-dialog', () => ({ confirm: vi.fn() }));
 vi.mock('./toolBodyHelpers', () => ({ fmtJson: String }));

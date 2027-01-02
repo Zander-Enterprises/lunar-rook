@@ -5334,7 +5334,10 @@ name = "rook-voice"
 version = "1.0.2"
 dependencies = [
  "dirs",
+ "moon-protocol",
+ "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

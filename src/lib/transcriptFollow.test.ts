@@ -143,6 +143,41 @@ describe.each(['scroll event first', 'resize observer first'])('%s', (order) => 
 		expect(view.following()).toBe(true);
 		expect(view.atTail()).toBe(true);
 	});
+
+	test('the composer growing, then shrinking back, keeps the latest row in view (#57)', () => {
+		const view = openedAtTail();
+
+		// The end moves away under a position that stays valid, so no scroll
+		// event comes: only the resize observer can bring it back.
+		view.layout({ height: 300 });
+		expect(view.el.scrollTop).toBe(1500);
+		view.resized();
+		expect(view.el.scrollTop).toBe(1700);
+		view.scroll();
+		expect(view.following()).toBe(true);
+
+		view.layout({ height: 500 });
+		for (const event of deliver(view)) {
+			event();
+		}
+		expect(view.following()).toBe(true);
+		expect(view.el.scrollTop).toBe(1500);
+	});
+
+	test('the composer growing, then shrinking back, leaves a scrolled-up reader alone (#57)', () => {
+		const view = openedAtTail();
+		view.el.scrollTop = 1000;
+		view.scroll();
+
+		for (const height of [300, 500]) {
+			view.layout({ height });
+			for (const event of deliver(view)) {
+				event();
+			}
+			expect(view.following()).toBe(false);
+			expect(view.el.scrollTop).toBe(1000);
+		}
+	});
 });
 
 test('a resize within the threshold that moves nothing does not start following', () => {
